@@ -56,6 +56,39 @@ The device compares the pooled points once and obtains the counts of every relab
 
 jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
 
+## Energy test
+
+`energy_test` compares two samples of any number of dimensions through the energy distance, the difference `2 E|x - y| - E|x - x'| - E|y - y'|` between the mean distance from a point of one sample to the points of the other and the mean distances within each sample:
+
+```python
+import numpy as np
+from ndtest.energy import energy_null, energy_test
+
+rng = np.random.default_rng(0)
+x = rng.normal(size=(1000, 3))
+y = rng.normal(size=(800, 3)) + 0.1
+statistic, p = energy_test(x, y, permutations=200, rng=0)
+null = energy_null(x, y)
+```
+
+Each sample is an array of shape (n, d), one row per point. Small p-values mean that the two samples are significantly different. The p-value is a permutation p-value, as the one of `ks2d2s`: `permutations` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)`. The pooled distance matrix is computed once, and every relabelling costs one matrix product with its membership mask. `energy_distance` returns the statistic alone.
+
+With `two_tailed=True` the p-value doubles the smaller of the two tails, and a third value `overfit` says whether the observed statistic lies in the lower tail at level `alpha`: the two samples are closer together than random splits of the pooled sample are, which is what a fit evaluated on the samples it was fitted to produces. `scale` weighs the features before the distances: a vector of positive multipliers, or `"unit_variance"` for the inverse standard deviation of the pooled sample. With `chunk_size` and `chunk_iter` every statistic is estimated on random sub-samples of `chunk_size` points, averaged over `chunk_iter` draws; the time stays within reach for large samples and the test stays exact. `permutation_resolution(permutations=N)` gives the smallest p-value a count can return, and `permutation_resolution(alpha=a)` the smallest count that can reject at level `a`.
+
+`energy_null(x, y)` is the closed-form null of the energy distance over the relabellings of the pooled sample: its exact mean and standard deviation over every split, and a p-value that has no floor, read from the spectrum of the centred distance matrix. `law` selects the law that gives the p-value: `"three_moment"` (the default), `"rank_one"` or `"quadratic"`.
+
+The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance, the minima of 5 calls of `tools/benchmark_energy.py` are:
+
+| Points per sample | `energy_distance` | `energy_test`, 200 relabellings | `energy_null` | `energy_test`, chunked (`chunk_size=500`, `chunk_iter=10`) |
+|-------------------|-------------------|----------------------------------|---------------|--------------------------------------------------------------|
+| 1,000             | 14 ms             | 47 ms                            | 0.15 s        |                                                              |
+| 2,000             | 0.10 s            | 0.19 s                           | 0.53 s        |                                                              |
+| 5,000             | 0.52 s            | 0.74 s                           | 3.4 s         |                                                              |
+| 20,000            |                   |                                  |               | 7.4 s                                                        |
+| 100,000           |                   |                                  |               | 9.4 s                                                        |
+
+`--chunk 500` times the chunked test instead of the test on the whole samples.
+
 ## Installation
 
 The Fortran kernel is compiled when the package is installed, so a Fortran compiler must be on `PATH`. One way to provide it is `gfortran` from a system package manager (`sudo apt install gfortran` on Debian and Ubuntu, `brew install gfortran` on macOS). Everything else that the build needs, and the runtime dependencies `numpy`, `scipy` and `joblib`, are installed by pip; jax comes with the `jax` extra only.

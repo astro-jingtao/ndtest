@@ -86,6 +86,6 @@ py.extension_module(
 )
 
 py.install_sources(
-  ['ndtest/__init__.py', 'ndtest/ksnd.py', 'ndtest/ks_jax.py'],
+  ['ndtest/__init__.py', 'ndtest/ksnd.py', 'ndtest/ks_jax.py', 'ndtest/energy.py'],
   subdir: 'ndtest',
 )
