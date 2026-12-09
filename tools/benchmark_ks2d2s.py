@@ -2,7 +2,8 @@
 
 Two samples of `--n` standard normal points are drawn. Sample 1 has independent
 coordinates and sample 2 has y = x + noise. The script times one evaluation of
-the statistic in one direction and one call of `ks2d2s` with its analytic p-value.
+the statistic in one direction and one call of `ks2d2s` with its analytic p-value;
+with `--nboot N` also one call with the permutation p-value of N relabellings.
 """
 
 from __future__ import annotations
@@ -52,6 +53,9 @@ def main() -> None:
     parser.add_argument("--n", type=int, default=10_000, help="points per sample")
     parser.add_argument("--repeats", type=int, default=7, help="timed batches per measurement")
     parser.add_argument("--seed", type=int, default=0, help="seed of the sample generation")
+    parser.add_argument(
+        "--nboot", type=int, default=0, help="relabellings of the permutation p-value"
+    )
     args = parser.parse_args()
 
     x1, y1, x2, y2 = samples(args.n, args.seed)
@@ -62,9 +66,15 @@ def main() -> None:
     def test() -> None:
         ks2d2s(x1, y1, x2, y2)
 
-    for label, func in (("one direction", one_direction), ("ks2d2s", test)):
+    timings = [("one direction", one_direction), ("ks2d2s", test)]
+    if args.nboot > 0:
+        timings.append(
+            (f"ks2d2s nboot={args.nboot}", lambda: ks2d2s(x1, y1, x2, y2, nboot=args.nboot))
+        )
+
+    for label, func in timings:
         smallest, median = per_call_ms(func, args.repeats)
-        print(f"{label:14s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
+        print(f"{label:20s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
 
 
 if __name__ == "__main__":

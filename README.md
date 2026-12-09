@@ -4,7 +4,7 @@ ndtest is a high-performance implementation of 2D Kolmogorov–Smirnov test, ins
 
 - **FORTRAN Backend**: The core components have been rewritten in FORTRAN to achieve significant performance improvements. FORTRAN code is seamlessly integrated into Python via `f2py`.
 - **Sorted sweep**: The kernel visits the points in the order of their x coordinate and keeps the quadrant counts in Fenwick trees over the y ranks, so one evaluation takes (n1 + n2) log(n1 + n2) steps instead of n1 (n1 + n2).
-- **Parallelization**: Utilizing `joblib` for parallel processing, the framework now efficiently calculates p-values using bootstrap resampling.
+- **Parallelization**: Utilizing `joblib` for parallel processing, the framework now efficiently calculates exact p-values by permutation.
 
 ## Usage
 
@@ -20,7 +20,7 @@ D, p = ks2d2s(x1, y1, x2, y2)
 
 `ks2d2s` takes the coordinates of two samples and returns the KS statistic `D`, computed in double precision, and the two-tailed p-value `p`. Small p-values mean that the two samples are significantly different. The coordinates are one-dimensional array-likes of equal length within each sample, and the two samples may have different sizes.
 
-By default (`nboot=None`) the p-value is an analytic approximation. With `nboot=N`, `N` bootstrap resamples of the pooled sample estimate the p-value instead; `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs), `backend` chooses the joblib backend that runs them, threads by default (see Performance), and `rng` makes the resamples repeatable: it takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does. All four are keyword arguments.
+By default (`nboot=None`) the p-value is an analytic approximation. With `nboot=N`, `N` random relabellings of the pooled sample estimate the p-value instead: each relabelling splits the pooled points again into two samples of the sizes n1 and n2, and the p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so this permutation p-value is exact at every sample size; it is a multiple of `1 / (N + 1)` and never 0. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs), `backend` chooses the joblib backend that runs them, threads by default (see Performance), and `rng` makes the relabellings repeatable: it takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does. All four are keyword arguments.
 
 ## Installation
 
@@ -54,16 +54,16 @@ On Windows a [MinGW-w64](https://www.mingw-w64.org/) toolchain provides both the
 
 One direction sorts both samples by x, ranks the y coordinates and runs the Fortran kernel, so its running time grows with (n1 + n2) log(n1 + n2). `ks2d2s` evaluates the statistic once per direction and averages the two.
 
-A bootstrap p-value evaluates the statistic once per direction for every resample: with `nboot=100` and 10,000 points per sample, the 200 evaluations take about 0.36 s serially, and 50,000 points per sample take 2.2 s. `n_jobs` spreads the resamples over workers; `backend` chooses what joblib runs them in, threads by default, and the times below are those of the first call in a process with `nboot=100`:
+A permutation p-value sorts and ranks the pooled sample once and evaluates the statistic once per direction for every relabelling: with `nboot=100` and 10,000 points per sample, the 200 evaluations take about 0.25 s serially, and 50,000 points per sample take 1.5 s. `n_jobs` spreads the relabellings over workers; `backend` chooses what joblib runs them in, threads by default, and the times below are those of the first call in a process with `nboot=100`:
 
 | Points per sample | `n_jobs=2`, threads (default) | `n_jobs=4`, threads (default) | `n_jobs=2`, processes (`backend="loky"`) | `n_jobs=4`, processes |
 |-------------------|-------------------------------|-------------------------------|------------------------------------------|-----------------------|
-| 10,000            | 0.21 s                        | 0.14 s                        | 0.9 s                                    | 0.8 s                 |
-| 50,000            | 1.1 s                         | 0.63 s                        | 2.0 s                                    | 1.4 s                 |
+| 10,000            | 0.12 s                        | 0.073 s                       | 0.75 s                                   | 0.71 s                |
+| 50,000            | 0.68 s                        | 0.37 s                        | 1.4 s                                    | 1.1 s                 |
 
-The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.5 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.73 s with `n_jobs=4`, against 0.6 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
+The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.6 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.43 s with `n_jobs=4`, against 0.37 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
 
-To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`.
+To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--nboot 100` adds the permutation p-value.
 
 ## Development
 

@@ -11,15 +11,13 @@
 
 ### Changed
 
+- `nboot` of `ks2d2s` counts random relabellings of the pooled sample instead of bootstrap resamples drawn with replacement. The p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + nboot)`: under the null hypothesis the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (nboot + 1)`, and it is never 0. The bootstrap p-value of 0.4.0 counted the resamples with a larger statistic only, without the 1 in the numerator, and was too small on small samples: on 300 pairs of samples of 40 points it rejected a true null in 7.0% of the cases at level 0.05 and returned 0 in 2.3% of them, where the permutation p-value rejects in 4.7%. The pooled sample is sorted and ranked once and a relabelling only splits it, so `nboot=100` takes 0.25 s instead of 0.36 s serially at 10,000 points per sample and 1.5 s instead of 2.2 s at 50,000. The p-value is a double-precision number; the bootstrap p-value of 0.4.0 was single precision. `tools/benchmark_ks2d2s.py --nboot N` times the permutation p-value.
 - The analytic p-value takes the correlation of the coordinates from `numpy.corrcoef` instead of `scipy.stats.pearsonr`, which also built the beta distribution for a p-value of the correlation that the approximation does not use. `ks2d2s` with the analytic p-value takes a third of its former time at 1,000 points per sample and about four fifths at 100,000, where the statistic dominates. A sample of one point gives a p-value of `nan` now instead of raising `ValueError`.
 - The y coordinates are ranked through one `numpy.argsort` and reach the kernel as 32-bit ranks, the type the kernel takes, instead of through `numpy.unique` and a conversion on the way in. The ranks are the same, and one evaluation of the statistic in one direction takes 4% to 18% less time at 1,000 to 100,000 points per sample.
 - `ks2d2s` on two samples of 10,000 points takes about 3.5 ms on an Intel Xeon Gold 6248 with gfortran 8.5, and 45 ms at 100,000 points (5.5 ms and 80 ms in 0.4.0); the performance table of the README states the measurements of this build.
 - The function `maxdist_wraper` of `ndtest.ksnd`, which sorts and ranks the points for the kernel, is named `maxdist_wrapper`.
 - The Fortran kernel releases the GIL during its call, so the threads of the bootstrap overlap the kernel time of the resamples as well as their sorting and ranking. With `nboot=100`, `n_jobs=4` takes about half the time it took while the kernel held the GIL (0.14 s against 0.24 s at 10,000 points per sample, 0.6 s against 1.2 s at 50,000), and `n_jobs=2` about 70%. The statistic is the same bit for bit, and the running time of one evaluation does not change.
 
-### Fixed
-
-- The bootstrap p-value was a single-precision number (`numpy.float32`), so one third of the resamples came out as 0.33333334; it is a double-precision number now.
 
 ## 0.4.0 -- 2026-11-27
 

@@ -8,7 +8,14 @@ import numpy as np
 import pytest
 from scipy.stats import kstwobign, pearsonr
 
-from ndtest.ksnd import avgmaxdist, dense_rank, ks2d2s, maxdist_wrapper
+from ndtest.ksnd import (
+    _relabeled_numerator,
+    _sorted_pooled,
+    avgmaxdist,
+    dense_rank,
+    ks2d2s,
+    maxdist_wrapper,
+)
 from ndtest.maxdist import maxdist
 
 
@@ -184,42 +191,62 @@ class TestPValue:
         _, p = ks2d2s(x1, 2 * x1, x2, -3 * x2)
         assert np.isfinite(p)
 
-    def test_bootstrap_p_value_is_a_fraction_of_resamples(self, two_samples):
+    def test_permutation_p_value_is_on_the_grid_of_its_count(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         nboot = 100
         _, p = ks2d2s(x1, y1, x2, y2, nboot=nboot)
-        assert 0 <= p <= 1
-        assert p * nboot == pytest.approx(round(p * nboot))
+        assert 1 / (nboot + 1) <= p <= 1
+        assert p * (nboot + 1) == pytest.approx(round(p * (nboot + 1)))
 
-    def test_bootstrap_p_value_is_double_precision(self, two_samples):
+    def test_permutation_p_value_is_double_precision(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         _, p = ks2d2s(x1, y1, x2, y2, nboot=100)
         assert p.dtype == np.float64
 
-    def test_bootstrap_identical_samples_are_not_rejected(self):
+    def test_permutation_identical_samples_are_not_rejected(self):
         rng = np.random.default_rng(5)
         x, y = sample(rng, 300)
         _, p = ks2d2s(x, y, x, y, nboot=100)
         assert p == 1.0
 
-    def test_bootstrap_shift_is_rejected(self, two_samples):
+    def test_permutation_identical_tied_samples_count_every_relabelling(self):
+        # every relabelling of one sample gives the same statistic: the ties with the observed
+        # statistic are relabellings at or above it
+        rng = np.random.default_rng(10)
+        x, y = tied_sample(rng, 300)
+        _, p = ks2d2s(x, y, x, y, nboot=100)
+        assert p == 1.0
+
+    def test_permutation_shift_is_rejected(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         _, p = ks2d2s(x1, y1, x2, y2 + 1.0, nboot=100)
         assert p < 0.5
 
-    def test_bootstrap_p_value_does_not_depend_on_n_jobs(self, two_samples):
+    def test_permutation_counts_the_relabellings_at_or_above_the_observed_statistic(
+        self, two_samples, monkeypatch
+    ):
+        (x1, y1), (x2, y2) = two_samples
+        d, _ = ks2d2s(x1, y1, x2, y2)
+        observed = round(d * 2 * len(x1) * len(x2))
+        # one relabelling ties the observed statistic, two lie above it, three below it
+        numerators = iter([observed, observed + 1, observed + 2, 0, 0, 0])
+        monkeypatch.setattr("ndtest.ksnd._relabeled_numerator", lambda *args: next(numerators))
+        _, p = ks2d2s(x1, y1, x2, y2, nboot=6, rng=0)
+        assert p == (1 + 3) / 7
+
+    def test_permutation_p_value_does_not_depend_on_n_jobs(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         _, p_serial = ks2d2s(x1, y1, x2, y2, nboot=50, n_jobs=1, rng=0)
         _, p_parallel = ks2d2s(x1, y1, x2, y2, nboot=50, n_jobs=2, rng=0)
         assert p_serial == p_parallel
 
-    def test_bootstrap_runs_in_the_requested_backend(self, two_samples):
+    def test_permutation_runs_in_the_requested_backend(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         _, p_threads = ks2d2s(x1, y1, x2, y2, nboot=20, n_jobs=2, backend="threading", rng=0)
         _, p_serial = ks2d2s(x1, y1, x2, y2, nboot=20, n_jobs=1, rng=0)
         assert p_threads == p_serial
 
-    def test_bootstrap_runs_in_threads_by_default(self, two_samples, monkeypatch):
+    def test_permutation_runs_in_threads_by_default(self, two_samples, monkeypatch):
         (x1, y1), (x2, y2) = two_samples
         backends = []
 
@@ -231,25 +258,57 @@ class TestPValue:
         ks2d2s(x1, y1, x2, y2, nboot=10, n_jobs=2, rng=0)
         assert backends == ["threading"]
 
-    def test_bootstrap_is_repeatable_for_a_seed(self, two_samples):
+    def test_permutation_is_repeatable_for_a_seed(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         _, p_first = ks2d2s(x1, y1, x2, y2, nboot=100, rng=3)
         _, p_second = ks2d2s(x1, y1, x2, y2, nboot=100, rng=3)
         assert p_first == p_second
 
-    def test_bootstrap_accepts_a_generator(self, two_samples):
+    def test_permutation_accepts_a_generator(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         _, p_from_generator = ks2d2s(x1, y1, x2, y2, nboot=100, rng=np.random.default_rng(3))
         _, p_from_seed = ks2d2s(x1, y1, x2, y2, nboot=100, rng=3)
         assert p_from_generator == p_from_seed
 
-    def test_bootstrap_leaves_the_global_random_state_alone(self, two_samples):
+    def test_permutation_leaves_the_global_random_state_alone(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         np.random.seed(0)
         expected = np.random.random()
         np.random.seed(0)
         ks2d2s(x1, y1, x2, y2, nboot=20)
         assert np.random.random() == expected
+
+    def test_permutation_p_value_is_calibrated_under_the_null(self):
+        # under the null the pooled sample is exchangeable and the p-value is uniform, so 5% of
+        # the datasets give p <= 0.05; 300 datasets have a binomial standard error of 1.3 points
+        rng = np.random.default_rng(15)
+        small = 0
+        for _ in range(300):
+            points = rng.normal(size=(2, 2, 40))
+            (x1, y1), (x2, y2) = points
+            _, p = ks2d2s(x1, y1, x2, y2, nboot=99, rng=rng)
+            small += p <= 0.05
+        assert 0.01 <= small / 300 <= 0.10
+
+
+class TestPermutationStatistic:
+    def test_a_relabelling_equals_the_statistic_of_the_two_relabelled_samples(self):
+        rng = np.random.default_rng(14)
+        (x1, y1), (x2, y2) = tied_sample(rng, 60), tied_sample(rng, 80)
+        x, ranks = _sorted_pooled(x1, y1, x2, y2)
+        pooled_x, pooled_y = np.concatenate([x1, x2]), np.concatenate([y1, y2])
+        order = np.argsort(pooled_x)
+        pooled_x, pooled_y = pooled_x[order], pooled_y[order]
+        for _ in range(20):
+            relabelling = rng.permutation(140)
+            first, second = relabelling[:60], relabelling[60:]
+            expected = round(
+                avgmaxdist(pooled_x[first], pooled_y[first], pooled_x[second], pooled_y[second])
+                * 2
+                * 60
+                * 80
+            )
+            assert _relabeled_numerator(x, ranks, 60, 80, relabelling) == expected
 
 
 class TestInputs:

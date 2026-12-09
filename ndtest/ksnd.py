@@ -32,14 +32,15 @@ def ks2d2s(
     x2, y2 : array_like, shape (n2,)
         Data of sample 2. The two samples may have different sizes.
     nboot : None or int
-        Number of bootstrap resamples that estimate the p-value; a large number is expected.
+        Number of random relabellings of the pooled sample that estimate the p-value; a large number is expected.
+        The p-value is a multiple of 1 / (nboot + 1) and is never 0.
         If None, an analytic approximation of the p-value is used.
     n_jobs : int, optional
-        The number of jobs used for the bootstrap p-value. If -1, all CPUs are used.
+        The number of jobs used for the permutation p-value. If -1, all CPUs are used.
     rng : `numpy.random.Generator`, optional
-        Pseudorandom number generator for the bootstrap resamples. When `rng` is None, a new `numpy.random.Generator` is created using entropy from the operating system. Types other than `numpy.random.Generator` are passed to `numpy.random.default_rng` to instantiate a `Generator`.
+        Pseudorandom number generator for the relabellings. When `rng` is None, a new `numpy.random.Generator` is created using entropy from the operating system. Types other than `numpy.random.Generator` are passed to `numpy.random.default_rng` to instantiate a `Generator`.
     backend : str, optional
-        The joblib backend that runs the bootstrap resamples when `n_jobs` is not 1. The default `"threading"` runs them in threads of the calling process, which start no worker processes; the Fortran kernel and the sorting release the GIL, so the threads run at the same time. None leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
+        The joblib backend that runs the relabellings when `n_jobs` is not 1. The default `"threading"` runs them in threads of the calling process, which start no worker processes; the Fortran kernel and the sorting release the GIL, so the threads run at the same time. None leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
 
     Returns
     -------
@@ -55,11 +56,17 @@ def ks2d2s(
     is accurate enough when N > ~20 and p-value < ~0.20 or so. When p-value > 0.20, the value may not be accurate,
     but it certainly implies that the two samples are not significantly different. (cf. Press 2007)
 
+    With `nboot=N`, N random relabellings of the pooled sample split it again into two samples of the sizes n1 and n2.
+    The p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + nboot)`. Under the null
+    hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the test is exact
+    at every sample size (Phipson and Smyth 2010).
+
     References
     ----------
     Peacock, J.A. 1983, Two-Dimensional Goodness-of-Fit Testing in Astronomy, MNRAS, 202, 615-627
     Fasano, G. and Franceschini, A. 1987, A Multidimensional Version of the Kolmogorov-Smirnov Test, MNRAS, 225, 155-170
     Press, W.H. et al. 2007, Numerical Recipes, section 14.8
+    Phipson, B. and Smyth, G.K. 2010, Permutation P-values Should Never Be Zero: Calculating Exact P-values When Permutations Are Drawn Randomly, Statistical Applications in Genetics and Molecular Biology, 9, Article 39
 
     """
     x1 = np.asarray(x1)
@@ -81,24 +88,55 @@ def ks2d2s(
         p = kstwobign.sf(d)
     else:
         rng = np.random.default_rng(rng)
-        n = n1 + n2
-        x = np.concatenate([x1, x2])
-        y = np.concatenate([y1, y2])
-
-        ix1_ix2_lst = []
-
-        for _ in range(nboot):
-            idx = rng.choice(n, n, replace=True)
-            ix1_ix2_lst.append((idx[:n1], idx[n1:]))
-
+        # the statistic is a whole number over 2 n1 n2; comparing those numerators keeps a tie with
+        # the observed statistic a tie in float64
+        observed = round(D * 2 * n1 * n2)
+        pooled_x, pooled_ranks = _sorted_pooled(x1, y1, x2, y2)
+        relabellings = (rng.permutation(n1 + n2) for _ in range(nboot))
         with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
-            d = parallel(
-                delayed(avgmaxdist)(x[ix1], y[ix1], x[ix2], y[ix2]) for ix1, ix2 in ix1_ix2_lst
+            numerators = parallel(
+                delayed(_relabeled_numerator)(pooled_x, pooled_ranks, n1, n2, relabelling)
+                for relabelling in relabellings
             )
-
-        p = np.mean(np.asarray(d) > D)
+        count = np.sum(np.asarray(numerators, dtype=np.int64) >= observed)
+        p = (1 + count) / (1 + nboot)
 
     return D, p
+
+
+def _sorted_pooled(
+    x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The pooled sample in the order of its x coordinate, with the dense rank of its y coordinate.
+
+    Every relabelling splits the same pooled sample, so the sorting and the ranking are done once here.
+    The rank is dense over the pooled sample; a relabelling keeps a subset of the ranks, and the kernel
+    compares ranks only, so the gaps change nothing.
+    """
+    x = np.concatenate([x1, x2])
+    rank = dense_rank(np.concatenate([y1, y2]))
+    order = np.argsort(x)
+    return x[order], rank[order]
+
+
+def _relabeled_numerator(
+    x: np.ndarray, ranks: np.ndarray, n1: int, n2: int, relabelling: np.ndarray
+) -> int:
+    """The statistic of one relabelling as a whole number over n1 n2.
+
+    `x` and `ranks` hold the pooled sample in the order of its x coordinate. The first n1 entries of the
+    relabelling name the points of the first sample: each sample keeps the order of its x coordinate and
+    the ranks of its y coordinates.
+    """
+    first = np.zeros(len(x), dtype=bool)
+    first[relabelling[:n1]] = True
+    x1, x2 = x[first], x[~first]
+    rank1, rank2 = ranks[first] + 1, ranks[~first] + 1
+    forward = np.zeros(1, dtype=np.float64)
+    backward = np.zeros(1, dtype=np.float64)
+    maxdist(x1, rank1, x2, rank2, forward)
+    maxdist(x2, rank2, x1, rank1, backward)
+    return round((forward[0] + backward[0]) * n1 * n2)
 
 
 def avgmaxdist(x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray) -> np.floating:
