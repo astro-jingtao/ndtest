@@ -22,9 +22,29 @@ D, p = ks2d2s(x1, y1, x2, y2)
 
 By default (`nboot=None`) the p-value is an analytic approximation. With `nboot=N`, `N` random relabellings of the pooled sample estimate the p-value instead: each relabelling splits the pooled points again into two samples of the sizes n1 and n2, and the p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so this permutation p-value is exact at every sample size; it is a multiple of `1 / (N + 1)` and never 0. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs), `backend` chooses the joblib backend that runs them, threads by default (see Performance), and `rng` makes the relabellings repeatable: it takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does. All four are keyword arguments.
 
+## Tests on a jax device
+
+`kstest_jax` computes the Kolmogorov-Smirnov test of two samples of any number of dimensions on a jax device:
+
+```python
+import numpy as np
+from ndtest.ks_jax import kstest_jax
+
+rng = np.random.default_rng(0)
+x1 = rng.normal(size=(1000, 3))
+x2 = rng.normal(size=(1000, 3)) + 0.1
+D, p = kstest_jax(x1, x2, permutations=200, rng=0)
+```
+
+Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared, which is the statistic of `ks2d2s` in d dimensions; in two dimensions it is the Fortran kernel's, the same whole number over `2 n1 n2`. `permutations` and `rng` are the `nboot` and `rng` of `ks2d2s`, and the same `rng` gives the same relabellings, so both backends return the same p-value. `permutations=None` gives the analytic approximation, which exists for two dimensions only. The counts are exact while `n1 * n2` stays below `2^31`.
+
+The device compares the pooled points once and obtains the counts of every relabelling as one matrix product with the labels, so the cost of the relabellings lies in the device. On a CPU, in two dimensions, 200 relabellings take about 30 ms with 1,000 points per sample and about 0.8 s with 10,000, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value.
+
+jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
+
 ## Installation
 
-The Fortran kernel is compiled when the package is installed, so a Fortran compiler must be on `PATH`. One way to provide it is `gfortran` from a system package manager (`sudo apt install gfortran` on Debian and Ubuntu, `brew install gfortran` on macOS). Everything else that the build needs, and the runtime dependencies `numpy`, `scipy` and `joblib`, are installed by pip.
+The Fortran kernel is compiled when the package is installed, so a Fortran compiler must be on `PATH`. One way to provide it is `gfortran` from a system package manager (`sudo apt install gfortran` on Debian and Ubuntu, `brew install gfortran` on macOS). Everything else that the build needs, and the runtime dependencies `numpy`, `scipy` and `joblib`, are installed by pip; jax comes with the `jax` extra only.
 
 ```
 pip install git+https://github.com/astro-jingtao/ndtest.git

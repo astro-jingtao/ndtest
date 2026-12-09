@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from joblib import Parallel, delayed
 import numpy as np
 from numpy.typing import ArrayLike
@@ -80,22 +82,17 @@ def ks2d2s(
     D = avgmaxdist(x1, y1, x2, y2)
 
     if nboot is None:
-        sqen = np.sqrt(n1 * n2 / (n1 + n2))
-        r1 = np.corrcoef(x1, y1)[0, 1]
-        r2 = np.corrcoef(x2, y2)[0, 1]
-        r = np.sqrt(1 - 0.5 * (r1**2 + r2**2))
-        d = D * sqen / (1 + r * (0.25 - 0.75 / sqen))
-        p = kstwobign.sf(d)
+        p = _analytic_p_value(x1, y1, x2, y2, D)
     else:
         rng = np.random.default_rng(rng)
         # the statistic is a whole number over 2 n1 n2; comparing those numerators keeps a tie with
         # the observed statistic a tie in float64
         observed = round(D * 2 * n1 * n2)
-        pooled_x, pooled_ranks = _sorted_pooled(x1, y1, x2, y2)
+        pooled = _sorted_pooled(x1, y1, x2, y2)
         relabellings = (rng.permutation(n1 + n2) for _ in range(nboot))
         with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
             numerators = parallel(
-                delayed(_relabeled_numerator)(pooled_x, pooled_ranks, n1, n2, relabelling)
+                delayed(_relabeled_numerator)(pooled, n1, n2, relabelling)
                 for relabelling in relabellings
             )
         count = np.sum(np.asarray(numerators, dtype=np.int64) >= observed)
@@ -104,34 +101,42 @@ def ks2d2s(
     return D, p
 
 
-def _sorted_pooled(
-    x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """The pooled sample in the order of its x coordinate, with the dense rank of its y coordinate.
+class _SortedPooled(NamedTuple):
+    """The pooled sample in the order of its x coordinate, ready for the kernel."""
 
-    Every relabelling splits the same pooled sample, so the sorting and the ranking are done once here.
-    The rank is dense over the pooled sample; a relabelling keeps a subset of the ranks, and the kernel
-    compares ranks only, so the gaps change nothing.
+    x: np.ndarray
+    ranks: np.ndarray
+    place: np.ndarray
+
+
+def _sorted_pooled(x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray) -> _SortedPooled:
+    """Sort and rank the pooled sample once for every relabelling.
+
+    The sample is in the order of its x coordinate, `ranks` holds the dense rank of the y
+    coordinate of every point and `place` maps a pooled point, counted from the first point
+    of sample 1, to its position in that order. The rank is dense over the pooled sample; a
+    relabelling keeps a subset of the ranks, and the kernel compares ranks only, so the gaps
+    change nothing.
     """
     x = np.concatenate([x1, x2])
     rank = dense_rank(np.concatenate([y1, y2]))
     order = np.argsort(x)
-    return x[order], rank[order]
+    place = np.empty(len(x), dtype=np.int64)
+    place[order] = np.arange(len(x))
+    return _SortedPooled(x[order], rank[order], place)
 
 
-def _relabeled_numerator(
-    x: np.ndarray, ranks: np.ndarray, n1: int, n2: int, relabelling: np.ndarray
-) -> int:
+def _relabeled_numerator(pooled: _SortedPooled, n1: int, n2: int, relabelling: np.ndarray) -> int:
     """The statistic of one relabelling as a whole number over n1 n2.
 
-    `x` and `ranks` hold the pooled sample in the order of its x coordinate. The first n1 entries of the
-    relabelling name the points of the first sample: each sample keeps the order of its x coordinate and
-    the ranks of its y coordinates.
+    The first n1 entries of the relabelling name pooled points, as in every other test of
+    the package: they form the first sample, and each sample keeps the order of its x
+    coordinate and the ranks of its y coordinates.
     """
-    first = np.zeros(len(x), dtype=bool)
-    first[relabelling[:n1]] = True
-    x1, x2 = x[first], x[~first]
-    rank1, rank2 = ranks[first] + 1, ranks[~first] + 1
+    first = np.zeros(len(pooled.x), dtype=bool)
+    first[pooled.place[relabelling[:n1]]] = True
+    x1, x2 = pooled.x[first], pooled.x[~first]
+    rank1, rank2 = pooled.ranks[first] + 1, pooled.ranks[~first] + 1
     forward = np.zeros(1, dtype=np.float64)
     backward = np.zeros(1, dtype=np.float64)
     maxdist(x1, rank1, x2, rank2, forward)
@@ -169,3 +174,63 @@ def dense_rank(values: np.ndarray) -> np.ndarray:
     rank = np.empty(len(values), dtype=np.int32)
     rank[order] = np.cumsum(new_value, dtype=np.int32) - 1
     return rank
+
+
+def _analytic_p_value(
+    x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray, D: np.floating
+) -> np.floating:
+    """The analytic approximation of Press et al. (2007), section 14.8, of the p-value of the
+    two-dimensional statistic `D`."""
+    n1, n2 = len(x1), len(x2)
+    sqen = np.sqrt(n1 * n2 / (n1 + n2))
+    r1 = np.corrcoef(x1, y1)[0, 1]
+    r2 = np.corrcoef(x2, y2)[0, 1]
+    r = np.sqrt(1 - 0.5 * (r1**2 + r2**2))
+    d = D * sqen / (1 + r * (0.25 - 0.75 / sqen))
+    return kstwobign.sf(d)
+
+
+def _as_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+    """The two samples as arrays of points, checked: two-dimensional with one column per
+    dimension, the same number of dimensions, non-empty and finite."""
+    x1, x2 = np.asarray(x1), np.asarray(x2)
+    if x1.ndim != 2 or x2.ndim != 2:
+        raise ValueError(
+            f"samples must be two-dimensional arrays of shape (n, d), not {x1.shape} and {x2.shape}"
+        )
+    if x1.shape[1] != x2.shape[1]:
+        raise ValueError(
+            f"samples must have the same number of dimensions, not {x1.shape[1]} and {x2.shape[1]}"
+        )
+    if len(x1) == 0 or len(x2) == 0:
+        raise ValueError("both samples must be non-empty")
+    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
+        raise ValueError("Input contains NaN or Inf")
+    return x1, x2
+
+
+def _ranks(x1: np.ndarray, x2: np.ndarray) -> np.ndarray:
+    """The dense rank of every pooled point along every dimension, (n1 + n2, d): only the
+    ranks along each axis enter the statistic, so the coordinates are compared as ranks."""
+    pooled = np.concatenate([x1, x2], axis=0)
+    return np.column_stack([dense_rank(pooled[:, dim]) for dim in range(pooled.shape[1])])
+
+
+def _split_labels(
+    n1: int, n2: int, permutations: int | None, rng: np.random.Generator | int | None
+) -> np.ndarray:
+    """Row 0 is the observed split of the pooled sample, 1 for its first n1 points; the
+    next `permutations` rows are random relabellings with n1 ones each: shape (1 + permutations, n1 + n2).
+
+    A relabelling is one `rng.permutation(n1 + n2)` whose first n1 entries form the first
+    sample, the relabelling `ks2d2s` draws from the same generator.
+    """
+    observed = np.zeros((1, n1 + n2), dtype=np.int64)
+    observed[0, :n1] = 1
+    if not permutations:
+        return observed
+    rng = np.random.default_rng(rng)
+    relabellings = np.stack([rng.permutation(n1 + n2) for _ in range(permutations)])
+    masks = np.zeros((permutations, n1 + n2), dtype=np.int64)
+    masks[np.arange(permutations)[:, None], relabellings[:, :n1]] = 1
+    return np.concatenate([observed, masks])

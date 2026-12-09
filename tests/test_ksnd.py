@@ -11,6 +11,7 @@ from scipy.stats import kstwobign, pearsonr
 from ndtest.ksnd import (
     _relabeled_numerator,
     _sorted_pooled,
+    _split_labels,
     avgmaxdist,
     dense_rank,
     ks2d2s,
@@ -295,11 +296,10 @@ class TestPermutationStatistic:
     def test_a_relabelling_equals_the_statistic_of_the_two_relabelled_samples(self):
         rng = np.random.default_rng(14)
         (x1, y1), (x2, y2) = tied_sample(rng, 60), tied_sample(rng, 80)
-        x, ranks = _sorted_pooled(x1, y1, x2, y2)
+        pooled = _sorted_pooled(x1, y1, x2, y2)
         pooled_x, pooled_y = np.concatenate([x1, x2]), np.concatenate([y1, y2])
-        order = np.argsort(pooled_x)
-        pooled_x, pooled_y = pooled_x[order], pooled_y[order]
         for _ in range(20):
+            # the entries of the relabelling name pooled points in the order of the input
             relabelling = rng.permutation(140)
             first, second = relabelling[:60], relabelling[60:]
             expected = round(
@@ -308,7 +308,23 @@ class TestPermutationStatistic:
                 * 60
                 * 80
             )
-            assert _relabeled_numerator(x, ranks, 60, 80, relabelling) == expected
+            assert _relabeled_numerator(pooled, 60, 80, relabelling) == expected
+
+
+class TestSplitLabels:
+    def test_a_relabelling_is_the_first_n1_entries_of_one_permutation(self):
+        labels = _split_labels(3, 5, 4, 7)
+        rng = np.random.default_rng(7)
+        assert labels.sum(axis=1).tolist() == [3] * 5
+        for row in labels[1:]:
+            relabelling = rng.permutation(8)
+            expected = np.zeros(8, dtype=np.int64)
+            expected[relabelling[:3]] = 1
+            assert np.array_equal(row, expected)
+
+    def test_without_permutations_only_the_observed_split_remains(self):
+        assert np.array_equal(_split_labels(3, 5, None, 0), [[1, 1, 1, 0, 0, 0, 0, 0]])
+        assert np.array_equal(_split_labels(3, 5, 0, 0), [[1, 1, 1, 0, 0, 0, 0, 0]])
 
 
 class TestInputs:

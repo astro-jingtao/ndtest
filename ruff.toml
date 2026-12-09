@@ -260,6 +260,11 @@ convention = "numpy"
 # public API documentation and annotation requirements as library code.
 "conftest.py" = ["D100", "D103", "D417", "ANN001", "ANN201"]
 
+# The tests of the jax backends skip their module when jax is not installed
+# (`pytest.importorskip` before the first import of the package), so those imports
+# stand below a statement.
+"tests/test_*_jax.py" = ["E402"]
+
 
 [format]
 # Formatter choices close to Black's defaults.
