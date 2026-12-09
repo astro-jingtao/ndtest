@@ -6,7 +6,7 @@ import pytest
 jax = pytest.importorskip("jax")
 
 from ndtest.ks_jax import kstest_jax
-from ndtest.ksnd import ks2d2s
+from ndtest.ksnd import ks2d2s, kstest
 
 
 def sample(rng, n, dims, center=0.0, tie=False):
@@ -14,35 +14,6 @@ def sample(rng, n, dims, center=0.0, tie=False):
     if tie:
         return rng.integers(0, 4, size=(n, dims)).astype(float)
     return center + rng.normal(size=(n, dims))
-
-
-def reference_maxdist(x1, x2):
-    """Largest difference between the two empirical distribution functions with the points
-    of the first sample as origins, by the definition of the statistic in d dimensions.
-
-    At every point of the first sample the space is cut into the 2^d orthants and the
-    fractions of both samples in each orthant are compared. An orthant holds every point on
-    its low edges, so a point sees the points that share a coordinate. This is slow and
-    independent of the device implementation.
-    """
-    n1, dims = x1.shape
-    largest = 0.0
-    for i in range(n1):
-        best = 0.0
-        for mask in range(2**dims):
-            # the dimensions of the mask hold the points at most the origin's coordinate
-            sides1 = [(x1[:, m] <= x1[i, m]) == bool(mask >> m & 1) for m in range(dims)]
-            sides2 = [(x2[:, m] <= x1[i, m]) == bool(mask >> m & 1) for m in range(dims)]
-            f1 = np.mean(np.all(sides1, axis=0))
-            f2 = np.mean(np.all(sides2, axis=0))
-            difference = f1 - f2 - (1 / n1 if mask == 2**dims - 1 else 0.0)
-            best = max(best, difference + 1 / n1, -difference)
-        largest = max(largest, best)
-    return largest
-
-
-def reference_avgmaxdist(x1, x2):
-    return (reference_maxdist(x1, x2) + reference_maxdist(x2, x1)) / 2
 
 
 def two_dimensions(rng, n1, n2, tie):
@@ -93,7 +64,7 @@ class TestStatistic:
 
     @pytest.mark.parametrize("tie", [False, True])
     @pytest.mark.parametrize("dims", [1, 2, 3, 4])
-    def test_agrees_with_the_definition(self, dims, tie):
+    def test_agrees_with_the_definition(self, dims, tie, reference_avgmaxdist):
         rng = np.random.default_rng(3)
         x1 = sample(rng, 50, dims, tie=tie)
         x2 = sample(rng, 70, dims, center=0.2, tie=tie)
@@ -164,6 +135,16 @@ class TestPValue:
         _, p_device = kstest_jax(x1, x2, permutations=60, rng=5)
         _, p_kernel = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], nboot=60, rng=5)
         assert p_device == p_kernel
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_three_dimensions_agree_with_the_numpy_backend(self, tie):
+        # the samples come from one distribution, so about half of the relabellings reach the
+        # observed statistic and a different relabelling would change the count
+        rng = np.random.default_rng(13)
+        x1, x2 = sample(rng, 120, 3, tie=tie), sample(rng, 200, 3, tie=tie)
+        statistic, p = kstest_jax(x1, x2, permutations=60, rng=5)
+        assert 1 / 61 < p < 1
+        assert (statistic, p) == kstest(x1, x2, permutations=60, rng=5)
 
     def test_analytic_p_value_needs_two_dimensions(self):
         rng = np.random.default_rng(12)

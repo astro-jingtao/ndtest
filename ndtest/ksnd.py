@@ -1,18 +1,27 @@
 # original version from https://github.com/syrte/ndtest
-"""Two-dimensional two-sample Kolmogorov-Smirnov test with a Fortran kernel."""
+"""Two-dimensional two-sample Kolmogorov-Smirnov test with a Fortran kernel, and the same test in any number of dimensions."""
 
 from __future__ import annotations
 
 from typing import NamedTuple
 
-from joblib import Parallel, delayed
+from joblib import Parallel, cpu_count, delayed
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
 from ndtest.maxdist import maxdist
 
-__all__ = ["ks2d2s"]
+__all__ = ["ks2d2s", "kstest"]
+
+# The origins are walked in blocks. The indicator matrices of a block together hold at most
+# `_INDICATOR_ENTRIES` entries and every array of its orthant counts `_COUNT_ENTRIES`, so the
+# memory of a block does not grow with the sample, the number of dimensions or the number of
+# splits; all the jobs together hold at most four such blocks. A narrow block slows the matrix
+# products of many splits: in three dimensions at 10,000 points per sample, 200 relabellings
+# take about a third more time with a quarter of the entries.
+_INDICATOR_ENTRIES = 15 * 2**20
+_COUNT_ENTRIES = 2**19
 
 
 def ks2d2s(
@@ -84,21 +93,127 @@ def ks2d2s(
     if nboot is None:
         p = _analytic_p_value(x1, y1, x2, y2, D)
     else:
-        rng = np.random.default_rng(rng)
         # the statistic is a whole number over 2 n1 n2; comparing those numerators keeps a tie with
         # the observed statistic a tie in float64
-        observed = round(D * 2 * n1 * n2)
         pooled = _sorted_pooled(x1, y1, x2, y2)
-        relabellings = (rng.permutation(n1 + n2) for _ in range(nboot))
-        with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
-            numerators = parallel(
-                delayed(_relabeled_numerator)(pooled, n1, n2, relabelling)
-                for relabelling in relabellings
-            )
-        count = np.sum(np.asarray(numerators, dtype=np.int64) >= observed)
-        p = (1 + count) / (1 + nboot)
+        p = _relabelling_p_value(
+            pooled, round(D * 2 * n1 * n2), nboot, n_jobs=n_jobs, rng=rng, backend=backend
+        )
 
     return D, p
+
+
+def kstest(
+    x1: ArrayLike,
+    x2: ArrayLike,
+    *,
+    permutations: int | None = None,
+    n_jobs: int = 1,
+    rng: np.random.Generator | int | None = None,
+    backend: str | None = "threading",
+) -> tuple[np.floating, np.floating]:
+    """Kolmogorov-Smirnov test on two samples of any number of dimensions.
+
+    At every point of each sample the space is cut into the 2^d orthants and the fractions of
+    both samples in each orthant are compared: the statistic of :func:`ks2d2s` in d
+    dimensions. In two dimensions the Fortran kernel computes it. In more, every pooled point
+    is compared with every other once, and the counts of a split are matrix products of the
+    0/1 comparison matrices with the labels of the split.
+
+    Parameters
+    ----------
+    x1, x2 : array_like, shape (n1, d) and (n2, d)
+        Data of the two samples: points of d dimensions. The two samples may have different
+        sizes.
+    permutations : None or int
+        Number of random relabellings of the pooled sample that estimate the p-value, as in
+        :func:`ks2d2s`: the p-value is a multiple of `1 / (permutations + 1)` and is never 0.
+        0 returns the statistic with a p-value of 1. If None, the analytic approximation is
+        used, which exists for two dimensions only.
+    n_jobs : int, optional
+        The number of jobs. In two dimensions each job runs relabellings; in more, each job
+        walks a contiguous range of the pooled points, for the observed split and every
+        relabelling together. If -1, all CPUs are used.
+    rng : `numpy.random.Generator`, optional
+        Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
+        takes one: a seed or a generator. The same `rng` gives the same relabellings as
+        :func:`ndtest.ks_jax.kstest_jax`.
+    backend : str, optional
+        The joblib backend that runs the jobs when `n_jobs` is not 1, as in :func:`ks2d2s`.
+
+    Returns
+    -------
+    D : float
+        KS statistic.
+    p : float
+        Two-tailed p-value.
+
+    Notes
+    -----
+    The time of the test in more than two dimensions grows with the square of the size of the
+    pooled sample: the comparisons of the pooled points are made once, and the counts of the
+    observed split and of every relabelling are matrix products of these matrices. The points
+    are walked in blocks, so the memory is that of one block per job whatever the sample. The
+    points are compared through their ranks, and the statistic is the whole number over
+    `2 n1 n2` that :func:`ndtest.ks_jax.kstest_jax` returns on a jax device.
+
+    Raises
+    ------
+    ValueError
+        If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
+        empty or holds a value that is not finite, `permutations` is None for a number
+        of dimensions other than two, or `n_jobs` is 0.
+
+    References
+    ----------
+    Fasano, G. and Franceschini, A. 1987, A Multidimensional Version of the Kolmogorov-Smirnov Test, MNRAS, 225, 155-170
+
+    """
+    x1, x2 = _as_samples(x1, x2)
+    n1, n2 = len(x1), len(x2)
+    if x1.shape[1] == 2:
+        D = avgmaxdist(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
+        if permutations is None:
+            return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
+        pooled = _sorted_pooled(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
+        observed = round(D * 2 * n1 * n2)
+        return D, _relabelling_p_value(
+            pooled, observed, permutations, n_jobs=n_jobs, rng=rng, backend=backend
+        )
+    if permutations is None:
+        raise ValueError(
+            "the analytic approximation of the p-value exists for two dimensions only; "
+            "give a number of permutations"
+        )
+    labels = _split_labels(n1, n2, permutations, rng)
+    numerators = np.asarray(
+        _product_numerators(_ranks(x1, x2), labels.T, n1, n_jobs=n_jobs, backend=backend),
+        dtype=np.int64,
+    )
+    total = numerators[0] + numerators[1]
+    D = np.float64(total[0] / (2 * n1 * n2))
+    count = np.sum(total[1:] >= total[0])
+    return D, np.float64((1 + count) / (1 + permutations))
+
+
+def _relabelling_p_value(
+    pooled: _SortedPooled,
+    observed: int,
+    permutations: int,
+    *,
+    n_jobs: int,
+    rng: np.random.Generator | int | None,
+    backend: str | None,
+) -> np.floating:
+    """`(1 + number of relabellings whose numerator is at least the observed one) / (1 + permutations)`."""
+    rng = np.random.default_rng(rng)
+    relabellings = (rng.permutation(len(pooled.x)) for _ in range(permutations))
+    with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
+        numerators = parallel(
+            delayed(_relabeled_numerator)(pooled, relabelling) for relabelling in relabellings
+        )
+    count = np.sum(np.asarray(numerators, dtype=np.int64) >= observed)
+    return np.float64((1 + count) / (1 + permutations))
 
 
 class _SortedPooled(NamedTuple):
@@ -107,6 +222,8 @@ class _SortedPooled(NamedTuple):
     x: np.ndarray
     ranks: np.ndarray
     place: np.ndarray
+    n1: int
+    n2: int
 
 
 def _sorted_pooled(x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray) -> _SortedPooled:
@@ -123,10 +240,10 @@ def _sorted_pooled(x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarra
     order = np.argsort(x)
     place = np.empty(len(x), dtype=np.int64)
     place[order] = np.arange(len(x))
-    return _SortedPooled(x[order], rank[order], place)
+    return _SortedPooled(x[order], rank[order], place, len(x1), len(x2))
 
 
-def _relabeled_numerator(pooled: _SortedPooled, n1: int, n2: int, relabelling: np.ndarray) -> int:
+def _relabeled_numerator(pooled: _SortedPooled, relabelling: np.ndarray) -> int:
     """The statistic of one relabelling as a whole number over n1 n2.
 
     The first n1 entries of the relabelling name pooled points, as in every other test of
@@ -134,14 +251,167 @@ def _relabeled_numerator(pooled: _SortedPooled, n1: int, n2: int, relabelling: n
     coordinate and the ranks of its y coordinates.
     """
     first = np.zeros(len(pooled.x), dtype=bool)
-    first[pooled.place[relabelling[:n1]]] = True
+    first[pooled.place[relabelling[: pooled.n1]]] = True
     x1, x2 = pooled.x[first], pooled.x[~first]
     rank1, rank2 = pooled.ranks[first] + 1, pooled.ranks[~first] + 1
     forward = np.zeros(1, dtype=np.float64)
     backward = np.zeros(1, dtype=np.float64)
     maxdist(x1, rank1, x2, rank2, forward)
     maxdist(x2, rank2, x1, rank1, backward)
-    return round((forward[0] + backward[0]) * n1 * n2)
+    return round((forward[0] + backward[0]) * pooled.n1 * pooled.n2)
+
+
+class _Comparison(NamedTuple):
+    """The comparisons of a pooled sample that every split reuses.
+
+    `ranks` holds the dense rank of every pooled point along every dimension and `labels`
+    column c is 1 where the pooled point lies in the first sample of split c; `both` is the
+    labels with a column of ones, which counts the points of both samples.
+    """
+
+    ranks: np.ndarray
+    labels: np.ndarray
+    both: np.ndarray
+    n1: int
+
+    def numerators(self, first: int, last: int, rows: int) -> np.ndarray:
+        """For every split, the maxima over the origins `ranks[first:last]` of each sample
+        of the terms of the statistic as whole numbers over n1 n2: an array of shape
+        (2, columns). The origins are walked in blocks of `rows` that share one workspace."""
+        n, dims = self.ranks.shape
+        columns = self.labels.shape[1]
+        rows = min(rows, last - first)
+        work = _Workspace(rows, n, dims, columns)
+        best = np.zeros((2, columns), dtype=np.int64)
+        for start in range(first, last, rows):
+            np.maximum(best, self._block(start, min(start + rows, last), work), out=best)
+        return best
+
+    def _block(self, first: int, last: int, work: _Workspace) -> np.ndarray:
+        """The maxima of `numerators` over the origins `ranks[first:last]`, one block."""
+        n, dims = self.ranks.shape
+        columns = self.labels.shape[1]
+        orthants = work.products.shape[0]
+        n1, n2 = self.n1, n - self.n1
+        rows = last - first
+        own = self.labels[first:last]
+        # every matrix that enters a product is a contiguous buffer of the workspace: numpy
+        # 2.0 does not copy a strided view into a buffer before a matrix product, but leaves
+        # it a slow loop instead
+        flag = work.flag[:rows]
+        for dim in range(dims):
+            np.less_equal(self.ranks[:, dim], self.ranks[first:last, dim][:, None], out=flag)
+            np.copyto(work.below[dim][:rows], flag, casting="unsafe")
+        # corner[mask]: the points of each sample with a rank at most the origin's along every
+        # dimension of the mask; the empty mask holds every point
+        corner = work.corner[:rows]
+        corner[:, 0, :] = [n1] * columns + [n]
+        for mask in range(1, orthants):
+            lowest = mask & -mask
+            if mask != lowest:
+                np.multiply(
+                    work.indicator(mask ^ lowest)[:rows],
+                    work.below[lowest.bit_length() - 1][:rows],
+                    out=work.products[mask][:rows],
+                )
+            corner[:, mask, :] = work.indicator(mask)[:rows] @ self.both
+        # every mask without a bit loses the mask with the bit, one bit after the other, so that
+        # corner[mask] becomes the count in the orthant whose low dimensions are the mask; the
+        # full mask is the orthant that holds the origin itself
+        folded = corner.reshape(rows, orthants, 1, columns + 1)
+        for bit in range(dims):
+            folded = folded.reshape(rows, -1, 2, 2**bit, columns + 1)
+            folded[:, :, 0] -= folded[:, :, 1]
+
+        # Over n1 n2, the two terms of an origin in an orthant are
+        #   x + n_other * [the orthant is not the one of the origin]  and  -x + n_other * [it is],
+        # where x is first * n2 - second * n1 for an origin of the first sample and its negative
+        # for an origin of the second sample. The best of an origin is n_other plus the largest of
+        # the largest x of the other orthants, the largest -x of the other orthants minus n_other,
+        # x of the orthant of the origin minus n_other and -x of the orthant of the origin; the
+        # sample of the origin exchanges the two of each pair.
+        terms = work.terms[:rows]
+        np.multiply(corner[:, :, :columns], n, out=terms)
+        terms -= corner[:, :, columns:] * n1
+        largest, smallest, at_origin = (
+            terms[:, :-1].max(axis=1),
+            terms[:, :-1].min(axis=1),
+            terms[:, -1],
+        )
+        n_other = np.where(own, n2, n1)
+        best = n_other + np.maximum.reduce(
+            [
+                np.where(own, largest, -smallest),
+                np.where(own, -smallest, largest) - n_other,
+                np.where(own, at_origin, -at_origin) - n_other,
+                np.where(own, -at_origin, at_origin),
+            ]
+        )
+        return np.stack([(own * best).max(axis=0), ((1 - own) * best).max(axis=0)])
+
+
+class _Workspace:
+    """The buffers of a block of origins. Every block of a walk writes into the same ones, so
+    the walk does not ask for new pages at every block: with fresh arrays instead, a statistic
+    in three dimensions at 10,000 points per sample raised 1.4 million page faults."""
+
+    def __init__(self, rows: int, n: int, dims: int, columns: int) -> None:
+        orthants = 2**dims
+        # below[dim]: the points with a rank at most the origin's along the dimension, as 0/1;
+        # products[mask]: the same along every dimension of a mask of two or more
+        self.below = np.empty((dims, rows, n), dtype=np.float32)
+        self.products = np.empty((orthants, rows, n), dtype=np.float32)
+        self.flag = np.empty((rows, n), dtype=bool)
+        # the counts that the matrix products give as exact whole numbers, and the terms of
+        # the statistic made from them, which outgrow float32
+        self.corner = np.empty((rows, orthants, columns + 1), dtype=np.int64)
+        self.terms = np.empty((rows, orthants, columns), dtype=np.int64)
+
+    def indicator(self, mask: int) -> np.ndarray:
+        """The indicator matrix of `mask`: `below[dim]` for a mask of one dimension, the
+        product of the workspace otherwise."""
+        lowest = mask & -mask
+        return self.below[lowest.bit_length() - 1] if mask == lowest else self.products[mask]
+
+
+def _block_rows(n: int, dims: int, columns: int, jobs: int) -> int:
+    """The number of origins of a block of one of `jobs` jobs: the indicator matrices of the
+    blocks of all the jobs together hold at most four times `_INDICATOR_ENTRIES` entries and
+    every array of orthant counts of a block at most `_COUNT_ENTRIES`."""
+    orthants = 2**dims
+    entries = _INDICATOR_ENTRIES // max(1, -(-jobs // 4))
+    return max(
+        1,
+        min(
+            entries // (n * (orthants - 1)),
+            _COUNT_ENTRIES // (orthants * (columns + 1)),
+        ),
+    )
+
+
+def _product_numerators(
+    ranks: np.ndarray, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
+) -> np.ndarray:
+    """The statistic of every split in `labels` as whole numbers over n1 n2, in the two maxima
+    that `avgmaxdist` averages: an array of shape (2, columns). The origins are walked in
+    blocks, every job over a contiguous range of origins."""
+    n = len(ranks)
+    # the counts are whole numbers below 2^24, exact in float32
+    both = np.concatenate([labels, np.ones((n, 1), dtype=np.int64)], axis=1).astype(np.float32)
+    comparison = _Comparison(ranks, labels, both, n1)
+    if n_jobs == 0:
+        raise ValueError("n_jobs must be a non-zero integer")
+    workers = min(cpu_count() if n_jobs == -1 else abs(n_jobs), n)
+    rows = _block_rows(n, ranks.shape[1], labels.shape[1], workers)
+    if workers == 1:
+        return comparison.numerators(0, n, rows)
+    bounds = np.arange(workers + 1) * n // workers
+    with Parallel(n_jobs=workers, backend=backend) as parallel:
+        parts = parallel(
+            delayed(comparison.numerators)(int(bounds[job]), int(bounds[job + 1]), rows)
+            for job in range(workers)
+        )
+    return np.max(np.asarray(parts), axis=0)
 
 
 def avgmaxdist(x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray) -> np.floating:
@@ -222,8 +492,9 @@ def _split_labels(
     """Row 0 is the observed split of the pooled sample, 1 for its first n1 points; the
     next `permutations` rows are random relabellings with n1 ones each: shape (1 + permutations, n1 + n2).
 
-    A relabelling is one `rng.permutation(n1 + n2)` whose first n1 entries form the first
-    sample, the relabelling `ks2d2s` draws from the same generator.
+    A relabelling is one `rng.permutation(n1 + n2)` whose first n1 entries name the pooled
+    points of the first sample, counted from the first point of the first sample given; the
+    relabellings of `ks2d2s` come from the same generator in the same order.
     """
     observed = np.zeros((1, n1 + n2), dtype=np.int64)
     observed[0, :n1] = 1

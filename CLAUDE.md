@@ -5,10 +5,10 @@ Guide for an agent working in this repository. What holds for humans as well is 
 ## Layout
 
 - `ndtest/maxdist.f90`: the Fortran kernel. `maxdist` returns the largest difference between the two empirical distribution functions with the points of the first sample as origins; `quadct` turns the counts of one origin into the four quadrant fractions.
-- `ndtest/ksnd.py`: the Python API of the two-dimensional test and the parts that every Kolmogorov-Smirnov test shares. `ks2d2s` is the public function; `avgmaxdist` averages the two directions; `maxdist_wrapper` sorts, ranks and calls the kernel; `_split_labels` draws the relabellings, whose entries name pooled points in the order of the input.
+- `ndtest/ksnd.py`: the Python API of the two-dimensional test, the test of any number of dimensions, and the parts that every Kolmogorov-Smirnov test shares. `ks2d2s` and `kstest` are the public functions; `avgmaxdist` averages the two directions; `maxdist_wrapper` sorts, ranks and calls the kernel; `_split_labels` draws the relabellings, whose entries name pooled points in the order of the input; `_product_numerators` walks the pooled points in blocks and `_Comparison.numerators` counts the orthants of a block with matrix products.
 - `ndtest/ks_jax.py`: the Kolmogorov-Smirnov test of any number of dimensions on a jax device. `kstest_jax` is the public function; the ranks are computed on the host, the counts of a block of origins are matrix products of indicator matrices with the labels, and the numerators are int32.
-- `tests/test_ksnd.py`, `tests/test_ks_jax.py`: the test suites. `reference_maxdist` in them evaluates the definition of the statistic without sorting; the module of a jax backend is skipped when jax is not installed.
-- `tools/benchmark_ks2d2s.py`: the timing behind the table of the README.
+- `tests/test_ksnd.py`, `tests/test_ks_jax.py`: the test suites; the module of a jax backend is skipped when jax is not installed. `tests/conftest.py` provides `reference_maxdist`, the definition of the statistic in any number of dimensions, to both.
+- `tools/benchmark_ks2d2s.py`: the timing behind the tables of the README. `--dims` leaves two dimensions, `--jax` adds the jax backend, `--n-jobs` adds the permutation p-value with several jobs.
 - `meson.build`: the f2py build; the version of the package is declared here.
 - `TODO.md`, `CHANGELOG.md`: open items, and the changes since the last release under `## Unreleased` and those of each version under its heading.
 
@@ -29,8 +29,10 @@ Guide for an agent working in this repository. What holds for humans as well is 
 ## Public API
 
 - `ks2d2s(x1, y1, x2, y2, *, nboot=None, n_jobs=1, rng=None)` is the public entry point of the two-dimensional test on the CPU. raddest, a repository of the same owner, imports it, so the positional coordinates and the keyword-only options stay as they are.
+- `kstest(x1, x2, *, permutations=None, n_jobs=1, rng=None, backend="threading")` is the public entry point of the test of any number of dimensions on the CPU: in two dimensions it is `ks2d2s`, in more its time grows with the square of the size of the pooled sample.
 - `kstest_jax(x1, x2, *, permutations=None, rng=None)` is the public entry point of the test of any number of dimensions on a jax device; its module imports jax at its head, and jax is an optional dependency (`pip install ".[jax]"`).
-- The tests share one convention of the statistic: it is a whole number over `2 n1 n2`, compared exactly across relabellings. A new backend agrees with `reference_maxdist` in the tests to a relative 1e-12, and in two dimensions with the Fortran kernel on the whole number.
+- The tests share one convention of the statistic: it is a whole number over `2 n1 n2`, compared exactly across relabellings. A new backend agrees with `reference_maxdist` in the tests to a relative 1e-12, and in two dimensions with the Fortran kernel on the whole number. Outside two dimensions the counts are exact whole numbers as well: 0/1 matrices in float32 hold the indicator matrices and their products with the labels hold counts below 2^24. `kstest` and `kstest_jax` return the same statistic and p-value for the same `rng`.
+- The matrix products of `kstest` take fresh arrays of their own, never a strided view of a larger array: numpy 2.0 does not copy a strided operand into a buffer, and runs a slow loop instead.
 - The permutation p-value draws its relabellings from `numpy.random.default_rng(rng)`, never from the global `numpy.random` state. It compares whole-number numerators over `2 n1 n2`, so a tie with the observed statistic counts. The pooled sample is sorted and ranked once (`_sorted_pooled`); a relabelling only splits it.
 
 ## Conventions

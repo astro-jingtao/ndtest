@@ -22,9 +22,23 @@ D, p = ks2d2s(x1, y1, x2, y2)
 
 By default (`nboot=None`) the p-value is an analytic approximation. With `nboot=N`, `N` random relabellings of the pooled sample estimate the p-value instead: each relabelling splits the pooled points again into two samples of the sizes n1 and n2, and the p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so this permutation p-value is exact at every sample size; it is a multiple of `1 / (N + 1)` and never 0. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs), `backend` chooses the joblib backend that runs them, threads by default (see Performance), and `rng` makes the relabellings repeatable: it takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does. All four are keyword arguments.
 
+`kstest` runs the same test in any number of dimensions, with numpy:
+
+```python
+import numpy as np
+from ndtest.ksnd import kstest
+
+rng = np.random.default_rng(0)
+x1 = rng.normal(size=(1000, 3))
+x2 = rng.normal(size=(1000, 3)) + 0.1
+D, p = kstest(x1, x2, permutations=200, rng=0)
+```
+
+Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `kstest` calls the Fortran kernel and returns what `ks2d2s` returns. `permutations` takes the place of `nboot`: `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`; outside two dimensions, where no sorted sweep exists, `n_jobs` splits the points into contiguous ranges over the jobs. The time there grows with the square of the size of the pooled sample (see Performance), so `kstest_jax` is the faster choice for large samples.
+
 ## Tests on a jax device
 
-`kstest_jax` computes the Kolmogorov-Smirnov test of two samples of any number of dimensions on a jax device:
+`kstest_jax` computes the test of `kstest` on a jax device:
 
 ```python
 import numpy as np
@@ -36,7 +50,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = kstest_jax(x1, x2, permutations=200, rng=0)
 ```
 
-Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared, which is the statistic of `ks2d2s` in d dimensions; in two dimensions it is the Fortran kernel's, the same whole number over `2 n1 n2`. `permutations` and `rng` are the `nboot` and `rng` of `ks2d2s`, and the same `rng` gives the same relabellings, so both backends return the same p-value. `permutations=None` gives the analytic approximation, which exists for two dimensions only. The counts are exact while `n1 * n2` stays below `2^31`.
+Each sample is an array of shape (n, d), one row per point, and the statistic is the one of `kstest`; in two dimensions it is the Fortran kernel's, the same whole number over `2 n1 n2`. `permutations` and `rng` are those of `kstest`, and the same `rng` gives the same relabellings, so both return the same statistic and p-value. `permutations=None` gives the analytic approximation, which exists for two dimensions only. The counts are exact while `n1 * n2` stays below `2^31`.
 
 The device compares the pooled points once and obtains the counts of every relabelling as one matrix product with the labels, so the cost of the relabellings lies in the device. On a CPU, in two dimensions, 200 relabellings take about 30 ms with 1,000 points per sample and about 0.8 s with 10,000, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value.
 
@@ -83,7 +97,15 @@ A permutation p-value sorts and ranks the pooled sample once and evaluates the s
 
 The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.6 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.43 s with `n_jobs=4`, against 0.37 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
 
-To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--nboot 100` adds the permutation p-value.
+Outside two dimensions, `kstest` compares every pair of pooled points once and takes the counts of the observed split and of every relabelling as matrix products of the 0/1 comparison matrices with the labels; `kstest_jax` does the same on the device. The time of both grows with the square of the size of the pooled sample. In three dimensions, on standard normal points and on the CPU above with jax 0.4.30, the minima of 3 calls are:
+
+| Points per sample | `kstest`, statistic alone | `kstest`, 200 relabellings | `kstest`, 200 relabellings, `n_jobs=4` | `kstest_jax` on the CPU, statistic alone | `kstest_jax` on the CPU, 200 relabellings |
+|-------------------|---------------------------|----------------------------|------------------------------------------|------------------------------------------|-------------------------------------------|
+| 1,000             | 52 ms                     | 0.13 s                     | 0.074 s                                  | 7.6 ms                                   | 44 ms                                     |
+| 3,000             | 0.36 s                    | 0.77 s                     | 0.31 s                                   | 59 ms                                    | 0.18 s                                    |
+| 10,000            | 4.0 s                     | 8.7 s                      | 4.7 s                                    | 0.60 s                                   | 1.7 s                                     |
+
+To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--nboot 100` adds the permutation p-value, `--n-jobs 4` the same call with four jobs, `--dims 3` leaves two dimensions, and `--jax` adds `kstest_jax`.
 
 ## Development
 

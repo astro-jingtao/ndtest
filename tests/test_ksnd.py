@@ -15,6 +15,7 @@ from ndtest.ksnd import (
     avgmaxdist,
     dense_rank,
     ks2d2s,
+    kstest,
     maxdist_wrapper,
 )
 from ndtest.maxdist import maxdist
@@ -308,7 +309,86 @@ class TestPermutationStatistic:
                 * 60
                 * 80
             )
-            assert _relabeled_numerator(pooled, 60, 80, relabelling) == expected
+            assert _relabeled_numerator(pooled, relabelling) == expected
+
+
+class TestKstest:
+    """The test of any number of dimensions on the CPU."""
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_two_dimensions_are_ks2d2s(self, tie):
+        rng = np.random.default_rng(20)
+        if tie:
+            x1, x2 = tied_sample(rng, 300), tied_sample(rng, 500)
+        else:
+            x1, x2 = sample(rng, 300), sample(rng, 500)
+        x1, x2 = np.column_stack(x1), np.column_stack(x2)
+        assert kstest(x1, x2) == ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
+        assert kstest(x1, x2, permutations=100, rng=7, n_jobs=2) == ks2d2s(
+            x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], nboot=100, rng=7, n_jobs=2
+        )
+
+    @pytest.mark.parametrize("tie", [False, True])
+    @pytest.mark.parametrize("dims", [1, 3, 4, 5])
+    def test_agrees_with_the_definition(self, dims, tie, reference_avgmaxdist):
+        rng = np.random.default_rng(21)
+        n1, n2 = 50, 70
+        if tie:
+            x1 = rng.integers(0, 4, size=(n1, dims)).astype(float)
+            x2 = rng.integers(0, 4, size=(n2, dims)).astype(float)
+        else:
+            x1 = rng.normal(size=(n1, dims))
+            x2 = rng.normal(size=(n2, dims)) + 0.2
+        statistic, _ = kstest(x1, x2, permutations=5, rng=0)
+        assert statistic == pytest.approx(reference_avgmaxdist(x1, x2), rel=1e-12)
+
+    def test_the_size_of_a_block_does_not_change_the_result(self, monkeypatch):
+        # the default block holds a few hundred origins; the smallest budget walks one at a time
+        rng = np.random.default_rng(22)
+        x1, x2 = rng.normal(size=(300, 3)), rng.normal(size=(400, 3))
+        expected = kstest(x1, x2, permutations=50, rng=1)
+        assert expected[1] > 1 / 51
+        monkeypatch.setattr("ndtest.ksnd._INDICATOR_ENTRIES", 7)
+        monkeypatch.setattr("ndtest.ksnd._COUNT_ENTRIES", 8)
+        assert kstest(x1, x2, permutations=50, rng=1) == expected
+
+    def test_p_value_is_on_the_grid_of_its_count(self):
+        rng = np.random.default_rng(23)
+        x1, x2 = rng.normal(size=(100, 3)), rng.normal(size=(150, 3))
+        _, p = kstest(x1, x2, permutations=40, rng=0)
+        assert 1 / 41 <= p <= 1
+        assert p * 41 == pytest.approx(round(p * 41))
+
+    def test_n_jobs_does_not_change_the_result(self):
+        rng = np.random.default_rng(24)
+        x1, x2 = rng.normal(size=(400, 3)), rng.normal(size=(400, 3))
+        expected = kstest(x1, x2, permutations=30, rng=1)
+        assert expected[1] > 1 / 31
+        assert kstest(x1, x2, permutations=30, rng=1, n_jobs=2) == expected
+        assert kstest(x1, x2, permutations=30, rng=1, n_jobs=-1) == expected
+
+    def test_zero_jobs_are_refused(self):
+        rng = np.random.default_rng(27)
+        x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
+        with pytest.raises(ValueError, match="non-zero"):
+            kstest(x1, x2, permutations=5, rng=0, n_jobs=0)
+
+    def test_identical_tied_samples_give_one_over_n(self):
+        rng = np.random.default_rng(25)
+        x = rng.integers(0, 5, size=(400, 3)).astype(float)
+        statistic, p = kstest(x, x, permutations=20, rng=0)
+        assert statistic == pytest.approx(1 / 400, rel=1e-5)
+        assert p == 1.0
+
+    def test_analytic_p_value_needs_two_dimensions(self):
+        rng = np.random.default_rng(26)
+        x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
+        with pytest.raises(ValueError, match="two dimensions"):
+            kstest(x1, x2)
+
+    def test_a_one_dimensional_sample_is_refused(self):
+        with pytest.raises(ValueError, match="two-dimensional"):
+            kstest(np.zeros(10), np.zeros((10, 3)), permutations=5, rng=0)
 
 
 class TestSplitLabels:

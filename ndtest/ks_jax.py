@@ -70,8 +70,10 @@ def kstest_jax(
     n1, n2 = len(x1), len(x2)
     labels = _split_labels(n1, n2, permutations, rng)
     ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
-    numerators = _numerators(ranks, jnp.asarray(labels.T, dtype=jnp.float32), n1)
-    total = np.asarray(numerators[0], dtype=np.int64) + np.asarray(numerators[1], dtype=np.int64)
+    numerators = np.asarray(
+        _numerators(ranks, jnp.asarray(labels.T, dtype=jnp.float32), n1), dtype=np.int64
+    )
+    total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     if permutations is None:
         if x1.shape[1] != 2:
