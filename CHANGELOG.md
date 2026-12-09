@@ -4,6 +4,7 @@
 
 ### Added
 
+- The `jax` extra: `pip install ".[jax]"` installs jax next to the package, which the backends of the tests that run on a jax device need. Without the extra the package installs without jax. The CI matrix installs with the extra on Linux, macOS and Windows for Python 3.9 to 3.15.
 - Python 3.15 is supported: `pyproject.toml` declares it, the README lists it and the CI matrix tests it on Linux, macOS and Windows.
 - `ks2d2s` takes the keyword argument `backend`, the joblib backend that runs the bootstrap resamples when `n_jobs` is not 1. It is `"threading"` by default: the resamples run in threads of the calling process and start no worker processes, so the first call with `nboot=100` and `n_jobs=2` takes 0.21 s instead of the 0.9 s of joblib's own default of processes at 10,000 points per sample. `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies. The README states the measured times of both backends.
 - `TODO.md` lists two planned tests: the Kolmogorov-Smirnov test in more than two dimensions and the energy test of raddest.

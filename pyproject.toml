@@ -41,6 +41,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=7.0"]
+jax = ["jax>=0.4.30"]
 
 [project.urls]
 Homepage = "https://github.com/astro-jingtao/ndtest"
