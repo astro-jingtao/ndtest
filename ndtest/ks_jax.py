@@ -112,10 +112,10 @@ def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> 
     halves = jax.vmap(jax.random.bits, in_axes=(0, None, None), out_axes=1)(
         keys, (2, size), jnp.uint16
     )
-    order = halves[::-1].astype(jnp.int32)
+    order = halves[::-1]
     if next(iter(order.devices())).platform == "cpu":
         return jnp.asarray(np.lexsort(np.asarray(order), axis=-1))
-    return jnp.lexsort(order, axis=-1)
+    return jnp.lexsort(order.astype(jnp.int32), axis=-1)
 
 
 def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
