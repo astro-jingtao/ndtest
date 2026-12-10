@@ -43,8 +43,8 @@ def ksnd2s_jax(
         exists for two dimensions only.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
-        are drawn on the device with `jax.random`, so the same seed does not give the
-        relabellings of the CPU tests. None draws a fresh seed.
+        are the ranks of random keys that `jax.random` draws for it, so the same seed does
+        not give the relabellings of the CPU tests. None draws a fresh seed.
 
     Returns
     -------
@@ -96,9 +96,26 @@ def _split_labels(n1: int, n: int, permutations: int | None, seed: int | None) -
         return observed[None]
     if seed is None:
         seed = _fresh_seed()
-    keys = jax.random.split(jax.random.PRNGKey(seed), permutations)
-    relabellings = jax.vmap(lambda key: jax.random.permutation(key, n))(keys)
+    relabellings = _permutation_rows(jax.random.PRNGKey(seed), permutations, n)
     return jnp.concatenate([observed[None], relabellings < n1])
+
+
+def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
+    """Rows ``first`` to ``first + draws - 1`` of the relabellings of `key`, an array of shape
+    `(draws, size)`: row ``p`` is a random permutation of `size` elements, the ranks of `size`
+    random keys of 32 bits that `jax.random` draws from ``fold_in(key, p)``, the same on every
+    device. On a CPU device numpy takes the ranks: its sort of the two 16-bit halves of a key
+    is more than ten times faster than the sort of XLA. Not for a jitted function, which
+    cannot leave the device."""
+    numbers = jnp.arange(first, first + draws)
+    keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key, numbers)
+    halves = jax.vmap(jax.random.bits, in_axes=(0, None, None), out_axes=1)(
+        keys, (2, size), jnp.uint16
+    )
+    if next(iter(halves.devices())).platform == "cpu":
+        return jnp.asarray(np.lexsort(np.asarray(halves[::-1]), axis=-1))
+    keys = halves[0].astype(jnp.uint32) << 16 | halves[1]
+    return jnp.argsort(keys, axis=-1, stable=True)
 
 
 def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:

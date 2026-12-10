@@ -105,12 +105,29 @@ def _split_masks(nx: int, n: int, dtype: jax.dtypes.DTypeLike) -> jax.Array:
 
 def _relabelling_masks(n: int, nx: int, count: int, seed: int) -> jax.Array:
     """Membership masks of ``count`` random relabellings of a pooled sample of ``n`` points,
-    drawn on the device with `jax.random` from `seed`: an array of shape ``(count, n)`` whose
+    drawn with `jax.random` from `seed`: an array of shape ``(count, n)`` whose
     row is 1 where the relabelling puts the point into the first sample, which has ``nx``
     points."""
-    keys = jax.random.split(jax.random.PRNGKey(seed), count)
-    relabellings = jax.vmap(lambda key: jax.random.permutation(key, n))(keys)
+    relabellings = _permutation_rows(jax.random.PRNGKey(seed), count, n)
     return (relabellings < nx).astype(jnp.float32)
+
+
+def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
+    """Rows ``first`` to ``first + draws - 1`` of the relabellings of `key`, an array of shape
+    `(draws, size)`: row ``p`` is a random permutation of `size` elements, the ranks of `size`
+    random keys of 32 bits that `jax.random` draws from ``fold_in(key, p)``, the same on every
+    device. On a CPU device numpy takes the ranks: its sort of the two 16-bit halves of a key
+    is more than ten times faster than the sort of XLA. Not for a jitted function, which
+    cannot leave the device."""
+    numbers = jnp.arange(first, first + draws)
+    keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key, numbers)
+    halves = jax.vmap(jax.random.bits, in_axes=(0, None, None), out_axes=1)(
+        keys, (2, size), jnp.uint16
+    )
+    if next(iter(halves.devices())).platform == "cpu":
+        return jnp.asarray(np.lexsort(np.asarray(halves[::-1]), axis=-1))
+    keys = halves[0].astype(jnp.uint32) << 16 | halves[1]
+    return jnp.argsort(keys, axis=-1, stable=True)
 
 
 def _energy_stats_from_left(
@@ -309,56 +326,83 @@ def _energy_null_jax(
     return float(stat), _law_p_value(law, z, sq_sum=sq_sum, spectrum=out[4:])
 
 
-@partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter", "permutations"))
+_CHUNK_BLOCK_POINTS = 2**24
+
+
+@partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter"))
 def _energy_test_chunked_jax_kernel(
-    x1: jax.Array,
-    x2: jax.Array,
-    key: jax.Array,
+    z: jax.Array,
+    orders: jax.Array,
+    keys: jax.Array,
     *,
     nx: int,
     chunk_size: int,
     chunk_iter: int,
-    permutations: int,
 ) -> jax.Array:
-    """Observed statistic and the two tail counts of the chunked test of
-    :func:`energynd2s_jax` in one jitted call: compiled once per sample shapes, chunk
-    options and number of relabellings. Every estimate is the chunked arithmetic of
-    ``pted.utils.pted_chunk_numpy`` (pted 1.4.1), as in :func:`ndtest.energy._energy_test_chunked`:
-    the average of `chunk_iter` energy distances of random sub-samples, and a shuffle of the
-    pooled sample before every relabelled estimate. The sub-samples and the relabellings
-    are drawn on the device with `jax.random` from `key`."""
-    z = jnp.concatenate([x1, x2], axis=0)
-    # three streams of keys: the sub-samples of the first sample of every estimate, those
-    # of the second sample, and the relabelling before every estimate; row 0 of the first
-    # two is the observed statistic
-    key_first, key_second, key_pooled = jax.random.split(key, 3)
-    keys_first = jax.random.split(key_first, (permutations + 1, chunk_iter))
-    keys_second = jax.random.split(key_second, (permutations + 1, chunk_iter))
-    keys_pooled = jax.random.split(key_pooled, permutations + 1)
+    """The chunked statistics of the splits whose orders of the pooled sample ``z`` are the
+    rows of ``orders``, one jitted call that is compiled once per sample shape and chunk
+    options. A split takes the first ``nx`` points of its order as its first sample and the
+    rest as its second. Its statistic is the chunked estimate of
+    :func:`ndtest.energy._energy_test_chunked`: the average of `chunk_iter` energy distances
+    of random sub-samples, one of each sample. A sub-sample is a block of `chunk_size`
+    consecutive points of its sample in the order of the split, from a start that ``keys``
+    gives to every estimate, to the end of the sample and around: a sub-sample drawn without
+    replacement."""
+    ny = z.shape[0] - nx
+    c_a, c_b = min(chunk_size, nx), min(chunk_size, ny)
 
-    def sub_samples(a: jax.Array, b: jax.Array, keys_a: jax.Array, keys_b: jax.Array) -> jax.Array:
-        """The average of `chunk_iter` energy distances of random sub-samples of `chunk_size`
-        points of `a` and of `b`: the front of a permutation of the sample is a sub-sample
-        drawn without replacement."""
-        c_a, c_b = min(chunk_size, a.shape[0]), min(chunk_size, b.shape[0])
+    def estimate(order: jax.Array, key: jax.Array) -> jax.Array:
+        key_a, key_b = jax.random.split(key)
+        starts_a = jax.random.randint(key_a, (chunk_iter,), 0, nx)
+        starts_b = jax.random.randint(key_b, (chunk_iter,), 0, ny)
+        pos_a = (starts_a[:, None] + jnp.arange(c_a)[None, :]) % nx
+        pos_b = nx + (starts_b[:, None] + jnp.arange(c_b)[None, :]) % ny
+        return jnp.mean(jax.vmap(energy_distance_jax)(z[order[pos_a]], z[order[pos_b]]))
 
-        def one(key_a: jax.Array, key_b: jax.Array) -> jax.Array:
-            ia = jax.random.permutation(key_a, a.shape[0])[:c_a]
-            ib = jax.random.permutation(key_b, b.shape[0])[:c_b]
-            return energy_distance_jax(a[ia], b[ib])
+    return jax.lax.map(lambda args: estimate(*args), (orders, keys))
 
-        return jnp.mean(jax.vmap(one)(keys_a, keys_b))
 
-    test_stat = sub_samples(x1, x2, keys_first[0], keys_second[0])
-    if not permutations:
-        return jnp.concatenate([test_stat[None], jnp.zeros(2, test_stat.dtype)])
+def _energy_test_chunked_jax(
+    z: jax.Array, permutations: int, seed: int, *, nx: int, chunk_size: int, chunk_iter: int
+) -> tuple[jax.Array, int, int]:
+    """Observed statistic and the two tail counts of the chunked test on the device.
 
-    def relabelled(p: jax.Array) -> jax.Array:
-        zp = z[jax.random.permutation(keys_pooled[p + 1], z.shape[0])]
-        return sub_samples(zp[:nx], zp[nx:], keys_first[p + 1], keys_second[p + 1])
-
-    stats = jnp.concatenate([test_stat[None], jax.lax.map(relabelled, jnp.arange(permutations))])
-    return jnp.stack([test_stat, jnp.sum(stats[1:] >= stats[0]), jnp.sum(stats[1:] <= stats[0])])
+    The relabellings are the rows of :func:`_permutation_rows` under `seed`, drawn in blocks
+    whose orders hold at most `_CHUNK_BLOCK_POINTS` points; a row depends on the seed and on
+    its number only, so the blocks change no statistic. The observed statistic keeps the
+    split and gives each sample a random order of its own, so that its sub-samples are drawn
+    like those of the relabellings.
+    """
+    n = z.shape[0]
+    key_observed, key_relabelled, key_observed_starts, key_starts = jax.random.split(
+        jax.random.PRNGKey(seed), 4
+    )
+    key_first, key_second = jax.random.split(key_observed)
+    observed = jnp.concatenate(
+        [
+            _permutation_rows(key_first, 1, nx)[0],
+            nx + _permutation_rows(key_second, 1, n - nx)[0],
+        ]
+    )
+    kernel = partial(
+        _energy_test_chunked_jax_kernel,
+        nx=nx,
+        chunk_size=chunk_size,
+        chunk_iter=chunk_iter,
+    )
+    test_stat = kernel(z, observed[None], key_observed_starts[None])[0]
+    count_ge = count_le = 0
+    block = max(1, _CHUNK_BLOCK_POINTS // n)
+    for begin in range(0, permutations, block):
+        end = min(begin + block, permutations)
+        orders = _permutation_rows(key_relabelled, end - begin, n, first=begin)
+        keys_starts = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(
+            key_starts, jnp.arange(begin, end)
+        )
+        stats = kernel(z, orders, keys_starts)
+        count_ge += int(jnp.sum(stats >= test_stat))
+        count_le += int(jnp.sum(stats <= test_stat))
+    return test_stat, count_ge, count_le
 
 
 def _check_layout(
@@ -400,9 +444,9 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     """Two-sample test on the energy distance, on a jax device.
 
     The statistic, the scaling, the chunked estimation and the two-tailed ``overfit`` flag
-    are those of :func:`ndtest.energy.energynd2s`. The relabellings are drawn on the device
-    with `jax.random` from `seed`, so the same seed does not give the p-value of the CPU
-    test. With ``permutations=None`` no relabelling is drawn and the p-value is that of the
+    are those of :func:`ndtest.energy.energynd2s`. The relabellings are the ranks of
+    random keys that `jax.random` draws for `seed`, so the same seed does not give the
+    p-value of the CPU test. With ``permutations=None`` no relabelling is drawn and the p-value is that of the
     closed-form null under ``law``. The whole pooled distance matrix is held on the device
     unless `batch_size` is given, and never in the chunked mode.
 
@@ -487,14 +531,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     if seed is None:
         seed = _fresh_seed()
     if chunk_size is not None:
-        test_stat, count_ge, count_le = _energy_test_chunked_jax_kernel(
-            x1,
-            x2,
-            jax.random.PRNGKey(seed),
+        test_stat, count_ge, count_le = _energy_test_chunked_jax(
+            jnp.concatenate([x1, x2], axis=0),
+            permutations,
+            seed,
             nx=x1.shape[0],
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
-            permutations=permutations,
         )
     else:
         masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)

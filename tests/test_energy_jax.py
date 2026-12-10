@@ -16,7 +16,13 @@ import jax.numpy as jnp
 
 from ndtest.energy import _masked_energy_stats, energy_distance, energynd2s
 import ndtest.energy_jax
-from ndtest.energy_jax import _as_jax_float, _jax_cdist_sq, energy_distance_jax, energynd2s_jax
+from ndtest.energy_jax import (
+    _as_jax_float,
+    _jax_cdist_sq,
+    _permutation_rows,
+    energy_distance_jax,
+    energynd2s_jax,
+)
 
 # float32 roundoff of the device: the energy distance is a small difference of large sums
 RTOL_JAX = 1e-3
@@ -130,21 +136,22 @@ class TestEnergyTestJax:
         assert stat_jax == pytest.approx(energy_distance(x1, x2), rel=RTOL_JAX, abs=1e-4)
 
     def test_the_relabellings_are_those_of_jax_random(self, energy_samples):
-        # the relabellings of the test are the `jax.random` permutations of the pooled sample
-        # under the seed: the count is the same when those relabellings are evaluated with
-        # numpy. The samples come from one distribution, so about half of the relabellings
-        # reach the observed statistic and other relabellings would change the count
+        # the relabellings of the test are those of `jax.random` under the seed: the count is
+        # the same when those relabellings are evaluated with numpy. The device compares its
+        # statistics in float32, so a relabelling within the roundoff of the observed one can
+        # fall on either side; the other relabellings decide the count. The samples come from
+        # one distribution, so about half of the relabellings reach the observed statistic
         x1, x2 = energy_samples(n_x=300, n_y=300)
         nx = 300
         _, p_jax = energynd2s_jax(x1, x2, permutations=200, seed=3)
         assert 1 / 201 < p_jax < 1
-        keys = jax.random.split(jax.random.PRNGKey(3), 200)
-        relabellings = np.asarray(
-            jax.vmap(lambda key: jax.random.permutation(key, nx + len(x2)))(keys)
-        )
+        relabellings = np.asarray(_permutation_rows(jax.random.PRNGKey(3), 200, nx + len(x2)))
         d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
         stats = _masked_energy_stats(d, nx, (relabellings < nx).astype(float))
-        assert p_jax == pytest.approx((1 + np.sum(stats >= energy_distance(x1, x2))) / 201)
+        observed = energy_distance(x1, x2)
+        count = np.sum(stats >= observed)
+        undecided = np.sum(np.abs(stats - observed) <= RTOL_JAX * observed)
+        assert count <= round(p_jax * 201) - 1 <= count + undecided
 
     def test_same_distribution_gives_large_p(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300)
@@ -426,6 +433,39 @@ class TestEnergyTestChunkedJax:
         first = energynd2s_jax(x1, x2, permutations=10, seed=11, chunk_size=50, chunk_iter=5)
         second = energynd2s_jax(x1, x2, permutations=10, seed=11, chunk_size=50, chunk_iter=5)
         assert first == second
+
+    def test_a_chunk_as_large_as_the_sample_draws_without_replacement(self):
+        # two samples of two points: a sub-sample of two points is the whole sample in
+        # another order, so every estimate is the energy distance of the whole samples; a
+        # sub-sample drawn with replacement could hold one point twice
+        x1 = np.array([[0.0], [2.0]])
+        x2 = np.array([[0.5], [2.5]])
+        expected = energy_distance(x1, x2)
+        for seed in (0, 1, 2):
+            stat, _ = energynd2s_jax(x1, x2, permutations=0, seed=seed, chunk_size=2, chunk_iter=10)
+            assert stat == pytest.approx(expected, rel=1e-6)
+
+    def test_sub_samples_change_with_the_seed(self):
+        # sub-samples of one point: twice the distance of two points, so the statistic takes
+        # one of the values of the four pairs of a point of each sample
+        x1 = np.array([[0.0], [2.0]])
+        x2 = np.array([[0.5], [2.5]])
+        values = [2 * abs(a - b) for a in (0.0, 2.0) for b in (0.5, 2.5)]
+        stats = [
+            energynd2s_jax(x1, x2, permutations=0, seed=seed, chunk_size=1, chunk_iter=1)[0]
+            for seed in range(8)
+        ]
+        assert all(any(stat == pytest.approx(v, rel=1e-6) for v in values) for stat in stats)
+        assert len(set(np.round(stats, 5))) > 1
+
+    def test_the_blocks_of_the_relabellings_change_nothing(self, energy_samples, monkeypatch):
+        # the orders of the relabellings are drawn in blocks that bound the memory; one
+        # relabelling per block gives the result of one block for all
+        x1, x2 = energy_samples(shift=0.3)
+        whole = energynd2s_jax(x1, x2, permutations=20, seed=0, chunk_size=50, chunk_iter=5)
+        monkeypatch.setattr(ndtest.energy_jax, "_CHUNK_BLOCK_POINTS", 2 * (len(x1) + len(x2)))
+        blocked = energynd2s_jax(x1, x2, permutations=20, seed=0, chunk_size=50, chunk_iter=5)
+        assert blocked == whole
 
     def test_two_tailed_returns_the_flag(self, energy_samples):
         # the chunked statistic of two identical samples is not 0, so the flag is weak

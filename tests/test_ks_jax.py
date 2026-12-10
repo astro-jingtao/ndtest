@@ -4,9 +4,11 @@ import numpy as np
 import pytest
 
 jax = pytest.importorskip("jax")
+import jax.numpy as jnp
 
+from ndtest.energy_jax import _permutation_rows as _energy_permutation_rows
 import ndtest.ks_jax
-from ndtest.ks_jax import ksnd2s_jax
+from ndtest.ks_jax import _permutation_rows, ksnd2s_jax
 from ndtest.ksnd import _product_numerators, _ranks, ks2d2s, ksnd2s
 
 
@@ -145,8 +147,7 @@ class TestPValue:
         x1, x2 = sample(rng, n1, 3, tie=True), sample(rng, n2, 3, tie=True)
         _, p_device = ksnd2s_jax(x1, x2, permutations=60, seed=5)
         assert 1 / 61 < p_device < 1
-        keys = jax.random.split(jax.random.PRNGKey(5), 60)
-        relabellings = np.asarray(jax.vmap(lambda key: jax.random.permutation(key, n1 + n2))(keys))
+        relabellings = np.asarray(_permutation_rows(jax.random.PRNGKey(5), 60, n1 + n2))
         # one column per split, the observed split first
         labels = np.concatenate([(np.arange(n1 + n2) < n1)[None], relabellings < n1])
         labels = labels.T.astype(np.int64)
@@ -181,6 +182,49 @@ class TestPValue:
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
         with pytest.raises(ValueError, match="two dimensions"):
             ksnd2s_jax(x1, x2)
+
+
+class TestPermutationRows:
+    """The relabellings of the device backends: the ranks of random keys of `jax.random`."""
+
+    def test_rows_are_independent_permutations(self):
+        rows = np.asarray(_permutation_rows(jax.random.PRNGKey(0), 200, 500))
+        assert rows.shape == (200, 500)
+        assert np.all(np.sort(rows, axis=1) == np.arange(500))
+        assert len({tuple(row) for row in rows}) == 200
+
+    def test_a_row_orders_the_positions_by_their_keys(self):
+        # `jax.random` draws two 16-bit halves for every position of a row, and the row
+        # sorts the positions by them, the first half first
+        key = jax.random.PRNGKey(0)
+        row_key = jax.random.fold_in(key, 3)
+        halves = np.asarray(jax.random.bits(row_key, (2, 200), dtype=jnp.uint16))
+        order = sorted(range(200), key=lambda i: (int(halves[0, i]), int(halves[1, i])))
+        assert np.array_equal(np.asarray(_permutation_rows(key, 1, 200, first=3))[0], order)
+
+    def test_the_rows_form_a_stream(self):
+        # a row depends on the key and on its number only
+        key = jax.random.PRNGKey(0)
+        whole = np.asarray(_permutation_rows(key, 60, 300))
+        assert np.array_equal(whole[:20], np.asarray(_permutation_rows(key, 20, 300)))
+        assert np.array_equal(whole[25:40], np.asarray(_permutation_rows(key, 15, 300, first=25)))
+
+    def test_the_sort_of_xla_gives_the_same_rows(self):
+        # on a CPU device numpy takes the ranks; on an accelerator the stable sort of XLA
+        # does, on the same keys
+        key = jax.random.PRNGKey(0)
+        rows = np.asarray(_permutation_rows(key, 20, 300))
+        for p in range(20):
+            halves = jax.random.bits(jax.random.fold_in(key, p), (2, 300), dtype=jnp.uint16)
+            keys = halves[0].astype(jnp.uint32) << 16 | halves[1]
+            assert np.array_equal(rows[p], np.asarray(jnp.argsort(keys, stable=True)))
+
+    def test_the_energy_backend_draws_the_same_rows(self):
+        key = jax.random.PRNGKey(0)
+        assert np.array_equal(
+            np.asarray(_permutation_rows(key, 10, 100)),
+            np.asarray(_energy_permutation_rows(key, 10, 100)),
+        )
 
 
 class TestInputs:
