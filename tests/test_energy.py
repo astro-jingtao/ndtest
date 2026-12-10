@@ -523,10 +523,10 @@ class TestEnergyNull:
 
     def test_quadratic_form_is_exact_for_one_term_and_tracks_monte_carlo(self, monkeypatch):
         # a form of one or two terms decays slowly, so the inversion integrates millions of
-        # periods and takes seconds per call: two values of z each
+        # periods and takes seconds per call
         # one term: Q = (Z^2 - 1) / sqrt(2) is a shifted, scaled chi2_1
         one = np.array([1 / np.sqrt(2)])
-        for z in (-1.0, 0.5):
+        for z in (-1.0, 0.5, 3.0, 6.0, 9.0):
             expected = float(chi2.sf(1 + np.sqrt(2) * z, 1))
             p, exact = _qf_sf(z, one)
             assert p == pytest.approx(expected, rel=1e-6, abs=1e-12)
@@ -535,7 +535,7 @@ class TestEnergyNull:
         mu = np.array([0.6, 0.1]) / np.sqrt(2 * (0.6**2 + 0.1**2))
         rng = np.random.default_rng(13)
         draws = (rng.standard_normal((4_000_000, 2)) ** 2 - 1) @ mu
-        for z in (1.0, 4.5):
+        for z in (1.0, 3.0, 4.5):
             mc = (draws > z).mean()
             assert _qf_sf(z, mu)[0] == pytest.approx(mc, rel=4 * 1 / np.sqrt(4e6 * mc))
         # beyond the work budget the three-moment law stands in, and says so
@@ -721,3 +721,96 @@ class TestEnergyTestChunked:
             energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(0), chunk_size=50)
         with pytest.raises(ValueError, match="together"):
             energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(0), chunk_iter=5)
+
+    def test_chunk_options_must_be_positive_ints(self, energy_samples):
+        x1, x2 = energy_samples(shift=0.3)
+        for size, count in ((0, 2), (20, 0), (-1, 2), (2.5, 2), (20, "3")):
+            with pytest.raises(ValueError, match="positive ints"):
+                energynd2s(x1, x2, permutations=5, chunk_size=size, chunk_iter=count)
+
+
+class TestEnergyTestClosedForm:
+    """`permutations=None`: the p-value of the closed-form null, with no relabelling."""
+
+    @pytest.mark.parametrize("law", ["rank_one", "three_moment", "quadratic"])
+    def test_is_the_p_value_of_energy_null(self, energy_samples, law):
+        x1, x2 = energy_samples(n_x=200, n_y=150, shift=0.3)
+        null = energy_null(x1, x2, law=law)
+        result = energynd2s(x1, x2, permutations=None, law=law)
+        assert result == (null.stat, null.p)
+        assert isinstance(result[0], float)
+        assert isinstance(result[1], float)
+
+    def test_the_default_law_is_the_three_moment_law(self, energy_samples):
+        x1, x2 = energy_samples(n_x=200, n_y=150, shift=0.3)
+        assert energynd2s(x1, x2, permutations=None) == energynd2s(
+            x1, x2, permutations=None, law="three_moment"
+        )
+
+    def test_the_statistic_is_the_one_of_the_permutation_test(self, energy_samples):
+        x1, x2 = energy_samples(shift=0.3)
+        full = energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(3))[0]
+        assert energynd2s(x1, x2, permutations=None)[0] == pytest.approx(full, rel=1e-12)
+
+    def test_the_laws_give_the_p_values_of_the_shift(self, energy_samples):
+        # a shift of 0.3 is visible at the floor of 200 relabellings and the three laws rank
+        # it alike; the rank-one law is the conservative one
+        x1, x2 = energy_samples(n_x=300, n_y=300, shift=0.3)
+        p = {
+            law: energynd2s(x1, x2, permutations=None, law=law)[1]
+            for law in ("rank_one", "three_moment", "quadratic")
+        }
+        assert all(value < 0.01 for value in p.values())
+        assert p["rank_one"] > p["three_moment"]
+
+    def test_a_far_shift_gives_a_p_below_the_permutation_floor(self, energy_samples):
+        x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
+        _, p = energynd2s(x1, x2, permutations=None)
+        assert p < 1e-10
+
+    def test_scale_is_applied(self, energy_samples):
+        x1, x2 = energy_samples(n_x=200, n_y=150, shift=0.3)
+        unscaled = energynd2s(x1, x2, permutations=None, law="rank_one")
+        uniform = energynd2s(x1, x2, permutations=None, law="rank_one", scale=[2.0, 2.0])
+        assert uniform[0] == pytest.approx(2 * unscaled[0])
+        assert uniform[1] == pytest.approx(unscaled[1])
+        weighed = energynd2s(x1, x2, permutations=None, law="rank_one", scale=[0.01, 1.0])
+        assert weighed[1] != pytest.approx(unscaled[1])
+
+    def test_draws_no_relabelling(self, energy_samples, monkeypatch):
+        x1, x2 = energy_samples(n_x=50, n_y=50)
+        monkeypatch.setattr(
+            ndtest.energy,
+            "_permuted_energy_stats",
+            lambda *args: pytest.fail("the closed-form p-value drew a relabelling"),
+        )
+        _, p = energynd2s(x1, x2, permutations=None)
+        assert 0 <= p <= 1
+
+    def test_the_options_name_no_test(self, energy_samples):
+        x1, x2 = energy_samples(n_x=50, n_y=50)
+        with pytest.raises(ValueError, match="no overfit flag"):
+            energynd2s(x1, x2, permutations=None, two_tailed=True)
+        with pytest.raises(ValueError, match="whole samples"):
+            energynd2s(x1, x2, permutations=None, chunk_size=20, chunk_iter=2)
+        with pytest.raises(ValueError, match="needs permutations=None"):
+            energynd2s(x1, x2, permutations=20, law="rank_one")
+        with pytest.raises(ValueError, match="law must be one of"):
+            energynd2s(x1, x2, permutations=None, law="chi2")
+
+    def test_identical_samples_give_the_statistic_zero_and_a_large_p(self, energy_samples):
+        # the statistic 0 is the smallest value that a split of the pooled sample gives
+        x1, _ = energy_samples(n_x=60, n_y=60)
+        stat, p = energynd2s(x1, x1, permutations=None)
+        assert stat == pytest.approx(0.0, abs=1e-12)
+        assert p > 0.99
+
+    def test_a_pooled_sample_without_spread_is_refused(self):
+        # every split of such a sample gives the same statistic: the null is a single point
+        with pytest.raises(ValueError, match="no spread"):
+            energynd2s(np.zeros((5, 2)), np.zeros((5, 2)), permutations=None)
+
+    def test_needs_four_pooled_points(self, energy_samples):
+        x1, x2 = energy_samples(n_x=2, n_y=1)
+        with pytest.raises(ValueError, match="4 pooled"):
+            energynd2s(x1, x2, permutations=None)

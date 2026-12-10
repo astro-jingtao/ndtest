@@ -74,6 +74,8 @@ null = energy_null(x1, x2)
 
 Each sample is an array of shape (n, d), one row per point, and `permutations` is the number of relabellings. The pooled distance matrix is computed once, and every relabelling costs one matrix product with its membership mask. `energy_distance` returns the statistic alone.
 
+With `permutations=None` no relabelling is drawn: the p-value comes from the closed-form null of the statistic, the one `energy_null` returns. Its mean and standard deviation are exact over every split of the pooled sample, and its shape is a law read from the spectrum of the centred distance matrix, selected by `law`: `"three_moment"` by default, `"rank_one"` or `"quadratic"`. That p-value has no floor and is exact at no level; the theory document measures how far each law is from the null.
+
 With `two_tailed=True` the p-value doubles the smaller of the two tails, and a third value `overfit` says whether the observed statistic lies in the lower tail at level `alpha`: the two samples are closer together than random splits of the pooled sample are, which is what a fit evaluated on the samples it was fitted to produces. `scale` weighs the features before the distances: a vector of positive multipliers, or `"unit_variance"` for the inverse standard deviation of the pooled sample. With `chunk_size` and `chunk_iter` every statistic is estimated on random sub-samples of `chunk_size` points, averaged over `chunk_iter` draws; the time stays within reach for large samples and the test stays exact. `permutation_resolution(permutations=N)` gives the smallest p-value a count can return, and `permutation_resolution(alpha=a)` the smallest count that can reject at level `a`.
 
 `energy_null(x1, x2)` is the closed-form null of the energy distance over the relabellings of the pooled sample: its exact mean and standard deviation over every split, and a p-value that has no floor, read from the spectrum of the centred distance matrix. `law` selects the law that gives the p-value: `"three_moment"` (the default), `"rank_one"` or `"quadratic"`.
@@ -90,7 +92,7 @@ x2 = rng.normal(size=(800, 3)) + 0.1
 statistic, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-It takes the options of `energynd2s` but the chunked ones and `rng`, which `seed` replaces: the relabellings are drawn on the device with `jax.random`. `batch_size` makes it accumulate the pooled distance matrix in row blocks instead of holding it whole on the device. `energy_distance_jax` is the statistic on the device.
+It takes the options of `energynd2s` but `rng`, which `seed` replaces: the relabellings are drawn on the device with `jax.random`. `batch_size` makes it accumulate the pooled distance matrix in row blocks instead of holding it whole on the device; the chunked mode builds none of it, and the quadratic law needs all of it. `energy_distance_jax` is the statistic on the device.
 
 The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points with numpy and 4 on the device: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance with jax 0.4.30, the minima of 5 calls of `tools/benchmark_energy.py` are:
 

@@ -1,6 +1,7 @@
 """Energy-distance comparison of two samples of any number of dimensions, with numpy.
 
-- :func:`energynd2s` is the two-sample permutation test on the energy distance;
+- :func:`energynd2s` is the two-sample test on the energy distance: a permutation test
+  by default, or the p-value of the closed-form null without relabellings;
   :func:`energy_distance` is the statistic alone.
 - :func:`energy_null` is the closed-form permutation null of the statistic: its exact mean
   and standard deviation over the relabellings, and a p-value without a floor.
@@ -408,6 +409,79 @@ def _check_law(law: str) -> None:
         raise ValueError(f"law must be one of {NULL_LAWS}, not {law!r}")
 
 
+def _law_p_value(
+    law: str,
+    z: float,
+    *,
+    sq_sum: float | None = None,
+    trace_cube: float | None = None,
+    spectrum: np.ndarray | None = None,
+) -> float:
+    """The p-value of one law at the standardized statistic `z`, in [0, 1]: `"rank_one"`
+    needs `z` alone, `"three_moment"` the second and third power sums of the eigenvalues of
+    the centered matrix (`sq_sum` and `trace_cube`), and `"quadratic"` its eigenvalues."""
+    if law == "rank_one":
+        p = float(_rank_one_sf(z))
+    elif law == "three_moment":
+        p = float(_three_moment_sf(z, _law_skew(trace_cube, sq_sum)))
+    elif law == "quadratic":
+        p = _qf_sf(z, _qf_mu(spectrum, sq_sum))[0]
+    else:
+        raise ValueError(f"law must be one of {NULL_LAWS}, not {law!r}")
+    return min(max(p, 0.0), 1.0)
+
+
+def _check_chunk_options(
+    chunk_size: int | None, chunk_iter: int | None
+) -> tuple[int | None, int | None]:
+    """The chunk options of the tests as python ints: both None for the statistic on the
+    whole samples, or both given and positive."""
+    if chunk_size is None and chunk_iter is None:
+        return None, None
+    if chunk_size is None or chunk_iter is None:
+        raise ValueError(
+            "chunk_size and chunk_iter must be given together for chunked "
+            "estimation, or both left as None"
+        )
+    for value in (chunk_size, chunk_iter):
+        if not isinstance(value, (int, np.integer)) or value <= 0:
+            raise ValueError(
+                f"chunk_size and chunk_iter must be positive ints, "
+                f"not {chunk_size!r} and {chunk_iter!r}"
+            )
+    return int(chunk_size), int(chunk_iter)
+
+
+def _law_of_test(
+    permutations: int | None, law: str | None, *, two_tailed: bool, chunked: bool
+) -> str | None:
+    """The law that gives the closed-form p-value when `permutations` is None, the default
+    law when `law` is None; None when relabellings give the p-value. With a number of
+    relabellings `law` selects nothing and is refused. The closed-form p-value has no
+    overfit flag and is that of the statistic on the whole samples, so it refuses
+    `two_tailed` and the chunk options."""
+    if permutations is not None:
+        if law is not None:
+            raise ValueError(
+                "law selects the closed-form p-value, which needs permutations=None; "
+                f"got permutations={permutations}"
+            )
+        return None
+    if two_tailed:
+        raise ValueError(
+            "the closed-form p-value has no overfit flag: "
+            "give a number of permutations with two_tailed=True"
+        )
+    if chunked:
+        raise ValueError(
+            "the closed-form p-value is that of the statistic on the whole samples: "
+            "give a number of permutations for the chunked test"
+        )
+    law = DEFAULT_NULL_LAW if law is None else law
+    _check_law(law)
+    return law
+
+
 class EnergyNull(NamedTuple):
     """Closed-form permutation null returned by :func:`energy_null`:
     observed ``stat``, exact permutation ``mean`` and ``sd``, standardized
@@ -508,14 +582,14 @@ def energy_null(
         "sd": sd,
         "z": z,
         "law": law,
-        "p_rank_one": min(max(float(_rank_one_sf(z)), 0.0), 1.0),
+        "p_rank_one": _law_p_value("rank_one", z),
     }
     if law == "rank_one":
         return EnergyNull(p=out["p_rank_one"], **out)
     s2, trace_cube, fourth = _spectrum_moments(centered)
     skew = _law_skew(trace_cube, s2)
     out.update(
-        p_three_moment=min(max(float(_three_moment_sf(z, skew)), 0.0), 1.0),
+        p_three_moment=_law_p_value("three_moment", z, sq_sum=s2, trace_cube=trace_cube),
         skew=skew,
         kurtosis=12.0 * fourth / s2**2,
         d_eff=8.0 / skew**2,
@@ -536,15 +610,16 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     x1: ArrayLike,
     x2: ArrayLike,
     *,
-    permutations: int = 200,
+    permutations: int | None = 200,
     rng: np.random.Generator | int | None = None,
     scale: ArrayLike | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
+    law: str | None = None,
 ) -> tuple[float, float] | tuple[float, float, bool]:
-    """Two-sample permutation test on the energy distance.
+    """Two-sample test on the energy distance.
 
     The pooled distance matrix is computed once; the energy distance of every
     relabelling of the pooled sample follows from one matrix product of its 0/1 membership
@@ -553,17 +628,23 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     the smaller tail and an ``overfit`` flag reports a statistic in the lower tail at level
     ``alpha``. With ``chunk_size`` and ``chunk_iter`` every distance is estimated on random
     sub-samples, at the cost ``O(chunk_size^2 * chunk_iter)`` instead of the square of the
-    pooled size, and the test stays exact. ``docs/energy_theory.md``, sections 1 and 2,
-    give the details.
+    pooled size, and the test stays exact. With ``permutations=None`` no relabelling is
+    drawn: the p-value is that of the closed-form null of the statistic, whose exact mean
+    and standard deviation and whose law come from the spectrum of the centred pooled
+    distance matrix (:func:`energy_null`); it has no floor and it is not exact at any
+    level. ``docs/energy_theory.md`` gives the details, the calibration of each law in its
+    section 3.
 
     Parameters
     ----------
     x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
-    permutations : int, default=200
+    permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the p-value; the
         p-value is a multiple of ``1 / (1 + permutations)`` and is never 0 (see
-        :func:`ndtest.permutation.permutation_resolution`).
+        :func:`ndtest.permutation.permutation_resolution`). None returns instead the
+        p-value of the closed-form null under ``law``; :func:`energy_null` states what each
+        law costs.
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
         takes one: a seed or a generator. None creates a fresh default generator.
@@ -572,19 +653,23 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         ``'unit_variance'`` (pooled inverse std; permutation-invariant).
     chunk_size, chunk_iter : int or None, optional
         Sub-sample size and draw count for chunked estimation (provide both or
-        neither).
+        neither, both positive).
     two_tailed : bool, default=False
         Return two-tailed p-value and lower-tail ``overfit`` flag.
     alpha : float, default=0.05
         Lower-tail level for ``overfit`` (two-tailed mode; warns if
         ``permutations < 1 / alpha - 1``).
+    law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
+        Law of the closed-form null that gives the p-value when ``permutations`` is None;
+        None is ``'three_moment'``. With a number of relabellings it must be left None.
 
     Returns
     -------
     test_stat : float
         Energy distance between ``x1`` and ``x2``.
     p_value : float
-        One-tailed or two-tailed permutation p-value.
+        One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
+        p-value of the closed-form null.
     overfit : bool, optional
         Returned only when ``two_tailed=True``.
 
@@ -593,10 +678,18 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``scale`` or the chunk options are
-        invalid, or ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``.
+        invalid, ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options
+        name no test: ``law`` with a number of relabellings, or ``permutations=None`` with
+        ``two_tailed=True`` or with the chunk options.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+    law = _law_of_test(
+        permutations,
+        law,
+        two_tailed=two_tailed,
+        chunked=chunk_size is not None or chunk_iter is not None,
+    )
     if two_tailed:
         _warn_if_flag_cannot_fire(permutations, alpha)
     x1 = np.asarray(x1, dtype=float)
@@ -609,12 +702,11 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         )
     if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
+    chunk_size, chunk_iter = _check_chunk_options(chunk_size, chunk_iter)
+    if law is not None:
+        null = energy_null(x1, x2, scale=scale, law=law)
+        return null.stat, null.p
     scale = _resolve_scale(scale, x1, x2)
-    if (chunk_size is None) != (chunk_iter is None):
-        raise ValueError(
-            "chunk_size and chunk_iter must be given together for chunked "
-            "estimation, or both left as None"
-        )
 
     rng = np.random.default_rng(rng)
 

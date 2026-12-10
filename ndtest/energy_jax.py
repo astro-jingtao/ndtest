@@ -1,6 +1,7 @@
 """Energy test of two samples of any number of dimensions, on a jax device.
 
-:func:`energynd2s_jax` is the test of :func:`ndtest.energy.energynd2s` on a device;
+:func:`energynd2s_jax` is the test of :func:`ndtest.energy.energynd2s` on a device, with
+its permutation p-value, its closed-form p-value and its chunked estimation;
 :func:`energy_distance_jax` is its statistic. Both compute in float32 unless jax's 64-bit
 mode is on and the inputs are float64.
 """
@@ -16,6 +17,10 @@ from numpy.typing import ArrayLike
 
 from ndtest.energy import (
     _assemble_pvalue,
+    _check_chunk_options,
+    _law_of_test,
+    _law_p_value,
+    _null_moments_from_sums,
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
@@ -186,34 +191,232 @@ def _masked_energy_stats_blocked(
     return left[:, : eye_masks.shape[1]], jnp.sum(totals)
 
 
-def energynd2s_jax(
+@partial(jax.jit, static_argnames=("nx", "batch_size", "law"))
+def _energy_null_jax_kernel(z: jax.Array, nx: int, batch_size: int | None, law: str) -> jax.Array:
+    """The ingredients of the closed-form null in one jitted call: the observed statistic,
+    then the trace, the sum of the squared entries and the sum of the squared diagonal of
+    the centered matrix ``A = -C d C``, then what the law adds, the trace of its cube for
+    the three-moment law and its eigenvalues, largest first, for the quadratic law. With
+    `batch_size` the pooled distance matrix is walked in slabs that are never held
+    together; the trace of the cube is then the sum over the pairs of slabs of the product
+    of two slabs, so every slab is built once more per slab."""
+    n = z.shape[0]
+    if batch_size is None:
+        d = _jax_cdist(z, z)
+        eye = _split_masks(nx, n, z.dtype)[None]
+        left, total = _exact_dot(eye, d), jnp.sum(d)
+        stat = _energy_stats_from_left(left, eye, total, nx)[0]
+        row_mean = jnp.mean(d, axis=1)
+        centered = -(d - row_mean[:, None] - row_mean[None, :] + jnp.mean(d))
+        sums = jnp.stack(
+            [stat, jnp.trace(centered), jnp.sum(centered**2), jnp.sum(jnp.diagonal(centered) ** 2)]
+        )
+        if law == "rank_one":
+            return sums
+        if law == "three_moment":
+            cube = jnp.sum(_exact_dot(centered, centered) * centered)
+            return jnp.concatenate([sums, cube[None]])
+        return jnp.concatenate([sums, jnp.linalg.eigvalsh(centered)[::-1]])
+
+    z_padded, valid, b, n_blocks = _pad_rows(z, batch_size)
+    in_first = jnp.arange(n_blocks * b) < nx
+    in_second = (1 - in_first).astype(z.dtype)
+
+    def block_sums(i: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        """Row sums of slab `i`, its total, and the sums of its distances within the first
+        sample and between the two samples."""
+        d_ij, _ = _blocked_slab(i, z_padded, valid, b)
+        rows_first = d_ij * jax.lax.dynamic_slice(in_first, (i * b,), (b,))[:, None]
+        return (
+            jnp.sum(d_ij, axis=1),
+            jnp.sum(d_ij),
+            jnp.sum(rows_first * in_first[None, :]),
+            jnp.sum(rows_first * in_second[None, :]),
+        )
+
+    rows, totals, s_xx, s_xy = jax.lax.map(block_sums, jnp.arange(n_blocks))
+    total, s_xx, s_xy = jnp.sum(totals), jnp.sum(s_xx), jnp.sum(s_xy)
+    ny = n - nx
+    stat = 2 * s_xy / (nx * ny) - s_xx / nx**2 - (total - s_xx - 2 * s_xy) / ny**2
+    row_mean = jnp.concatenate([rows.reshape(-1)[:n] / n, jnp.zeros(n_blocks * b - n, z.dtype)])
+    grand_mean = total / n**2
+
+    def centered_slab(i: jax.Array) -> jax.Array:
+        """Slab `i` of the centered matrix, zero at the padding."""
+        d_ij, valid_i = _blocked_slab(i, z_padded, valid, b)
+        row_i = jax.lax.dynamic_slice(row_mean, (i * b,), (b,))
+        return (
+            -(d_ij - row_i[:, None] - row_mean[None, :] + grand_mean)
+            * valid[None, :]
+            * valid_i[:, None]
+        )
+
+    def cube_share(a_ij: jax.Array) -> jax.Array:
+        """The share of a slab ``a_ij = A[I, :]`` in the trace of the cube: the blocks
+        ``A[I, :] @ A[:, J]`` against ``A[I, J]``, one block of columns at a time."""
+
+        def columns(j: jax.Array) -> jax.Array:
+            a_block = jax.lax.dynamic_slice(a_ij, (0, j * b), (b, b))
+            return jnp.sum(_exact_dot(a_ij, centered_slab(j).T) * a_block)
+
+        return jnp.sum(jax.lax.map(columns, jnp.arange(n_blocks)))
+
+    zero = jnp.zeros((), dtype=z.dtype)
+
+    def slab_sums(
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array], i: jax.Array
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array], None]:
+        """Add the contributions of slab `i` to the three sums, and to the trace of the
+        cube when the three-moment law asks for it."""
+        a_ij = centered_slab(i)
+        diagonal = jnp.diagonal(jax.lax.dynamic_slice(a_ij, (0, i * b), (b, b)))
+        trace, sq_sum, diag_sq, cube = carry
+        if law == "three_moment":
+            cube = cube + cube_share(a_ij)
+        return (
+            trace + jnp.sum(diagonal),
+            sq_sum + jnp.sum(a_ij**2),
+            diag_sq + jnp.sum(diagonal**2),
+            cube,
+        ), None
+
+    (trace, sq_sum, diag_sq, cube), _ = jax.lax.scan(
+        slab_sums, (zero, zero, zero, zero), jnp.arange(n_blocks)
+    )
+    sums = jnp.stack([stat, trace, sq_sum, diag_sq])
+    return sums if law == "rank_one" else jnp.concatenate([sums, cube[None]])
+
+
+def _energy_null_jax(
+    x1: jax.Array, x2: jax.Array, law: str, batch_size: int | None
+) -> tuple[float, float]:
+    """The statistic and the closed-form p-value of `law` on the device: the device gives
+    the sums of the centered matrix, the host turns them into the exact mean and standard
+    deviation, the standardized statistic and the p-value, in float64."""
+    out = np.asarray(
+        _energy_null_jax_kernel(jnp.concatenate([x1, x2]), x1.shape[0], batch_size, law),
+        dtype=np.float64,
+    )
+    stat, trace, sq_sum, diag_sq = out[:4]
+    mean, sd = _null_moments_from_sums(
+        trace, sq_sum, diag_sq, x1.shape[0], x1.shape[0] + x2.shape[0]
+    )
+    if sd == 0:
+        raise ValueError("the pooled sample has no spread: the permutation null is a single point")
+    z = (stat - mean) / sd
+    if law == "three_moment":
+        return float(stat), _law_p_value(law, z, sq_sum=sq_sum, trace_cube=float(out[4]))
+    return float(stat), _law_p_value(law, z, sq_sum=sq_sum, spectrum=out[4:])
+
+
+@partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter", "permutations"))
+def _energy_test_chunked_jax_kernel(
+    x1: jax.Array,
+    x2: jax.Array,
+    key: jax.Array,
+    *,
+    nx: int,
+    chunk_size: int,
+    chunk_iter: int,
+    permutations: int,
+) -> jax.Array:
+    """Observed statistic and the two tail counts of the chunked test of
+    :func:`energynd2s_jax` in one jitted call: compiled once per sample shapes, chunk
+    options and number of relabellings. Every estimate is the chunked arithmetic of
+    ``pted.utils.pted_chunk_numpy`` (pted 1.4.1), as in :func:`ndtest.energy._energy_test_chunked`:
+    the average of `chunk_iter` energy distances of random sub-samples, and a shuffle of the
+    pooled sample before every relabelled estimate. The sub-samples and the relabellings
+    are drawn on the device with `jax.random` from `key`."""
+    z = jnp.concatenate([x1, x2], axis=0)
+    # three streams of keys: the sub-samples of the first sample of every estimate, those
+    # of the second sample, and the relabelling before every estimate; row 0 of the first
+    # two is the observed statistic
+    key_first, key_second, key_pooled = jax.random.split(key, 3)
+    keys_first = jax.random.split(key_first, (permutations + 1, chunk_iter))
+    keys_second = jax.random.split(key_second, (permutations + 1, chunk_iter))
+    keys_pooled = jax.random.split(key_pooled, permutations + 1)
+
+    def sub_samples(a: jax.Array, b: jax.Array, keys_a: jax.Array, keys_b: jax.Array) -> jax.Array:
+        """The average of `chunk_iter` energy distances of random sub-samples of `chunk_size`
+        points of `a` and of `b`: the front of a permutation of the sample is a sub-sample
+        drawn without replacement."""
+        c_a, c_b = min(chunk_size, a.shape[0]), min(chunk_size, b.shape[0])
+
+        def one(key_a: jax.Array, key_b: jax.Array) -> jax.Array:
+            ia = jax.random.permutation(key_a, a.shape[0])[:c_a]
+            ib = jax.random.permutation(key_b, b.shape[0])[:c_b]
+            return energy_distance_jax(a[ia], b[ib])
+
+        return jnp.mean(jax.vmap(one)(keys_a, keys_b))
+
+    test_stat = sub_samples(x1, x2, keys_first[0], keys_second[0])
+    if not permutations:
+        return jnp.concatenate([test_stat[None], jnp.zeros(2, test_stat.dtype)])
+
+    def relabelled(p: jax.Array) -> jax.Array:
+        zp = z[jax.random.permutation(keys_pooled[p + 1], z.shape[0])]
+        return sub_samples(zp[:nx], zp[nx:], keys_first[p + 1], keys_second[p + 1])
+
+    stats = jnp.concatenate([test_stat[None], jax.lax.map(relabelled, jnp.arange(permutations))])
+    return jnp.stack([test_stat, jnp.sum(stats[1:] >= stats[0]), jnp.sum(stats[1:] <= stats[0])])
+
+
+def _check_layout(
+    batch_size: int | None, chunk_size: int | None, chunk_iter: int | None, law: str | None
+) -> tuple[int | None, int | None, int | None]:
+    """`batch_size` and the chunk options as python ints or None, checked against each
+    other and against the law: the chunked test builds no pooled distance matrix, so it
+    takes no `batch_size`, and the quadratic law needs the whole matrix, so it takes none
+    either."""
+    chunk_size, chunk_iter = _check_chunk_options(chunk_size, chunk_iter)
+    batch_size = _check_batch_size(batch_size)
+    if chunk_size is not None and batch_size is not None:
+        raise ValueError(
+            "batch_size walks the pooled distance matrix of the test on the whole samples, "
+            "which the chunked test does not build: leave it None with the chunk options"
+        )
+    if law == "quadratic" and batch_size is not None:
+        raise ValueError(
+            "the quadratic law needs the whole centered distance matrix on the device: "
+            "leave batch_size None"
+        )
+    return batch_size, chunk_size, chunk_iter
+
+
+def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
     x1: ArrayLike,
     x2: ArrayLike,
     *,
-    permutations: int = 200,
+    permutations: int | None = 200,
     seed: int | None = None,
     scale: ArrayLike | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
     batch_size: int | None = None,
+    chunk_size: int | None = None,
+    chunk_iter: int | None = None,
+    law: str | None = None,
 ) -> tuple[float, float] | tuple[float, float, bool]:
-    """Two-sample permutation test on the energy distance, on a jax device.
+    """Two-sample test on the energy distance, on a jax device.
 
-    The statistic, the scaling and the two-tailed ``overfit`` flag are those of
-    :func:`ndtest.energy.energynd2s`. The relabellings are drawn on the device with
-    `jax.random` from `seed`, so the same seed does not give the p-value of the CPU test. The
-    whole pooled distance matrix is held on the device unless `batch_size` is given.
+    The statistic, the scaling, the chunked estimation and the two-tailed ``overfit`` flag
+    are those of :func:`ndtest.energy.energynd2s`. The relabellings are drawn on the device
+    with `jax.random` from `seed`, so the same seed does not give the p-value of the CPU
+    test. With ``permutations=None`` no relabelling is drawn and the p-value is that of the
+    closed-form null under ``law``. The whole pooled distance matrix is held on the device
+    unless `batch_size` is given, and never in the chunked mode.
 
     Parameters
     ----------
     x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
-    permutations : int, default=200
+    permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the p-value; the
-        p-value is a multiple of ``1 / (1 + permutations)`` and is never 0.
+        p-value is a multiple of ``1 / (1 + permutations)`` and is never 0. None returns
+        instead the p-value of the closed-form null under ``law``.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. None draws a fresh
-        seed.
+        seed. The closed-form p-value draws nothing.
     scale : array_like, {'unit_variance'}, or None, optional
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
@@ -224,14 +427,22 @@ def energynd2s_jax(
         ``permutations < 1 / alpha - 1``).
     batch_size : int or None, optional
         Size of the row blocks in which the pooled distance matrix is accumulated instead
-        of being held whole on the device.
+        of being held whole on the device. The chunked mode holds none of it, and the
+        quadratic law needs all of it.
+    chunk_size, chunk_iter : int or None, optional
+        Sub-sample size and draw count of the chunked estimation, as in
+        :func:`ndtest.energy.energynd2s` (provide both or neither, both positive).
+    law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
+        Law of the closed-form null that gives the p-value when ``permutations`` is None;
+        None is ``'three_moment'``. With a number of relabellings it must be left None.
 
     Returns
     -------
     test_stat : float
         Energy distance between ``x1`` and ``x2``.
     p_value : float
-        One-tailed or two-tailed permutation p-value.
+        One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
+        p-value of the closed-form null.
     overfit : bool, optional
         Returned only when ``two_tailed=True``.
 
@@ -239,11 +450,20 @@ def energynd2s_jax(
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample holds
-        a value that is not finite, `scale` or `batch_size` is invalid, or ``two_tailed=True``
-        and ``alpha`` is outside ``(0, 1)``.
+        a value that is not finite, `scale`, `batch_size` or the chunk options are invalid,
+        ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
+        test: ``law`` with a number of relabellings, ``permutations=None`` with
+        ``two_tailed=True`` or with the chunk options, `batch_size` with the chunk options,
+        or the quadratic law with `batch_size`.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+    law = _law_of_test(
+        permutations,
+        law,
+        two_tailed=two_tailed,
+        chunked=chunk_size is not None or chunk_iter is not None,
+    )
     if two_tailed:
         _warn_if_flag_cannot_fire(permutations, alpha)
     x1 = _as_jax_float(x1)
@@ -256,18 +476,31 @@ def energynd2s_jax(
         )
     if not (np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))):
         raise ValueError("Input contains NaN or Inf")
+    batch_size, chunk_size, chunk_iter = _check_layout(batch_size, chunk_size, chunk_iter, law)
     scale = _resolve_scale(scale, np.asarray(x1), np.asarray(x2))
     if scale is not None:
         scale = jnp.asarray(scale, dtype=x1.dtype)
         x1 = x1 * scale
         x2 = x2 * scale
-    batch_size = _check_batch_size(batch_size)
+    if law is not None:
+        return _energy_null_jax(x1, x2, law, batch_size)
     if seed is None:
         seed = _fresh_seed()
-    masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)
-    test_stat, count_ge, count_le = _energy_test_jax_kernel(
-        x1, x2, masks.astype(x1.dtype), batch_size
-    )
+    if chunk_size is not None:
+        test_stat, count_ge, count_le = _energy_test_chunked_jax_kernel(
+            x1,
+            x2,
+            jax.random.PRNGKey(seed),
+            nx=x1.shape[0],
+            chunk_size=chunk_size,
+            chunk_iter=chunk_iter,
+            permutations=permutations,
+        )
+    else:
+        masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)
+        test_stat, count_ge, count_le = _energy_test_jax_kernel(
+            x1, x2, masks.astype(x1.dtype), batch_size
+        )
     return _assemble_pvalue(
         test_stat,
         int(count_ge),
