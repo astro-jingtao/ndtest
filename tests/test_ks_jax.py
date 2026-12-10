@@ -5,8 +5,9 @@ import pytest
 
 jax = pytest.importorskip("jax")
 
-from ndtest.ks_jax import kstest_jax
-from ndtest.ksnd import ks2d2s, kstest
+import ndtest.ks_jax
+from ndtest.ks_jax import ksnd2s_jax
+from ndtest.ksnd import _product_numerators, _ranks, ks2d2s, ksnd2s
 
 
 def sample(rng, n, dims, center=0.0, tie=False):
@@ -29,7 +30,7 @@ class TestDocumentedUsage:
         rng = np.random.default_rng(0)
         x1 = rng.normal(size=(1000, 3))
         x2 = rng.normal(size=(1000, 3)) + 0.1
-        statistic, p = kstest_jax(x1, x2, permutations=200, rng=0)
+        statistic, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
         assert 0 <= statistic <= 1
         assert 0 <= p <= 1
 
@@ -39,7 +40,7 @@ class TestStatistic:
         rng = np.random.default_rng(0)
         x1, x2 = two_dimensions(rng, 120, 200, tie=False)
         D_kernel, p_kernel = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
-        statistic, p = kstest_jax(x1, x2)
+        statistic, p = ksnd2s_jax(x1, x2)
         assert statistic == D_kernel
         assert p == p_kernel
 
@@ -49,7 +50,7 @@ class TestStatistic:
         rng = np.random.default_rng(1)
         x1, x2 = two_dimensions(rng, 60, 80, tie=True)
         D_kernel, _ = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
-        statistic, _ = kstest_jax(x1, x2)
+        statistic, _ = ksnd2s_jax(x1, x2)
         assert round(statistic * 2 * 60 * 80) == round(D_kernel * 2 * 60 * 80)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
@@ -60,7 +61,7 @@ class TestStatistic:
         x1 = 1e6 + rng.normal(size=(120, 2)) * 1e-3
         x2 = 1e6 + rng.normal(size=(90, 2)) * 1e-3
         D_kernel, _ = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
-        statistic, _ = kstest_jax(x1, x2)
+        statistic, _ = ksnd2s_jax(x1, x2)
         assert round(statistic * 2 * 120 * 90) == round(D_kernel * 2 * 120 * 90)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
@@ -70,19 +71,19 @@ class TestStatistic:
         rng = np.random.default_rng(3)
         x1 = sample(rng, 50, dims, tie=tie)
         x2 = sample(rng, 70, dims, center=0.2, tie=tie)
-        statistic, _ = kstest_jax(x1, x2, permutations=5, rng=0)
+        statistic, _ = ksnd2s_jax(x1, x2, permutations=5, seed=0)
         assert statistic == pytest.approx(reference_avgmaxdist(x1, x2), rel=1e-12)
 
     def test_identical_samples_give_zero(self):
         rng = np.random.default_rng(4)
-        x = sample(rng, 400, 3)
-        statistic, _ = kstest_jax(x, x, permutations=5, rng=0)
+        x1 = sample(rng, 400, 3)
+        statistic, _ = ksnd2s_jax(x1, x1, permutations=5, seed=0)
         assert statistic == 0.0
 
     def test_every_orthant_takes_the_absolute_difference_of_the_fractions(self):
         first = np.array([[-1.0, -1.0], [-1.0, -1.0], [0.0, 0.0], [0.0, 0.0]])
         second = np.array([[-1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]])
-        statistic, _ = kstest_jax(first, second, permutations=0, rng=0)
+        statistic, _ = ksnd2s_jax(first, second, permutations=0, seed=0)
         assert statistic == pytest.approx(1 / 2)
 
     def test_separated_samples_give_almost_the_largest_difference(self):
@@ -91,99 +92,118 @@ class TestStatistic:
         rng = np.random.default_rng(5)
         x1 = sample(rng, 100, 3)
         x2 = sample(rng, 100, 3, center=1000.0)
-        statistic, _ = kstest_jax(x1, x2, permutations=5, rng=0)
+        statistic, _ = ksnd2s_jax(x1, x2, permutations=5, seed=0)
         assert statistic > 0.9
 
     def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self):
         rng = np.random.default_rng(6)
         x1, x2 = sample(rng, 60, 3, tie=True), sample(rng, 80, 3, tie=True)
-        statistic, _ = kstest_jax(x1, x2, permutations=5, rng=0)
+        statistic, _ = ksnd2s_jax(x1, x2, permutations=5, seed=0)
         for _ in range(5):
             a = x1[rng.permutation(60)], x2[rng.permutation(80)]
-            assert kstest_jax(*a, permutations=5, rng=0)[0] == statistic
+            assert ksnd2s_jax(*a, permutations=5, seed=0)[0] == statistic
 
 
 class TestPValue:
     def test_p_value_is_on_the_grid_of_its_count(self):
         rng = np.random.default_rng(7)
         x1, x2 = sample(rng, 100, 3), sample(rng, 150, 3)
-        _, p = kstest_jax(x1, x2, permutations=40, rng=0)
+        _, p = ksnd2s_jax(x1, x2, permutations=40, seed=0)
         assert 1 / 41 <= p <= 1
         assert p * 41 == pytest.approx(round(p * 41))
 
     def test_identical_samples_give_p_one_and_a_far_shift_the_floor(self):
         rng = np.random.default_rng(8)
         x1, x2 = sample(rng, 100, 3), sample(rng, 150, 3)
-        _, p = kstest_jax(x1, x1, permutations=20, rng=0)
+        _, p = ksnd2s_jax(x1, x1, permutations=20, seed=0)
         assert p == 1.0
-        _, p = kstest_jax(x1, x2 + 50, permutations=20, rng=0)
+        _, p = ksnd2s_jax(x1, x2 + 50, permutations=20, seed=0)
         assert p == pytest.approx(1 / 21)
 
     def test_zero_permutations_give_p_one(self):
         rng = np.random.default_rng(9)
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
-        _, p = kstest_jax(x1, x2, permutations=0, rng=0)
+        _, p = ksnd2s_jax(x1, x2, permutations=0, seed=0)
         assert p == 1.0
 
     def test_is_repeatable_for_a_seed(self):
         rng = np.random.default_rng(10)
         x1, x2 = sample(rng, 100, 3), sample(rng, 150, 3)
-        first = kstest_jax(x1, x2, permutations=30, rng=7)
-        second = kstest_jax(x1, x2, permutations=30, rng=7)
+        first = ksnd2s_jax(x1, x2, permutations=30, seed=7)
+        second = ksnd2s_jax(x1, x2, permutations=30, seed=7)
         assert first == second
-        other = kstest_jax(x1, x2, permutations=30, rng=8)
+        other = ksnd2s_jax(x1, x2, permutations=30, seed=8)
         assert other[0] == first[0]
 
-    def test_two_dimensions_relabel_as_the_fortran_kernel_does(self):
-        # the same rng gives the same relabellings, so both backends count the same; the
-        # samples come from one distribution, so about half of the relabellings reach the
-        # observed statistic and a different relabelling would change the count
+    def test_the_relabellings_are_those_of_jax_random(self):
+        # the relabellings of the test are the `jax.random` permutations of the pooled sample
+        # under the seed: the numpy backend counts the same when it is given those relabellings.
+        # The samples come from one distribution, so about half of the relabellings reach the
+        # observed statistic and other relabellings would change the count
         rng = np.random.default_rng(11)
-        x1, x2 = sample(rng, 120, 2, tie=True), sample(rng, 200, 2, tie=True)
-        _, p_kernel = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], nboot=60, rng=5)
-        assert 1 / 61 < p_kernel < 1
-        _, p_device = kstest_jax(x1, x2, permutations=60, rng=5)
-        _, p_kernel = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], nboot=60, rng=5)
-        assert p_device == p_kernel
+        n1, n2 = 120, 200
+        x1, x2 = sample(rng, n1, 3, tie=True), sample(rng, n2, 3, tie=True)
+        _, p_device = ksnd2s_jax(x1, x2, permutations=60, seed=5)
+        assert 1 / 61 < p_device < 1
+        keys = jax.random.split(jax.random.PRNGKey(5), 60)
+        relabellings = np.asarray(jax.vmap(lambda key: jax.random.permutation(key, n1 + n2))(keys))
+        # one column per split, the observed split first
+        labels = np.concatenate([(np.arange(n1 + n2) < n1)[None], relabellings < n1])
+        labels = labels.T.astype(np.int64)
+        numerators = np.asarray(
+            _product_numerators(_ranks(x1, x2), labels, n1, n_jobs=1, backend=None)
+        )
+        total = numerators[0] + numerators[1]
+        assert p_device == pytest.approx((1 + np.sum(total[1:] >= total[0])) / 61)
+
+    def test_an_unseeded_call_draws_fresh_relabellings(self, monkeypatch):
+        # with 30 permutations the p-value takes 31 values and two independent draws can
+        # collide on one of them, so freshness is checked through the seeds that None
+        # resolves to, one per call
+        rng = np.random.default_rng(14)
+        x1, x2 = sample(rng, 60, 3), sample(rng, 80, 3)
+        seeds = iter([11, 12])
+        monkeypatch.setattr(ndtest.ks_jax, "_fresh_seed", lambda: next(seeds))
+        unseeded = [ksnd2s_jax(x1, x2, permutations=30) for _ in range(2)]
+        seeded = [ksnd2s_jax(x1, x2, permutations=30, seed=s) for s in (11, 12)]
+        assert unseeded == seeded
 
     @pytest.mark.parametrize("tie", [False, True])
-    def test_three_dimensions_agree_with_the_numpy_backend(self, tie):
-        # the samples come from one distribution, so about half of the relabellings reach the
-        # observed statistic and a different relabelling would change the count
+    def test_the_statistic_is_the_one_of_the_numpy_backend(self, tie):
         rng = np.random.default_rng(13)
         x1, x2 = sample(rng, 120, 3, tie=tie), sample(rng, 200, 3, tie=tie)
-        statistic, p = kstest_jax(x1, x2, permutations=60, rng=5)
+        statistic, p = ksnd2s_jax(x1, x2, permutations=60, seed=5)
         assert 1 / 61 < p < 1
-        assert (statistic, p) == kstest(x1, x2, permutations=60, rng=5)
+        assert statistic == ksnd2s(x1, x2, permutations=60, rng=5)[0]
 
     def test_analytic_p_value_needs_two_dimensions(self):
         rng = np.random.default_rng(12)
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
         with pytest.raises(ValueError, match="two dimensions"):
-            kstest_jax(x1, x2)
+            ksnd2s_jax(x1, x2)
 
 
 class TestInputs:
     def test_a_one_dimensional_sample_is_refused(self):
         with pytest.raises(ValueError, match="two-dimensional"):
-            kstest_jax(np.zeros(10), np.zeros((10, 2)), permutations=5, rng=0)
+            ksnd2s_jax(np.zeros(10), np.zeros((10, 2)), permutations=5, seed=0)
 
     def test_the_numbers_of_dimensions_must_agree(self):
         with pytest.raises(ValueError, match="same number of dimensions"):
-            kstest_jax(np.zeros((10, 2)), np.zeros((10, 3)), permutations=5, rng=0)
+            ksnd2s_jax(np.zeros((10, 2)), np.zeros((10, 3)), permutations=5, seed=0)
 
     def test_an_empty_sample_is_refused(self):
         with pytest.raises(ValueError, match="non-empty"):
-            kstest_jax(np.zeros((0, 2)), np.zeros((10, 2)), permutations=5, rng=0)
+            ksnd2s_jax(np.zeros((0, 2)), np.zeros((10, 2)), permutations=5, seed=0)
 
     def test_a_value_that_is_not_finite_is_refused(self):
-        x = np.zeros((10, 2))
-        x[3, 1] = np.nan
+        x1 = np.zeros((10, 2))
+        x1[3, 1] = np.nan
         with pytest.raises(ValueError, match="NaN or Inf"):
-            kstest_jax(x, np.zeros((10, 2)), permutations=5, rng=0)
+            ksnd2s_jax(x1, np.zeros((10, 2)), permutations=5, seed=0)
 
     def test_lists_are_accepted(self):
-        statistic, _ = kstest_jax(
-            [[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]], permutations=5, rng=0
+        statistic, _ = ksnd2s_jax(
+            [[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]], permutations=5, seed=0
         )
         assert 0 <= statistic <= 1

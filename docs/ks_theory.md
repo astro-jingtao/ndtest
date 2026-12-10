@@ -52,7 +52,7 @@ The rejection rate grows with the shift of the distribution function in three of
 
 ### The analytic approximation in two dimensions
 
-The distribution of $D$ under the null hypothesis is unknown. With `nboot=None` `ks2d2s` uses the approximation of Press et al. (2007). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
+The distribution of $D$ under the null hypothesis is unknown. With `permutations=None` `ks2d2s` uses the approximation of Press et al. (2007). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
 
 $$
 p = Q\left( \frac{D \, n_e}{1 + \rho \, (0.25 - 0.75 / n_e)} \right), \qquad \rho = \sqrt{1 - \tfrac{1}{2} (r_1^2 + r_2^2)},
@@ -72,7 +72,7 @@ At level 0.05 the approximation rejects in 5.7% to 6.5% of the null pairs, at a 
 
 ### The permutation p-value in any number of dimensions
 
-With `nboot=N` (named `permutations` in the other functions) the p-value comes from $N$ random relabellings of the pooled sample: each relabelling splits the pooled points again into two samples of the sizes $n_1$ and $n_2$, and
+With `permutations=N` the p-value comes from $N$ random relabellings of the pooled sample: each relabelling splits the pooled points again into two samples of the sizes $n_1$ and $n_2$, and
 
 $$
 p = \frac{1 + \#\{\pi : D_\pi \ge D\}}{1 + N}.
@@ -86,11 +86,11 @@ Under the null hypothesis the two samples come from one distribution, the pooled
 
 ## 4. How the backends compute
 
-**The Fortran kernel, two dimensions.** `ks2d2s` and `kstest` sort both samples by $x$, rank the $y$ coordinates over the pooled sample, and sweep the points in the order of $x$: the quadrant counts of an origin are the sums of the numbers of points so far in the two halves of the $y$ ranks, which two Fenwick trees keep up to date. One evaluation takes $(n_1 + n_2) \log(n_1 + n_2)$ steps: 1.6 ms at 10,000 points per sample. For a permutation p-value the pooled sample is sorted and ranked once, and a relabelling only splits it: 0.21 ms per relabelling at 1,000 points per sample and 2.1 ms at 10,000.
+**The Fortran kernel, two dimensions.** `ks2d2s` and `ksnd2s` sort both samples by $x$, rank the $y$ coordinates over the pooled sample, and sweep the points in the order of $x$: the quadrant counts of an origin are the sums of the numbers of points so far in the two halves of the $y$ ranks, which two Fenwick trees keep up to date. One evaluation takes $(n_1 + n_2) \log(n_1 + n_2)$ steps: 1.6 ms at 10,000 points per sample. For a permutation p-value the pooled sample is sorted and ranked once, and a relabelling only splits it: 0.21 ms per relabelling at 1,000 points per sample and 2.1 ms at 10,000.
 
-**Matrix products, other dimensions.** `kstest` outside two dimensions and `kstest_jax` compare every pair of pooled points once, along every coordinate, and keep the comparisons as 0/1 matrices: one for each coordinate and one for each product of coordinates that an orthant needs. The orthant counts of every split, the observed one and every relabelling, are then matrix products of these matrices with the labels of the splits. The time is quadratic in the size of the pooled sample and linear in the number of relabellings, where the kernel's is linearithmic and linear.
+**Matrix products, other dimensions.** `ksnd2s` outside two dimensions and `ksnd2s_jax` compare every pair of pooled points once, along every coordinate, and keep the comparisons as 0/1 matrices: one for each coordinate and one for each product of coordinates that an orthant needs. The orthant counts of every split, the observed one and every relabelling, are then matrix products of these matrices with the labels of the splits. The time is quadratic in the size of the pooled sample and linear in the number of relabellings, where the kernel's is linearithmic and linear.
 
-The counts are whole numbers. The 0/1 matrices are float32 and their products with the labels hold counts below $2^{24}$ exactly; the terms of the statistic are formed in int64 (`kstest`) or in int32 (`kstest_jax`, exact while $n_1 n_2 < 2^{31}$). Both backends therefore return the same statistic and the same p-value for the same `rng`, and the relabellings are drawn on the host from `numpy.random.default_rng(rng)` in both.
+The counts are whole numbers. The 0/1 matrices are float32 and their products with the labels hold counts below $2^{24}$ exactly; the terms of the statistic are formed in int64 (`ksnd2s`) or in int32 (`ksnd2s_jax`, exact while $n_1 n_2 < 2^{31}$). Both backends therefore return the same statistic and compare the relabellings with the observed one exactly. `ksnd2s` draws its relabellings on the host from `numpy.random.default_rng(rng)`; `ksnd2s_jax` takes an integer `seed` and draws them on the device with `jax.random`, so the p-values of the two are those of different relabellings.
 
 ## 5. References
 

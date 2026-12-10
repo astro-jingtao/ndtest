@@ -1,6 +1,6 @@
 """Energy test of two samples of any number of dimensions, on a jax device.
 
-:func:`energy_test_jax` is the test of :func:`ndtest.energy.energy_test` on a device;
+:func:`energynd2s_jax` is the test of :func:`ndtest.energy.energynd2s` on a device;
 :func:`energy_distance_jax` is its statistic. Both compute in float32 unless jax's 64-bit
 mode is on and the inputs are float64.
 """
@@ -16,12 +16,12 @@ from numpy.typing import ArrayLike
 
 from ndtest.energy import (
     _assemble_pvalue,
-    _relabelling_masks,
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
+from ndtest.permutation import _fresh_seed
 
-__all__ = ["energy_distance_jax", "energy_test_jax"]
+__all__ = ["energy_distance_jax", "energynd2s_jax"]
 
 
 def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
@@ -45,38 +45,40 @@ def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
     return jnp.sqrt(jnp.maximum(_jax_cdist_sq(x, y), 0.0))
 
 
-def energy_distance_jax(x: jax.Array, y: jax.Array) -> jax.Array:
-    """V-statistic energy distance ``2 E||x - y|| - E||x - x'|| - E||y - y'||`` between
-    samples ``x`` of shape ``(N, D)`` and ``y`` of shape ``(M, D)``, the statistic of
-    :func:`ndtest.energy.energy_test`.
+def energy_distance_jax(x1: jax.Array, x2: jax.Array) -> jax.Array:
+    """V-statistic energy distance ``2 E||x1 - x2|| - E||x1 - x1'|| - E||x2 - x2'||`` between
+    samples ``x1`` of shape ``(N, D)`` and ``x2`` of shape ``(M, D)``, the statistic of
+    :func:`ndtest.energy.energynd2s`.
 
     The zero distances on the diagonal make a gradient with respect to the sample values
     infinite: the statistic is for a test, not for a fit.
     """
-    if x.shape[1:] != y.shape[1:]:
-        raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
-    d_xx = _jax_cdist(x, x)
-    d_yy = _jax_cdist(y, y)
-    d_xy = _jax_cdist(x, y)
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    d_xx = _jax_cdist(x1, x1)
+    d_yy = _jax_cdist(x2, x2)
+    d_xy = _jax_cdist(x1, x2)
     return 2.0 * jnp.mean(d_xy) - jnp.mean(d_xx) - jnp.mean(d_yy)
 
 
 @partial(jax.jit, static_argnames=("batch_size",))
 def _energy_test_jax_kernel(
-    x: jax.Array, y: jax.Array, masks: jax.Array, batch_size: int | None
+    x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None
 ) -> jax.Array:
-    """Observed statistic and the two tail counts of :func:`energy_test_jax` in one jitted
+    """Observed statistic and the two tail counts of :func:`energynd2s_jax` in one jitted
     call: compiled once per sample shapes, number of relabellings and ``batch_size``."""
-    z = jnp.concatenate([x, y], axis=0)
+    z = jnp.concatenate([x1, x2], axis=0)
     eye_masks = jnp.concatenate(
-        [_split_masks(x.shape[0], z.shape[0], z.dtype)[None], masks], axis=0
+        [_split_masks(x1.shape[0], z.shape[0], z.dtype)[None], masks], axis=0
     )
     if batch_size is None:
         d = _jax_cdist(z, z)
         left, total = _exact_dot(eye_masks, d), jnp.sum(d)
     else:
         left, total = _masked_energy_stats_blocked(z, eye_masks, batch_size)
-    stats = _energy_stats_from_left(left, eye_masks, total, x.shape[0])
+    stats = _energy_stats_from_left(left, eye_masks, total, x1.shape[0])
     count_ge = jnp.sum(stats[1:] >= stats[0])
     count_le = jnp.sum(stats[1:] <= stats[0])
     return jnp.stack([stats[0], count_ge, count_le])
@@ -94,6 +96,16 @@ def _split_masks(nx: int, n: int, dtype: jax.dtypes.DTypeLike) -> jax.Array:
     """The membership mask of the observed split: 1 for the first ``nx`` of
     the ``n`` pooled points, 0 for the rest."""
     return jnp.concatenate([jnp.ones(nx, dtype=dtype), jnp.zeros(n - nx, dtype=dtype)])
+
+
+def _relabelling_masks(n: int, nx: int, count: int, seed: int) -> jax.Array:
+    """Membership masks of ``count`` random relabellings of a pooled sample of ``n`` points,
+    drawn on the device with `jax.random` from `seed`: an array of shape ``(count, n)`` whose
+    row is 1 where the relabelling puts the point into the first sample, which has ``nx``
+    points."""
+    keys = jax.random.split(jax.random.PRNGKey(seed), count)
+    relabellings = jax.vmap(lambda key: jax.random.permutation(key, n))(keys)
+    return (relabellings < nx).astype(jnp.float32)
 
 
 def _energy_stats_from_left(
@@ -158,11 +170,10 @@ def _blocked_slab(
 def _masked_energy_stats_blocked(
     z: jax.Array, eye_masks: jax.Array, batch_size: int
 ) -> tuple[jax.Array, jax.Array]:
-    """:func:`_masked_energy_stats` without the whole distance matrix: the
-    form ``eye_masks @ d`` is accumulated over row blocks of ``batch_size``
-    pooled points (one ``(1 + P, b) @ (b, n)`` product per block, the same
-    ``n^2 (1 + P)`` work as whole), holding one slab at a time. Returns the
-    accumulated ``left`` ``(1 + P, n)`` and the total ``sum d``."""
+    """The masked quadratic form ``eye_masks @ d`` without the whole distance matrix: it is
+    accumulated over row blocks of ``batch_size`` pooled points (one ``(1 + P, b) @ (b, n)``
+    product per block, the same ``n^2 (1 + P)`` work as whole), holding one slab at a time.
+    Returns the accumulated ``left`` ``(1 + P, n)`` and the total ``sum d``."""
     z_padded, valid, b, n_blocks = _pad_rows(z, batch_size)
     eye_padded = _pad_cols(eye_masks, z_padded.shape[0])
 
@@ -175,12 +186,12 @@ def _masked_energy_stats_blocked(
     return left[:, : eye_masks.shape[1]], jnp.sum(totals)
 
 
-def energy_test_jax(
-    x: ArrayLike,
-    y: ArrayLike,
+def energynd2s_jax(
+    x1: ArrayLike,
+    x2: ArrayLike,
     *,
     permutations: int = 200,
-    rng: np.random.Generator | int | None = None,
+    seed: int | None = None,
     scale: ArrayLike | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
@@ -188,25 +199,24 @@ def energy_test_jax(
 ) -> tuple[float, float] | tuple[float, float, bool]:
     """Two-sample permutation test on the energy distance, on a jax device.
 
-    The statistic, the relabellings, the scaling and the two-tailed ``overfit`` flag are
-    those of :func:`ndtest.energy.energy_test`; the relabellings are drawn on the host with
-    the same generator, so the same `rng` gives the same p-value up to the roundoff of the
-    device's dtype. The whole pooled distance matrix is held on the device unless
-    `batch_size` is given.
+    The statistic, the scaling and the two-tailed ``overfit`` flag are those of
+    :func:`ndtest.energy.energynd2s`. The relabellings are drawn on the device with
+    `jax.random` from `seed`, so the same seed does not give the p-value of the CPU test. The
+    whole pooled distance matrix is held on the device unless `batch_size` is given.
 
     Parameters
     ----------
-    x, y : array_like
+    x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
     permutations : int, default=200
         Number of random relabellings of the pooled sample that estimate the p-value; the
         p-value is a multiple of ``1 / (1 + permutations)`` and is never 0.
-    rng : `numpy.random.Generator`, optional
-        Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
-        takes one: a seed or a generator. None creates a fresh default generator.
+    seed : int or None, optional
+        Seed of the relabellings, a non-negative integer below `2^32 - 1`. None draws a fresh
+        seed.
     scale : array_like, {'unit_variance'}, or None, optional
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
-        as in :func:`ndtest.energy.energy_test`.
+        as in :func:`ndtest.energy.energynd2s`.
     two_tailed : bool, default=False
         Return the two-tailed p-value and the lower-tail ``overfit`` flag.
     alpha : float, default=0.05
@@ -219,7 +229,7 @@ def energy_test_jax(
     Returns
     -------
     test_stat : float
-        Energy distance between ``x`` and ``y``.
+        Energy distance between ``x1`` and ``x2``.
     p_value : float
         One-tailed or two-tailed permutation p-value.
     overfit : bool, optional
@@ -236,25 +246,27 @@ def energy_test_jax(
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     if two_tailed:
         _warn_if_flag_cannot_fire(permutations, alpha)
-    x = _as_jax_float(x)
-    y = _as_jax_float(y)
-    if x.ndim < 2 or y.ndim < 2:
-        raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
-    if x.shape[1:] != y.shape[1:]:
-        raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
-    if not (np.all(np.isfinite(np.asarray(x))) and np.all(np.isfinite(np.asarray(y)))):
+    x1 = _as_jax_float(x1)
+    x2 = _as_jax_float(x2)
+    if x1.ndim < 2 or x2.ndim < 2:
+        raise ValueError(f"x1 and x2 must be at least 2D (N, D), not {x1.shape} and {x2.shape}")
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    if not (np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))):
         raise ValueError("Input contains NaN or Inf")
-    scale = _resolve_scale(scale, np.asarray(x), np.asarray(y))
+    scale = _resolve_scale(scale, np.asarray(x1), np.asarray(x2))
     if scale is not None:
-        scale = jnp.asarray(scale, dtype=x.dtype)
-        x = x * scale
-        y = y * scale
+        scale = jnp.asarray(scale, dtype=x1.dtype)
+        x1 = x1 * scale
+        x2 = x2 * scale
     batch_size = _check_batch_size(batch_size)
-    masks = _relabelling_masks(
-        x.shape[0] + y.shape[0], x.shape[0], permutations, np.random.default_rng(rng)
-    )
+    if seed is None:
+        seed = _fresh_seed()
+    masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)
     test_stat, count_ge, count_le = _energy_test_jax_kernel(
-        x, y, jnp.asarray(masks, dtype=x.dtype), batch_size
+        x1, x2, masks.astype(x1.dtype), batch_size
     )
     return _assemble_pvalue(
         test_stat,

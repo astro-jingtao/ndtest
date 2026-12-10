@@ -1,5 +1,15 @@
 # original version from https://github.com/syrte/ndtest
-"""Two-dimensional two-sample Kolmogorov-Smirnov test with a Fortran kernel, and the same test in any number of dimensions."""
+"""Two-sample Kolmogorov-Smirnov tests with a Fortran kernel, on the CPU.
+
+- :func:`ks2d2s` is the test in two dimensions: it takes the coordinates of the two samples
+  and computes the statistic with the Fortran kernel.
+- :func:`ksnd2s` is the test in any number of dimensions: it takes the points of the two
+  samples and, in two dimensions, is :func:`ks2d2s`.
+
+:func:`ndtest.ks_jax.ksnd2s_jax` runs the test of any number of dimensions on a jax device;
+:func:`ndtest.permutation.permutation_resolution` states what a number of relabellings can
+decide.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +21,9 @@ from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
 from ndtest.maxdist import maxdist
+from ndtest.permutation import _p_value, _relabellings
 
-__all__ = ["ks2d2s", "kstest"]
+__all__ = ["ks2d2s", "ksnd2s"]
 
 # The origins are walked in blocks. The indicator matrices of a block together hold at most
 # `_INDICATOR_ENTRIES` entries and every array of its orthant counts `_COUNT_ENTRIES`, so the
@@ -30,28 +41,45 @@ def ks2d2s(
     x2: ArrayLike,
     y2: ArrayLike,
     *,
-    nboot: int | None = None,
+    permutations: int | None = None,
     n_jobs: int = 1,
     rng: np.random.Generator | int | None = None,
     backend: str | None = "threading",
 ) -> tuple[np.floating, np.floating]:
     """Two-dimensional Kolmogorov-Smirnov test on two samples.
+
+    The statistic is the largest absolute difference between the fractions
+    of the two samples in the four quadrants around the points of each
+    sample, averaged over the two samples as origins. Small p-values mean
+    that the two samples are significantly different.
+
     Parameters
     ----------
     x1, y1 : array_like, shape (n1,)
         Data of sample 1.
     x2, y2 : array_like, shape (n2,)
         Data of sample 2. The two samples may have different sizes.
-    nboot : None or int
-        Number of random relabellings of the pooled sample that estimate the p-value; a large number is expected.
-        The p-value is a multiple of 1 / (nboot + 1) and is never 0.
-        If None, an analytic approximation of the p-value is used.
+    permutations : None or int
+        Number of random relabellings of the pooled sample that estimate
+        the p-value; a large number is expected. The p-value is a multiple
+        of `1 / (permutations + 1)` and is never 0. If None, an analytic
+        approximation of the p-value is used.
     n_jobs : int, optional
-        The number of jobs used for the permutation p-value. If -1, all CPUs are used.
+        The number of jobs used for the permutation p-value. If -1, all
+        CPUs are used.
     rng : `numpy.random.Generator`, optional
-        Pseudorandom number generator for the relabellings. When `rng` is None, a new `numpy.random.Generator` is created using entropy from the operating system. Types other than `numpy.random.Generator` are passed to `numpy.random.default_rng` to instantiate a `Generator`.
+        Pseudorandom number generator for the relabellings. When `rng` is
+        None, a new `numpy.random.Generator` is created using entropy from
+        the operating system. Types other than
+        `numpy.random.Generator` are passed to
+        `numpy.random.default_rng` to instantiate a `Generator`.
     backend : str, optional
-        The joblib backend that runs the relabellings when `n_jobs` is not 1. The default `"threading"` runs them in threads of the calling process, which start no worker processes; the Fortran kernel and the sorting release the GIL, so the threads run at the same time. None leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
+        The joblib backend that runs the relabellings when `n_jobs` is not
+        1. The default `"threading"` runs them in threads of the calling
+        process, which start no worker processes; the Fortran kernel and
+        the sorting release the GIL, so the threads run at the same time.
+        None leaves the choice to joblib, so a
+        `joblib.parallel_backend` context of the caller applies.
 
     Returns
     -------
@@ -62,15 +90,19 @@ def ks2d2s(
 
     Notes
     -----
-    This is the two-sided K-S test. Small p-values mean that the two samples are significantly different.
-    With `nboot=None` the p-value is an approximation, as the analytic distribution of the statistic is unknown. The approximation
-    is accurate enough when N > ~20 and p-value < ~0.20 or so. When p-value > 0.20, the value may not be accurate,
-    but it certainly implies that the two samples are not significantly different. (cf. Press 2007)
+    This is the two-sided K-S test. With `permutations=None` the p-value is
+    an approximation, as the analytic distribution of the statistic is
+    unknown. The approximation is accurate enough when N > ~20 and
+    p-value < ~0.20 or so. When p-value > 0.20, the value may not be
+    accurate, but it certainly implies that the two samples are not
+    significantly different. (cf. Press 2007)
 
-    With `nboot=N`, N random relabellings of the pooled sample split it again into two samples of the sizes n1 and n2.
-    The p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + nboot)`. Under the null
-    hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the test is exact
-    at every sample size (Phipson and Smyth 2010).
+    With `permutations=N`, N random relabellings of the pooled sample split
+    it again into two samples of the sizes n1 and n2. The p-value is
+    `(1 + number of relabellings whose statistic is at least the observed
+    one) / (1 + N)`. Under the null hypothesis the two samples come from
+    one distribution, the pooled sample is exchangeable, and the test is
+    exact at every sample size (Phipson and Smyth 2010).
 
     References
     ----------
@@ -90,20 +122,20 @@ def ks2d2s(
     n1, n2 = len(x1), len(x2)
     D = avgmaxdist(x1, y1, x2, y2)
 
-    if nboot is None:
+    if permutations is None:
         p = _analytic_p_value(x1, y1, x2, y2, D)
     else:
         # the statistic is a whole number over 2 n1 n2; comparing those numerators keeps a tie with
         # the observed statistic a tie in float64
         pooled = _sorted_pooled(x1, y1, x2, y2)
         p = _relabelling_p_value(
-            pooled, round(D * 2 * n1 * n2), nboot, n_jobs=n_jobs, rng=rng, backend=backend
+            pooled, round(D * 2 * n1 * n2), permutations, n_jobs=n_jobs, rng=rng, backend=backend
         )
 
     return D, p
 
 
-def kstest(
+def ksnd2s(
     x1: ArrayLike,
     x2: ArrayLike,
     *,
@@ -136,8 +168,7 @@ def kstest(
         relabelling together. If -1, all CPUs are used.
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
-        takes one: a seed or a generator. The same `rng` gives the same relabellings as
-        :func:`ndtest.ks_jax.kstest_jax`.
+        takes one: a seed or a generator.
     backend : str, optional
         The joblib backend that runs the jobs when `n_jobs` is not 1, as in :func:`ks2d2s`.
 
@@ -155,7 +186,7 @@ def kstest(
     observed split and of every relabelling are matrix products of these matrices. The points
     are walked in blocks, so the memory is that of one block per job whatever the sample. The
     points are compared through their ranks, and the statistic is the whole number over
-    `2 n1 n2` that :func:`ndtest.ks_jax.kstest_jax` returns on a jax device.
+    `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax` returns on a jax device.
 
     Raises
     ------
@@ -193,7 +224,7 @@ def kstest(
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     count = np.sum(total[1:] >= total[0])
-    return D, np.float64((1 + count) / (1 + permutations))
+    return D, np.float64(_p_value(int(count), permutations))
 
 
 def _relabelling_p_value(
@@ -205,15 +236,17 @@ def _relabelling_p_value(
     rng: np.random.Generator | int | None,
     backend: str | None,
 ) -> np.floating:
-    """`(1 + number of relabellings whose numerator is at least the observed one) / (1 + permutations)`."""
+    """The permutation p-value of the two-dimensional kernel: every relabelling is one
+    `_relabeled_numerator`, drawn from `rng` one at a time so that the jobs never hold the
+    relabellings of the whole count."""
     rng = np.random.default_rng(rng)
-    relabellings = (rng.permutation(len(pooled.x)) for _ in range(permutations))
+    relabellings = (_relabellings(len(pooled.x), 1, rng)[0] for _ in range(permutations))
     with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
         numerators = parallel(
             delayed(_relabeled_numerator)(pooled, relabelling) for relabelling in relabellings
         )
-    count = np.sum(np.asarray(numerators, dtype=np.int64) >= observed)
-    return np.float64((1 + count) / (1 + permutations))
+    count = int(np.sum(np.asarray(numerators, dtype=np.int64) >= observed))
+    return np.float64(_p_value(count, permutations))
 
 
 class _SortedPooled(NamedTuple):
@@ -475,18 +508,18 @@ def _split_labels(
     n1: int, n2: int, permutations: int | None, rng: np.random.Generator | int | None
 ) -> np.ndarray:
     """Row 0 is the observed split of the pooled sample, 1 for its first n1 points; the
-    next `permutations` rows are random relabellings with n1 ones each: shape (1 + permutations, n1 + n2).
+    next `permutations` rows are random relabellings with n1 ones each: shape
+    (1 + permutations, n1 + n2).
 
-    A relabelling is one `rng.permutation(n1 + n2)` whose first n1 entries name the pooled
-    points of the first sample, counted from the first point of the first sample given; the
-    relabellings of `ks2d2s` come from the same generator in the same order.
+    A relabelling is one row of `_relabellings`, whose first n1 entries name the pooled
+    points of the first sample, counted from the first point of the first sample given;
+    `ks2d2s` draws its relabellings from the same function, in the same order.
     """
     observed = np.zeros((1, n1 + n2), dtype=np.int64)
     observed[0, :n1] = 1
     if not permutations:
         return observed
-    rng = np.random.default_rng(rng)
-    relabellings = np.stack([rng.permutation(n1 + n2) for _ in range(permutations)])
+    relabellings = _relabellings(n1 + n2, permutations, np.random.default_rng(rng))
     masks = np.zeros((permutations, n1 + n2), dtype=np.int64)
     masks[np.arange(permutations)[:, None], relabellings[:, :n1]] = 1
     return np.concatenate([observed, masks])

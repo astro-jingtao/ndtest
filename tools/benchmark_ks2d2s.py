@@ -4,9 +4,9 @@ Two samples of `--n` points in `--dims` dimensions are drawn. Sample 1 has indep
 standard normal coordinates and in sample 2 the last coordinate is the sum of the first
 and standard normal noise. In two dimensions the script times one evaluation of the
 statistic in one direction and one call of `ks2d2s` with its analytic p-value; in another
-number of dimensions one call of `kstest` that returns the statistic alone. With
-`--nboot N` also one call with the permutation p-value of N relabellings, with `--n-jobs J`
-the same call with J jobs, and with `--jax` the same calls on a jax device.
+number of dimensions one call of `ksnd2s` that returns the statistic alone. With
+`--permutations N` also one call with the permutation p-value of N relabellings, with
+`--n-jobs J` the same call with J jobs, and with `--jax` the same calls on a jax device.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import time
 
 import numpy as np
 
-from ndtest.ksnd import ks2d2s, kstest, maxdist_wrapper
+from ndtest.ksnd import ks2d2s, ksnd2s, maxdist_wrapper
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -54,10 +54,10 @@ def relabelling_rows(
     args: argparse.Namespace, name: str, call: Callable[[int, int], object]
 ) -> list[tuple[str, Callable[[], object]]]:
     """Return the rows of the permutation p-value: with one job, and with `--n-jobs` jobs."""
-    rows = [(f"{name} nboot={args.nboot}", lambda: call(args.nboot, 1))]
+    rows = [(f"{name} permutations={args.permutations}", lambda: call(args.permutations, 1))]
     if args.n_jobs != 1:
-        label = f"{name} nboot={args.nboot} n_jobs={args.n_jobs}"
-        rows.append((label, lambda: call(args.nboot, args.n_jobs)))
+        label = f"{name} permutations={args.permutations} n_jobs={args.n_jobs}"
+        rows.append((label, lambda: call(args.permutations, args.n_jobs)))
     return rows
 
 
@@ -71,29 +71,37 @@ def measurements(
             ("one direction", lambda: maxdist_wrapper(*coordinates)),
             ("ks2d2s", lambda: ks2d2s(*coordinates)),
         ]
-        if args.nboot > 0:
+        if args.permutations > 0:
             rows += relabelling_rows(
                 args,
                 "ks2d2s",
-                lambda nboot, n_jobs: ks2d2s(*coordinates, nboot=nboot, n_jobs=n_jobs),
+                lambda permutations, n_jobs: ks2d2s(
+                    *coordinates, permutations=permutations, n_jobs=n_jobs
+                ),
             )
     else:
-        rows = [("kstest", lambda: kstest(x1, x2, permutations=0))]
-        if args.nboot > 0:
+        rows = [("ksnd2s", lambda: ksnd2s(x1, x2, permutations=0))]
+        if args.permutations > 0:
             rows += relabelling_rows(
                 args,
-                "kstest",
-                lambda nboot, n_jobs: kstest(x1, x2, permutations=nboot, n_jobs=n_jobs),
+                "ksnd2s",
+                lambda permutations, n_jobs: ksnd2s(
+                    x1, x2, permutations=permutations, n_jobs=n_jobs
+                ),
             )
     if args.jax:
-        from ndtest.ks_jax import kstest_jax  # noqa: PLC0415 - jax is an optional dependency
+        from ndtest.ks_jax import ksnd2s_jax  # noqa: PLC0415 - jax is an optional dependency
 
-        def device(nboot: int, n_jobs: int) -> None:
-            kstest_jax(x1, x2, permutations=None if args.dims == 2 else nboot)
-
-        rows.append(("kstest_jax", lambda: device(0, 1)))
-        if args.nboot > 0:
-            rows.append((f"kstest_jax nboot={args.nboot}", lambda: device(args.nboot, 1)))
+        # the analytic p-value exists for two dimensions only
+        alone = None if args.dims == 2 else 0
+        rows.append(("ksnd2s_jax", lambda: ksnd2s_jax(x1, x2, permutations=alone)))
+        if args.permutations > 0:
+            rows.append(
+                (
+                    f"ksnd2s_jax permutations={args.permutations}",
+                    lambda: ksnd2s_jax(x1, x2, permutations=args.permutations),
+                )
+            )
     return rows
 
 
@@ -105,7 +113,7 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=7, help="timed batches per measurement")
     parser.add_argument("--seed", type=int, default=0, help="seed of the sample generation")
     parser.add_argument(
-        "--nboot", type=int, default=0, help="relabellings of the permutation p-value"
+        "--permutations", type=int, default=0, help="relabellings of the permutation p-value"
     )
     parser.add_argument("--n-jobs", type=int, default=1, help="jobs of the permutation p-value")
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
@@ -114,7 +122,7 @@ def main() -> None:
     x1, x2 = samples(args.n, args.dims, args.seed)
     for label, func in measurements(args, x1, x2):
         smallest, median = per_call_ms(func, args.repeats)
-        print(f"{label:28s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
+        print(f"{label:36s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
 
 
 if __name__ == "__main__":

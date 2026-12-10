@@ -17,38 +17,38 @@ from ndtest.energy import (
     _three_moment_sf,
     energy_distance,
     energy_null,
-    energy_test,
-    permutation_resolution,
+    energynd2s,
 )
+from ndtest.permutation import permutation_resolution
 
 
 class TestDocumentedUsage:
     def test_readme_example(self):
         rng = np.random.default_rng(0)
-        x = rng.normal(size=(1000, 3))
-        y = rng.normal(size=(800, 3)) + 0.1
-        statistic, p = energy_test(x, y, permutations=200, rng=0)
+        x1 = rng.normal(size=(1000, 3))
+        x2 = rng.normal(size=(800, 3)) + 0.1
+        statistic, p = energynd2s(x1, x2, permutations=200, rng=0)
         assert statistic > 0
         assert 1 / 201 <= p <= 1
 
 
 class TestEnergyDistance:
     def test_matches_the_recorded_value(self, energy_samples, energy_reference):
-        x, y = energy_samples(shift=0.3)
-        assert energy_distance(x, y) == pytest.approx(
+        x1, x2 = energy_samples(shift=0.3)
+        assert energy_distance(x1, x2) == pytest.approx(
             energy_reference["statistic_shift_0.3"], rel=1e-12
         )
-        x, y = energy_samples()
-        assert energy_distance(x, y) == pytest.approx(
+        x1, x2 = energy_samples()
+        assert energy_distance(x1, x2) == pytest.approx(
             energy_reference["statistic_shift_0.0"], rel=1e-12
         )
 
     def test_is_zero_for_identical_samples_and_grows_with_the_shift(self):
         rng = np.random.default_rng(1)
-        x = rng.normal(size=(50, 2))
-        assert energy_distance(x, x) == 0.0
-        y = rng.normal(size=(60, 2))
-        distances = [energy_distance(x, y + shift) for shift in (0.0, 0.5, 1.0, 2.0)]
+        x1 = rng.normal(size=(50, 2))
+        assert energy_distance(x1, x1) == 0.0
+        x2 = rng.normal(size=(60, 2))
+        distances = [energy_distance(x1, x2 + shift) for shift in (0.0, 0.5, 1.0, 2.0)]
         assert distances == sorted(distances)
 
     def test_lists_are_accepted(self):
@@ -61,32 +61,32 @@ class TestEnergyDistance:
 
 class TestEnergyTest:
     def test_same_distribution_gives_large_p(self, energy_samples):
-        x, y = energy_samples(n_x=300, n_y=300)
-        statistic, p = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
-        assert statistic == pytest.approx(energy_distance(x, y), rel=1e-12)
+        x1, x2 = energy_samples(n_x=300, n_y=300)
+        statistic, p = energynd2s(x1, x2, permutations=200, rng=np.random.default_rng(0))
+        assert statistic == pytest.approx(energy_distance(x1, x2), rel=1e-12)
         assert p > 0.05
 
     def test_shifted_distribution_gives_small_p(self, energy_samples):
-        x, y = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
+        x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
+        _, p = energynd2s(x1, x2, permutations=200, rng=np.random.default_rng(0))
         assert p < 0.05
 
     def test_statistic_increases_with_shift(self):
         rng = np.random.default_rng(7)
-        y = rng.normal(size=(200, 2))
-        e_small = energy_test(y + 0.1, y + 0.5, permutations=10, rng=rng)[0]
-        e_large = energy_test(y + 0.1, y + 2.0, permutations=10, rng=rng)[0]
+        x2 = rng.normal(size=(200, 2))
+        e_small = energynd2s(x2 + 0.1, x2 + 0.5, permutations=10, rng=rng)[0]
+        e_large = energynd2s(x2 + 0.1, x2 + 2.0, permutations=10, rng=rng)[0]
         assert e_large > e_small
 
     def test_p_value_resolution(self, energy_samples):
-        x, y = energy_samples(shift=5.0, n_x=100, n_y=100)
-        _, p = energy_test(x, y, permutations=99, rng=np.random.default_rng(0))
+        x1, x2 = energy_samples(shift=5.0, n_x=100, n_y=100)
+        _, p = energynd2s(x1, x2, permutations=99, rng=np.random.default_rng(0))
         assert p == pytest.approx(1.0 / 100)
 
     def test_a_seed_and_a_generator_give_the_same_relabellings(self, energy_samples):
-        x, y = energy_samples(shift=0.3)
-        assert energy_test(x, y, permutations=100, rng=0) == energy_test(
-            x, y, permutations=100, rng=np.random.default_rng(0)
+        x1, x2 = energy_samples(shift=0.3)
+        assert energynd2s(x1, x2, permutations=100, rng=0) == energynd2s(
+            x1, x2, permutations=100, rng=np.random.default_rng(0)
         )
 
     def test_p_value_is_calibrated_under_the_null(self):
@@ -94,24 +94,24 @@ class TestEnergyTest:
         rng = np.random.default_rng(3)
         p_values = []
         for _ in range(300):
-            x, y = rng.normal(size=(50, 2)), rng.normal(size=(60, 2))
-            p_values.append(energy_test(x, y, permutations=99, rng=rng)[1])
+            x1, x2 = rng.normal(size=(50, 2)), rng.normal(size=(60, 2))
+            p_values.append(energynd2s(x1, x2, permutations=99, rng=rng)[1])
         rate = np.mean(np.asarray(p_values) <= 0.05)
         assert 0.01 <= rate <= 0.10
 
     def test_input_validation(self):
         with pytest.raises(ValueError, match="at least 2D"):
-            energy_test(np.zeros(10), np.zeros((10, 2)))
+            energynd2s(np.zeros(10), np.zeros((10, 2)))
         with pytest.raises(ValueError, match="feature shape"):
-            energy_test(np.zeros((10, 2)), np.zeros((10, 3)))
+            energynd2s(np.zeros((10, 2)), np.zeros((10, 3)))
         with pytest.raises(ValueError, match="NaN or Inf"):
-            energy_test(np.full((10, 2), np.nan), np.zeros((10, 2)))
+            energynd2s(np.full((10, 2), np.nan), np.zeros((10, 2)))
 
     def test_masked_stats_match_reindexed_block_sums(self, energy_samples):
         # the mask quadratic form and the block sums of the re-indexed matrix
         # are the same statistic for the same split
-        x, y = energy_samples(n_x=37, n_y=53, shift=0.3)
-        z = np.concatenate([x, y])
+        x1, x2 = energy_samples(n_x=37, n_y=53, shift=0.3)
+        z = np.concatenate([x1, x2])
         d = cdist(z, z)
         split = np.zeros(len(z))
         split[:37] = 1.0
@@ -129,18 +129,20 @@ class TestEnergyTest:
         )
 
     def test_masked_stat_of_observed_split_is_the_statistic(self, energy_samples):
-        x, y = energy_samples(n_x=37, n_y=53, shift=0.3)
-        z = np.concatenate([x, y])
+        x1, x2 = energy_samples(n_x=37, n_y=53, shift=0.3)
+        z = np.concatenate([x1, x2])
         d = cdist(z, z)
         m0 = np.zeros((1, len(z)))
         m0[0, :37] = 1.0
-        assert _masked_energy_stats(d, 37, m0)[0] == pytest.approx(energy_distance(x, y), rel=1e-12)
+        assert _masked_energy_stats(d, 37, m0)[0] == pytest.approx(
+            energy_distance(x1, x2), rel=1e-12
+        )
 
     def test_permutation_block_size_does_not_change_the_result(self, monkeypatch, energy_samples):
-        x, y = energy_samples(n_x=300, n_y=400, shift=0.3)
-        res_one_block = energy_test(x, y, permutations=500, rng=np.random.default_rng(5))
+        x1, x2 = energy_samples(n_x=300, n_y=400, shift=0.3)
+        res_one_block = energynd2s(x1, x2, permutations=500, rng=np.random.default_rng(5))
         monkeypatch.setattr(ndtest.energy, "_PERM_BLOCK_BYTES", 2**16)
-        res_many_blocks = energy_test(x, y, permutations=500, rng=np.random.default_rng(5))
+        res_many_blocks = energynd2s(x1, x2, permutations=500, rng=np.random.default_rng(5))
         assert res_many_blocks[0] == pytest.approx(res_one_block[0], rel=1e-12)
         assert res_many_blocks[1] == res_one_block[1]
 
@@ -159,78 +161,78 @@ class TestEnergyTestTwoTailed:
         )
 
     def test_counts_to_pvalue_and_flag(self, monkeypatch, energy_samples):
-        x, y = energy_samples(n_x=50, n_y=50)
+        x1, x2 = energy_samples(n_x=50, n_y=50)
         P = 99
         kwargs = {"permutations": P, "rng": np.random.default_rng(0)}
         # observed above 79 of 99 permuted statistics
         self._force_permuted(monkeypatch, [-1.0] * 79 + [5.0] * 20)
-        stat, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
-        assert stat == pytest.approx(energy_distance(x, y))
+        stat, p, overfit = energynd2s(x1, x2, two_tailed=True, **kwargs)
+        assert stat == pytest.approx(energy_distance(x1, x2))
         assert p == pytest.approx((1 + 2 * 20) / (1 + P))
         assert overfit is False
-        assert energy_test(x, y, **kwargs) == (
+        assert energynd2s(x1, x2, **kwargs) == (
             pytest.approx(stat),
             pytest.approx((1 + 20) / (1 + P)),
         )
         # both tails sizable
         self._force_permuted(monkeypatch, [-1.0] * 49 + [5.0] * 50)
-        _, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        _, p, overfit = energynd2s(x1, x2, two_tailed=True, **kwargs)
         assert p == pytest.approx((1 + 2 * 49) / (1 + P))
         assert overfit is False
         # observed at the bottom of the null: the overfit flag
         self._force_permuted(monkeypatch, [5.0] * P)
-        _, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        _, p, overfit = energynd2s(x1, x2, two_tailed=True, **kwargs)
         assert p == pytest.approx(1 / (1 + P))
         assert overfit is True
         # ties count in both tails: the doubled tail is capped at P
-        self._force_permuted(monkeypatch, [energy_distance(x, y)] * P)
-        _, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        self._force_permuted(monkeypatch, [energy_distance(x1, x2)] * P)
+        _, p, overfit = energynd2s(x1, x2, two_tailed=True, **kwargs)
         assert p == pytest.approx(1.0)
         assert overfit is False
 
     def test_flag_follows_alpha(self, monkeypatch, energy_samples):
-        x, y = energy_samples(n_x=50, n_y=50)
+        x1, x2 = energy_samples(n_x=50, n_y=50)
         # lower-tail p-value (1 + 9) / (1 + 99) = 0.1
         self._force_permuted(monkeypatch, [-1.0] * 9 + [5.0] * 90)
-        assert energy_test(x, y, permutations=99, two_tailed=True, alpha=0.05)[2] is False
-        assert energy_test(x, y, permutations=99, two_tailed=True, alpha=0.1)[2] is True
+        assert energynd2s(x1, x2, permutations=99, two_tailed=True, alpha=0.05)[2] is False
+        assert energynd2s(x1, x2, permutations=99, two_tailed=True, alpha=0.1)[2] is True
 
     def test_alpha_validated_in_two_tailed_mode(self, energy_samples):
-        x, y = energy_samples(n_x=20, n_y=20)
+        x1, x2 = energy_samples(n_x=20, n_y=20)
         with pytest.raises(ValueError, match="alpha"):
-            energy_test(x, y, two_tailed=True, alpha=1.0)
-        energy_test(x, y, alpha=1.0)  # unused one-tailed: accepted
+            energynd2s(x1, x2, two_tailed=True, alpha=1.0)
+        energynd2s(x1, x2, alpha=1.0)  # unused one-tailed: accepted
 
     def test_too_few_permutations_for_alpha_warns(self, monkeypatch, energy_samples):
-        x, y = energy_samples(n_x=20, n_y=20)
+        x1, x2 = energy_samples(n_x=20, n_y=20)
         # the smallest lower-tail p-value is 1 / (1 + P): at alpha = 0.05 the
         # flag can fire from P = 19 on; below that it cannot, even when every
         # permuted statistic is larger, and a warning says so
         self._force_permuted(monkeypatch, [5.0] * 30)
         with pytest.warns(UserWarning, match=r"permutations=18 .*>= 19"):
-            _, _, overfit = energy_test(
-                x, y, permutations=18, two_tailed=True, rng=np.random.default_rng(0)
+            _, _, overfit = energynd2s(
+                x1, x2, permutations=18, two_tailed=True, rng=np.random.default_rng(0)
             )
         assert overfit is False
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            _, _, overfit = energy_test(
-                x, y, permutations=19, two_tailed=True, rng=np.random.default_rng(0)
+            _, _, overfit = energynd2s(
+                x1, x2, permutations=19, two_tailed=True, rng=np.random.default_rng(0)
             )
             assert overfit is True
             # one-tailed mode computes no flag: no requirement on P
-            energy_test(x, y, permutations=1)
+            energynd2s(x1, x2, permutations=1)
         # the bound follows alpha: alpha = 0.1 needs P >= 9
         with pytest.warns(UserWarning, match=r"permutations=8 .*>= 9"):
-            energy_test(x, y, permutations=8, two_tailed=True, alpha=0.1)
+            energynd2s(x1, x2, permutations=8, two_tailed=True, alpha=0.1)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            energy_test(x, y, permutations=9, two_tailed=True, alpha=0.1)
+            energynd2s(x1, x2, permutations=9, two_tailed=True, alpha=0.1)
 
     def test_identical_samples_flag_overfit(self, energy_samples):
-        x, _ = energy_samples(n_x=120, n_y=120)
-        stat, p, overfit = energy_test(
-            x, x, permutations=200, rng=np.random.default_rng(0), two_tailed=True
+        x1, _ = energy_samples(n_x=120, n_y=120)
+        stat, p, overfit = energynd2s(
+            x1, x1, permutations=200, rng=np.random.default_rng(0), two_tailed=True
         )
         assert stat == pytest.approx(0.0, abs=1e-12)
         assert p == pytest.approx(1 / 201)
@@ -238,9 +240,9 @@ class TestEnergyTestTwoTailed:
         # chunked mode compares random sub-samples, so even an identical pair
         # has a non-zero statistic and only a weak lower-tail signal: assert
         # the plumbing, not the flag
-        stat, p, overfit = energy_test(
-            x,
-            x,
+        stat, p, overfit = energynd2s(
+            x1,
+            x1,
             permutations=200,
             rng=np.random.default_rng(0),
             chunk_size=50,
@@ -252,9 +254,9 @@ class TestEnergyTestTwoTailed:
         assert isinstance(overfit, bool)
 
     def test_shifted_samples_small_p_no_overfit(self, energy_samples):
-        x, y = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p, overfit = energy_test(
-            x, y, permutations=200, rng=np.random.default_rng(0), two_tailed=True
+        x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
+        _, p, overfit = energynd2s(
+            x1, x2, permutations=200, rng=np.random.default_rng(0), two_tailed=True
         )
         assert p == pytest.approx(1 / 201)
         assert overfit is False
@@ -265,75 +267,36 @@ class TestEnergyTestTwoTailed:
         rng = np.random.default_rng(3)
         flagged = 0
         for _ in range(100):
-            x = rng.normal(size=(100, 2))
-            y = rng.normal(size=(100, 2))
-            flagged += energy_test(x, y, permutations=99, rng=rng, two_tailed=True)[2]
+            x1 = rng.normal(size=(100, 2))
+            x2 = rng.normal(size=(100, 2))
+            flagged += energynd2s(x1, x2, permutations=99, rng=rng, two_tailed=True)[2]
         assert 0 <= flagged <= 12
 
 
-class TestPermutationResolution:
-    """`permutation_resolution`: the p-value floor and step of a permutation
-    count, and the smallest count reaching a level, against the test itself."""
-
-    def test_given_permutations(self):
-        one = permutation_resolution(permutations=200)
-        assert one.permutations == 200
-        assert one.p_min == pytest.approx(1 / 201)
-        assert one.step == pytest.approx(1 / 201)
-        two = permutation_resolution(permutations=200, two_tailed=True)
-        assert two.p_min == pytest.approx(1 / 201)
-        assert two.step == pytest.approx(2 / 201)
-        assert permutation_resolution(permutations=0).p_min == 1.0
-
-    @pytest.mark.parametrize(
-        ("alpha", "count"),
-        [
-            (0.05, 19),
-            (0.1, 9),
-            (0.02, 49),
-            (1 / 49, 48),
-            # one ulp below 0.2: 1 / alpha rounds to 5, and 1 / 5 is above alpha
-            (np.nextafter(0.2, 0), 5),
-            (0.5, 1),
-            (0.999, 1),
-            (1e-3, 999),
-        ],
-    )
-    def test_given_alpha(self, alpha, count):
-        res = permutation_resolution(alpha=alpha)
-        assert res.permutations == count
-        assert res.p_min <= alpha
-        if count > 0:
-            # one permutation fewer cannot reach alpha
-            assert 1 / count > alpha
-
-    def test_alpha_count_is_the_same_in_both_modes(self):
-        one = permutation_resolution(alpha=0.05)
-        two = permutation_resolution(alpha=0.05, two_tailed=True)
-        assert one.permutations == two.permutations == 19
-        assert two.p_min == pytest.approx(0.05)
-        assert two.step == pytest.approx(0.1)
+class TestAttainablePValues:
+    """The p-values the test returns against the floor and the step that
+    `permutation_resolution` states for its number of relabellings."""
 
     def test_matches_the_attainable_p_values(self, monkeypatch, energy_samples):
-        x, y = energy_samples(n_x=20, n_y=20)
+        x1, x2 = energy_samples(n_x=20, n_y=20)
         P = 9
         res_one = permutation_resolution(permutations=P)
         res_two = permutation_resolution(permutations=P, two_tailed=True)
         # observed above every permuted statistic: the smallest p-value
         monkeypatch.setattr(ndtest.energy, "_permuted_energy_stats", lambda *args: np.full(P, -1.0))
-        assert energy_test(x, y, permutations=P)[1] == pytest.approx(res_one.p_min)
+        assert energynd2s(x1, x2, permutations=P)[1] == pytest.approx(res_one.p_min)
         with pytest.warns(UserWarning, match="cannot raise the overfit flag"):
-            p_two = energy_test(x, y, permutations=P, two_tailed=True)[1]
+            p_two = energynd2s(x1, x2, permutations=P, two_tailed=True)[1]
         assert p_two == pytest.approx(res_two.p_min)
         # one permuted statistic at or above the observed: one-tailed p moves
         # by its step, two-tailed by twice the tail count = its step
         monkeypatch.setattr(ndtest.energy, "_permuted_energy_stats", lambda *args: np.r_[-1.0, 5.0])
-        assert energy_test(x, y, permutations=2)[1] == pytest.approx(
+        assert energynd2s(x1, x2, permutations=2)[1] == pytest.approx(
             permutation_resolution(permutations=2).p_min
             + permutation_resolution(permutations=2).step
         )
         with pytest.warns(UserWarning, match="cannot raise the overfit flag"):
-            p_two = energy_test(x, y, permutations=2, two_tailed=True)[1]
+            p_two = energynd2s(x1, x2, permutations=2, two_tailed=True)[1]
         assert p_two == pytest.approx(
             permutation_resolution(permutations=2, two_tailed=True).p_min
             + permutation_resolution(permutations=2, two_tailed=True).step
@@ -380,7 +343,7 @@ class TestEnergyTestScale:
     distances; only the relative weights matter."""
 
     def test_validation(self, energy_samples):
-        x, y = energy_samples(n_x=20, n_y=20)
+        x1, x2 = energy_samples(n_x=20, n_y=20)
         for bad in [
             np.ones(3),
             1.0,
@@ -389,20 +352,20 @@ class TestEnergyTestScale:
             np.array([1.0, np.nan]),
         ]:
             with pytest.raises(ValueError, match="scale"):
-                energy_test(x, y, permutations=20, scale=bad)
+                energynd2s(x1, x2, permutations=20, scale=bad)
 
     def test_unit_scale_is_identity_and_a_uniform_scale_keeps_the_p_value(self, energy_samples):
-        x, y = energy_samples(n_x=300, n_y=300, shift=0.3)
-        stat, p = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
-        stat_unit, p_unit = energy_test(
-            x, y, permutations=200, rng=np.random.default_rng(0), scale=[1.0, 1.0]
+        x1, x2 = energy_samples(n_x=300, n_y=300, shift=0.3)
+        stat, p = energynd2s(x1, x2, permutations=200, rng=np.random.default_rng(0))
+        stat_unit, p_unit = energynd2s(
+            x1, x2, permutations=200, rng=np.random.default_rng(0), scale=[1.0, 1.0]
         )
         assert stat_unit == pytest.approx(stat, rel=1e-12)
         assert p_unit == p
         # every distance scales by the common factor, so the statistic scales
         # with it and the permuted statistics scale with the observed one
-        stat_c, p_c = energy_test(
-            x, y, permutations=200, rng=np.random.default_rng(0), scale=[2.0, 2.0]
+        stat_c, p_c = energynd2s(
+            x1, x2, permutations=200, rng=np.random.default_rng(0), scale=[2.0, 2.0]
         )
         assert stat_c == pytest.approx(2 * stat, rel=1e-12)
         assert p_c == p
@@ -415,12 +378,12 @@ class TestEnergyTestScale:
         p_raw, p_scaled = [], []
         for seed in (1, 2, 3):
             rng = np.random.default_rng(seed)
-            x = rng.normal(size=(400, 2)) * [100.0, 1.0]
-            y = rng.normal(size=(400, 2)) * [100.0, 1.0] + [0.0, 0.5]
-            _, p = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
+            x1 = rng.normal(size=(400, 2)) * [100.0, 1.0]
+            x2 = rng.normal(size=(400, 2)) * [100.0, 1.0] + [0.0, 0.5]
+            _, p = energynd2s(x1, x2, permutations=200, rng=np.random.default_rng(0))
             p_raw.append(p)
-            _, p = energy_test(
-                x, y, permutations=200, rng=np.random.default_rng(0), scale=[0.01, 1.0]
+            _, p = energynd2s(
+                x1, x2, permutations=200, rng=np.random.default_rng(0), scale=[0.01, 1.0]
             )
             p_scaled.append(p)
         assert np.median(p_raw) > 0.05
@@ -429,27 +392,27 @@ class TestEnergyTestScale:
     def test_unit_variance_preset_is_the_pooled_std(self, energy_samples):
         # the preset is 1 / std of the pooled sample, computed inside the
         # test in float64: identical to passing that vector
-        x, y = energy_samples(n_x=300, n_y=300, shift=0.3)
-        pooled_std = np.std(np.concatenate([x, y], axis=0), axis=0)
-        stat, p = energy_test(
-            x, y, permutations=200, rng=np.random.default_rng(0), scale="unit_variance"
+        x1, x2 = energy_samples(n_x=300, n_y=300, shift=0.3)
+        pooled_std = np.std(np.concatenate([x1, x2], axis=0), axis=0)
+        stat, p = energynd2s(
+            x1, x2, permutations=200, rng=np.random.default_rng(0), scale="unit_variance"
         )
-        stat_e, p_e = energy_test(
-            x, y, permutations=200, rng=np.random.default_rng(0), scale=1 / pooled_std
+        stat_e, p_e = energynd2s(
+            x1, x2, permutations=200, rng=np.random.default_rng(0), scale=1 / pooled_std
         )
         assert stat == stat_e
         assert p == p_e
-        np.testing.assert_allclose((np.concatenate([x, y]) / pooled_std).std(axis=0), 1.0)
+        np.testing.assert_allclose((np.concatenate([x1, x2]) / pooled_std).std(axis=0), 1.0)
 
     def test_preset_validation(self, energy_samples):
-        x, y = energy_samples(n_x=20, n_y=20)
+        x1, x2 = energy_samples(n_x=20, n_y=20)
         for bad in ("standardize", "unit-variance"):
             with pytest.raises(ValueError, match="unit_variance"):
-                energy_test(x, y, permutations=20, scale=bad)
-        x_c, y_c = x.copy(), y.copy()
-        x_c[:, 0] = y_c[:, 0] = 1.0
+                energynd2s(x1, x2, permutations=20, scale=bad)
+        x1_c, x2_c = x1.copy(), x2.copy()
+        x1_c[:, 0] = x2_c[:, 0] = 1.0
         with pytest.raises(ValueError, match="zero variance"):
-            energy_test(x_c, y_c, permutations=20, scale="unit_variance")
+            energynd2s(x1_c, x2_c, permutations=20, scale="unit_variance")
 
 
 class TestEnergyNull:
@@ -467,9 +430,9 @@ class TestEnergyNull:
     def test_moments_are_exact_over_every_split(self):
         # 8 pooled points, 4 in the first sample: all 70 splits enumerated
         rng = np.random.default_rng(3)
-        x, y = rng.normal(size=(4, 2)), rng.normal(size=(4, 2)) + 0.5
-        null = energy_null(x, y, law="rank_one")
-        z = np.concatenate([x, y])
+        x1, x2 = rng.normal(size=(4, 2)), rng.normal(size=(4, 2)) + 0.5
+        null = energy_null(x1, x2, law="rank_one")
+        z = np.concatenate([x1, x2])
         d = cdist(z, z)
         stats = []
         for first in itertools.combinations(range(8), 4):
@@ -500,7 +463,7 @@ class TestEnergyNull:
         for shift in np.concatenate([[0.0, 0.0, 0.0], np.linspace(0.02, 0.2, 12)]):
             gen = self._ridge(1000, 0.1 + shift, rng)
             null = energy_null(data, gen, law="rank_one")
-            stat, p_perm = energy_test(data, gen, permutations=2000, rng=np.random.default_rng(0))
+            stat, p_perm = energynd2s(data, gen, permutations=2000, rng=np.random.default_rng(0))
             assert stat == pytest.approx(null.stat, rel=1e-12)
             rows.append((shift, null.mean, null.sd, null.z, null.p, p_perm))
         rows = np.array(rows)
@@ -535,8 +498,8 @@ class TestEnergyNull:
 
     def test_three_moment_law_is_the_chi2_of_the_null_skewness(self):
         rng = np.random.default_rng(11)
-        x, y = rng.normal(size=(200, 2)), rng.normal(size=(200, 2)) + 0.4
-        null = energy_null(x, y, law="three_moment")
+        x1, x2 = rng.normal(size=(200, 2)), rng.normal(size=(200, 2)) + 0.4
+        null = energy_null(x1, x2, law="three_moment")
         d_eff = null.d_eff
         assert null.law == "three_moment"
         assert null.d_eff == pytest.approx(8 / null.skew**2, rel=1e-12)
@@ -544,7 +507,7 @@ class TestEnergyNull:
         assert null.p == pytest.approx(float(chi2.sf(d_eff + np.sqrt(2 * d_eff) * null.z, d_eff)))
         # the spectral moments: S2 is the sum of squared entries of the
         # centered matrix; S3 and S4 match the float64 eigenvalues of it
-        d = cdist(np.concatenate([x, y]), np.concatenate([x, y]))
+        d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
         row = d.mean(axis=1)
         a = -(d - row[:, None] - row[None, :] + d.mean())
         lam = np.linalg.eigvalsh(a)
@@ -645,37 +608,37 @@ class TestEnergyNull:
 
     def test_scale_and_validation(self):
         rng = np.random.default_rng(9)
-        x, y = rng.normal(size=(60, 2)), rng.normal(size=(60, 2)) + 0.4
-        null = energy_null(x, y, law="quadratic")
-        unit = energy_null(x, y, scale=[1.0, 1.0], law="quadratic")
+        x1, x2 = rng.normal(size=(60, 2)), rng.normal(size=(60, 2)) + 0.4
+        null = energy_null(x1, x2, law="quadratic")
+        unit = energy_null(x1, x2, scale=[1.0, 1.0], law="quadratic")
         assert (unit.stat, unit.mean, unit.sd, unit.p) == (null.stat, null.mean, null.sd, null.p)
-        scaled = energy_null(x, y, scale=[2.0, 2.0], law="quadratic")
+        scaled = energy_null(x1, x2, scale=[2.0, 2.0], law="quadratic")
         assert scaled.stat == pytest.approx(2 * null.stat)
         assert scaled.mean == pytest.approx(2 * null.mean)
         assert scaled.sd == pytest.approx(2 * null.sd)
         assert scaled.z == pytest.approx(null.z)
         assert scaled.p == pytest.approx(null.p)
-        uv = energy_null(x * [10.0, 0.1], y * [10.0, 0.1], scale="unit_variance")
+        uv = energy_null(x1 * [10.0, 0.1], x2 * [10.0, 0.1], scale="unit_variance")
         assert uv.z != pytest.approx(null.z, rel=1e-3)
         for bad in ("standardize",):
             with pytest.raises(ValueError, match="unit_variance"):
-                energy_null(x, y, scale=bad)
+                energy_null(x1, x2, scale=bad)
         with pytest.raises(ValueError, match="law must be one of"):
-            energy_null(x, y, law="chi2")
+            energy_null(x1, x2, law="chi2")
         with pytest.raises(ValueError, match="non-empty"):
-            energy_null(x, y[:0])
+            energy_null(x1, x2[:0])
         with pytest.raises(ValueError, match="4 pooled"):
-            energy_null(x[:2], y[:1])
+            energy_null(x1[:2], x2[:1])
         with pytest.raises(ValueError, match="no spread"):
             energy_null(np.zeros((5, 2)), np.zeros((5, 2)))
         with pytest.raises(ValueError, match="at least 2D"):
-            energy_null(x.ravel(), y.ravel())
+            energy_null(x1.ravel(), x2.ravel())
         with pytest.raises(ValueError, match="same feature shape"):
-            energy_null(x, np.c_[y, y[:, 0]])
-        x_nan = x.copy()
-        x_nan[0, 0] = np.nan
+            energy_null(x1, np.c_[x2, x2[:, 0]])
+        x1_nan = x1.copy()
+        x1_nan[0, 0] = np.nan
         with pytest.raises(ValueError, match="NaN or Inf"):
-            energy_null(x_nan, y)
+            energy_null(x1_nan, x2)
         assert ndtest.energy.DEFAULT_NULL_LAW in ndtest.energy.NULL_LAWS
 
 
@@ -691,27 +654,27 @@ class TestEnergyTestChunked:
     def test_chunk_covering_sample_reproduces_full_statistic(self, energy_samples):
         # With chunk_size >= max(N, M) and chunk_iter=1 every draw uses the
         # whole sample, so the estimate is exactly the full-sample statistic.
-        x, y = energy_samples(shift=0.3)
-        stat_full, _ = energy_test(x, y, permutations=5, rng=np.random.default_rng(3))
-        stat_cover, _ = energy_test(
-            x, y, permutations=5, rng=np.random.default_rng(3), chunk_size=500, chunk_iter=1
+        x1, x2 = energy_samples(shift=0.3)
+        stat_full, _ = energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(3))
+        stat_cover, _ = energynd2s(
+            x1, x2, permutations=5, rng=np.random.default_rng(3), chunk_size=500, chunk_iter=1
         )
         # not bitwise: the pooled-matrix sum and the per-chunk sums add the
         # same distances in a different order
         assert stat_cover == pytest.approx(stat_full, rel=1e-12)
 
     def test_chunk_stat_close_to_full_statistic(self, energy_samples):
-        x, y = energy_samples(shift=0.3)
-        stat_full, _ = energy_test(x, y, permutations=5, rng=np.random.default_rng(3))
-        stat_chunk, _ = energy_test(
-            x, y, permutations=5, rng=np.random.default_rng(3), chunk_size=100, chunk_iter=10
+        x1, x2 = energy_samples(shift=0.3)
+        stat_full, _ = energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(3))
+        stat_chunk, _ = energynd2s(
+            x1, x2, permutations=5, rng=np.random.default_rng(3), chunk_size=100, chunk_iter=10
         )
         assert stat_chunk == pytest.approx(stat_full, abs=self.ABS_CHUNK_VS_FULL)
 
     def test_chunk_estimate_matches_recorded_reference(self, energy_samples, energy_reference):
-        x, y = energy_samples(shift=0.3)
-        stat_ours, _ = energy_test(
-            x, y, permutations=5, rng=np.random.default_rng(3), chunk_size=100, chunk_iter=10
+        x1, x2 = energy_samples(shift=0.3)
+        stat_ours, _ = energynd2s(
+            x1, x2, permutations=5, rng=np.random.default_rng(3), chunk_size=100, chunk_iter=10
         )
         # the estimate of this test and the recorded estimate are two
         # Monte-Carlo draws of the same expected chunk statistic (bias
@@ -721,20 +684,20 @@ class TestEnergyTestChunked:
         )
 
     def test_chunk_retains_discriminating_power(self, energy_samples):
-        x_same, y_same = energy_samples(n_x=300, n_y=300)
-        _, p_same = energy_test(
-            x_same,
-            y_same,
+        x1_same, x2_same = energy_samples(n_x=300, n_y=300)
+        _, p_same = energynd2s(
+            x1_same,
+            x2_same,
             permutations=100,
             rng=np.random.default_rng(0),
             chunk_size=100,
             chunk_iter=10,
         )
         assert p_same > 0.05
-        x_shift, y_shift = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p_shift = energy_test(
-            x_shift,
-            y_shift,
+        x1_shift, x2_shift = energy_samples(n_x=300, n_y=300, shift=1.0)
+        _, p_shift = energynd2s(
+            x1_shift,
+            x2_shift,
             permutations=100,
             rng=np.random.default_rng(0),
             chunk_size=100,
@@ -743,18 +706,18 @@ class TestEnergyTestChunked:
         assert p_shift < 0.05
 
     def test_chunk_deterministic_given_rng(self, energy_samples):
-        x, y = energy_samples(shift=0.3)
-        res1 = energy_test(
-            x, y, permutations=10, rng=np.random.default_rng(11), chunk_size=50, chunk_iter=5
+        x1, x2 = energy_samples(shift=0.3)
+        res1 = energynd2s(
+            x1, x2, permutations=10, rng=np.random.default_rng(11), chunk_size=50, chunk_iter=5
         )
-        res2 = energy_test(
-            x, y, permutations=10, rng=np.random.default_rng(11), chunk_size=50, chunk_iter=5
+        res2 = energynd2s(
+            x1, x2, permutations=10, rng=np.random.default_rng(11), chunk_size=50, chunk_iter=5
         )
         assert res1 == res2
 
     def test_chunk_args_must_be_given_together(self, energy_samples):
-        x, y = energy_samples(shift=0.3)
+        x1, x2 = energy_samples(shift=0.3)
         with pytest.raises(ValueError, match="together"):
-            energy_test(x, y, permutations=5, rng=np.random.default_rng(0), chunk_size=50)
+            energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(0), chunk_size=50)
         with pytest.raises(ValueError, match="together"):
-            energy_test(x, y, permutations=5, rng=np.random.default_rng(0), chunk_iter=5)
+            energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(0), chunk_iter=5)

@@ -1,12 +1,14 @@
 """Energy-distance comparison of two samples of any number of dimensions, with numpy.
 
-- :func:`energy_test` is a permutation test on the energy distance; :func:`energy_distance`
-  is the statistic alone.
+- :func:`energynd2s` is the two-sample permutation test on the energy distance;
+  :func:`energy_distance` is the statistic alone.
 - :func:`energy_null` is the closed-form permutation null of the statistic: its exact mean
   and standard deviation over the relabellings, and a p-value without a floor.
-- :func:`permutation_resolution` states what a number of permutations can decide.
+- :func:`is_unit_variance` tells the `"unit_variance"` preset of `scale` from a vector.
 
-:func:`ndtest.energy_jax.energy_test_jax` runs the test on a jax device.
+:func:`ndtest.energy_jax.energynd2s_jax` runs the test on a jax device;
+:func:`ndtest.permutation.permutation_resolution` states what a number of relabellings can
+decide.
 """
 
 from __future__ import annotations
@@ -20,13 +22,19 @@ from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 from scipy.stats import chi2
 
+from ndtest.permutation import (
+    _p_value,
+    _relabellings,
+    _two_tailed_p_value,
+    permutation_resolution,
+)
+
 __all__ = [
     "EnergyNull",
-    "PermutationResolution",
     "energy_distance",
     "energy_null",
-    "energy_test",
-    "permutation_resolution",
+    "energynd2s",
+    "is_unit_variance",
 ]
 
 # One block of permutations materializes three (block, n) arrays (the
@@ -46,9 +54,9 @@ _GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 _QF_WORK = 2e7
 
 
-def energy_distance(x: ArrayLike, y: ArrayLike) -> float:
+def energy_distance(x1: ArrayLike, x2: ArrayLike) -> float:
     """V-statistic energy distance ``2 E||x - y|| - E||x - x'|| - E||y - y'||`` between two
-    samples ``x`` of shape ``(N, D)`` and ``y`` of shape ``(M, D)``.
+    samples ``x1`` of shape ``(N, D)`` and ``x2`` of shape ``(M, D)``.
 
     The expectations are the means of the Euclidean distances over all pairs, the pairs of a
     point with itself included. The statistic is 0 for two identical samples and grows with
@@ -59,14 +67,16 @@ def energy_distance(x: ArrayLike, y: ArrayLike) -> float:
     ValueError
         If the two samples have different numbers of features.
     """
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
-    if x.shape[1:] != y.shape[1:]:
-        raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
-    z = np.concatenate((x, y), axis=0)
+    x1 = np.asarray(x1, dtype=float)
+    x2 = np.asarray(x2, dtype=float)
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    z = np.concatenate((x1, x2), axis=0)
     d = cdist(z, z)
-    nx = len(x)
-    ny = len(y)
+    nx = len(x1)
+    ny = len(x2)
     e_xx = d[:nx, :nx].sum() / nx**2
     e_yy = d[nx:, nx:].sum() / ny**2
     e_xy = d[:nx, nx:].sum() / (nx * ny)
@@ -102,34 +112,25 @@ def _permuted_energy_stats(
 ) -> np.ndarray:
     """Energy distances of ``permutations`` random splits of the pooled sample.
 
-    Each split is a random shuffle of the membership pattern (``nx`` ones,
-    rest zeros); the permutations are evaluated a block at a time so the
-    ``(block, n_all)`` masks and their ``masks @ d`` product stay within
-    ``_PERM_BLOCK_BYTES``.
+    Each split is a random relabelling of the pooled sample into samples of
+    the sizes ``nx`` and ``n_all - nx``; the relabellings are evaluated a
+    block at a time so the ``(block, n_all)`` masks and their ``masks @ d``
+    product stay within ``_PERM_BLOCK_BYTES``.
     """
     n_all = d.shape[0]
     block = max(1, _PERM_BLOCK_BYTES // (3 * 8 * n_all))
     stats = np.empty(permutations)
     for start in range(0, permutations, block):
         size = min(block, permutations - start)
-        masks = _relabelling_masks(n_all, nx, size, rng)
+        masks = np.zeros((size, n_all))
+        masks[np.arange(size)[:, None], _relabellings(n_all, size, rng)[:, :nx]] = 1.0
         stats[start : start + size] = _masked_energy_stats(d, nx, masks)
     return stats
 
 
-def _relabelling_masks(n: int, nx: int, count: int, rng: np.random.Generator) -> np.ndarray:
-    """Membership masks of `count` random relabellings of a pooled sample of `n` points:
-    an array of shape `(count, n)` whose row is 1 where the relabelling puts the point into
-    the first sample, which has `nx` points. A block of `count` masks drawn at a time gives
-    the same rows as one mask at a time, in the same order."""
-    split = np.zeros(n)
-    split[:nx] = 1.0
-    return rng.permuted(np.broadcast_to(split, (count, n)), axis=1)
-
-
 def _energy_test_full(
-    x: np.ndarray,
-    y: np.ndarray,
+    x1: np.ndarray,
+    x2: np.ndarray,
     z: np.ndarray,
     permutations: int,
     rng: np.random.Generator,
@@ -139,7 +140,7 @@ def _energy_test_full(
     Returns the observed statistic, the number of permuted statistics at least
     as large, and the number at most as large.
     """
-    nx = len(x)
+    nx = len(x1)
     n_all = z.shape[0]
     ny = n_all - nx
     d = cdist(z, z)
@@ -154,8 +155,8 @@ def _energy_test_full(
 
 
 def _energy_test_chunked(
-    x: np.ndarray,
-    y: np.ndarray,
+    x1: np.ndarray,
+    x2: np.ndarray,
     z: np.ndarray,
     permutations: int,
     rng: np.random.Generator,
@@ -165,11 +166,12 @@ def _energy_test_chunked(
 ) -> tuple[float, int, int]:
     """Chunked permutation loop: every statistic is estimated on sub-samples.
 
-    Each estimate averages ``chunk_iter`` energy distances of random ``chunk_size``
-    sub-samples of the two samples, and each permutation shuffles the pooled sample
-    before estimating again.
+    The chunked arithmetic of ``pted.utils.pted_chunk_numpy`` (pted 1.4.1):
+    each estimate averages ``chunk_iter`` energy distances of random
+    ``chunk_size`` sub-samples, and each permutation shuffles the pooled
+    sample before re-estimating.
     """
-    nx = len(x)
+    nx = len(x1)
     n_all = z.shape[0]
 
     def chunk_estimate(a: np.ndarray, b: np.ndarray) -> float:
@@ -180,7 +182,7 @@ def _energy_test_chunked(
             est += energy_distance(a[idx_a], b[idx_b])
         return est / chunk_iter
 
-    test_stat = chunk_estimate(x, y)
+    test_stat = chunk_estimate(x1, x2)
     count_ge = 0
     count_le = 0
     for _ in range(permutations):
@@ -189,67 +191,6 @@ def _energy_test_chunked(
         count_ge += stat >= test_stat
         count_le += stat <= test_stat
     return test_stat, count_ge, count_le
-
-
-class PermutationResolution(NamedTuple):
-    """What a permutation count can decide, from :func:`permutation_resolution`:
-    the count, the smallest p-value it can return (``p_min``, also the
-    smallest level at which the test can reject), and the spacing ``step`` of
-    the attainable p-values near that floor."""
-
-    permutations: int
-    p_min: float
-    step: float
-
-
-def permutation_resolution(
-    *,
-    permutations: int | None = None,
-    alpha: float | None = None,
-    two_tailed: bool = False,
-) -> PermutationResolution:
-    """Map between permutation count and p-value floor/spacing of the energy test.
-
-    Pass exactly one of ``permutations`` or ``alpha`` (keyword-only): returns
-    ``PermutationResolution(permutations, p_min, step)`` with
-    ``p_min = 1 / (1 + permutations)`` and ``step = p_min`` (one-tailed) or
-    ``2 * p_min`` (two-tailed). When ``alpha`` is given, ``permutations`` is
-    the smallest count that can reject at level ``alpha``.
-
-    Parameters
-    ----------
-    permutations : int or None, optional
-        Non-negative permutation count to describe.
-    alpha : float or None, optional
-        Target significance level strictly in ``(0, 1)``.
-    two_tailed : bool, default=False
-        Use the two-tailed spacing ``2 / (1 + permutations)``.
-
-    Returns
-    -------
-    PermutationResolution
-        ``(permutations, p_min, step)``.
-
-    Raises
-    ------
-    ValueError
-        If neither or both of ``permutations`` and ``alpha`` are given,
-        ``permutations < 0``, or ``alpha`` is outside ``(0, 1)``.
-    """
-    if (permutations is None) == (alpha is None):
-        raise ValueError("give exactly one of permutations and alpha")
-    if alpha is not None:
-        if not 0 < alpha < 1:
-            raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
-        permutations = max(0, math.ceil(1 / alpha) - 1)
-        while 1 / (1 + permutations) > alpha:
-            permutations += 1
-        while permutations > 0 and 1 / permutations <= alpha:
-            permutations -= 1
-    elif permutations < 0:
-        raise ValueError(f"permutations must be non-negative, not {permutations}")
-    p_min = 1 / (1 + permutations)
-    return PermutationResolution(int(permutations), p_min, (2 if two_tailed else 1) * p_min)
 
 
 def _assemble_pvalue(
@@ -261,22 +202,18 @@ def _assemble_pvalue(
     two_tailed: bool,
     alpha: float,
 ) -> tuple[float, float] | tuple[float, float, bool]:
-    """Permutation p-value from the two tail counts.
-
-    One-tailed: ``(1 + count_ge) / (1 + permutations)``. Two-tailed:
-    ``(1 + min(2 min(count_ge, count_le), permutations)) / (1 + permutations)``,
-    plus the overfit flag: the observed statistic lies in the lower tail of
-    the permutation null at level ``alpha``, i.e. the lower-tail p-value
-    ``(1 + count_le) / (1 + permutations)`` is at most ``alpha``. Below
-    ``permutation_resolution(alpha=alpha).permutations`` the flag is always
-    False; the public tests warn there (:func:`_warn_if_flag_cannot_fire`).
-    """
+    """Permutation p-value from the two tail counts, one- or two-tailed, with the ``overfit``
+    flag of the two-tailed mode: the observed statistic lies in the lower tail of the
+    permutation null at level ``alpha``. Below
+    ``permutation_resolution(alpha=alpha).permutations`` the flag is always False; the public
+    tests warn there (:func:`_warn_if_flag_cannot_fire`)."""
     if not two_tailed:
-        return float(test_stat), (1 + count_ge) / (1 + permutations)
-    q = min(2 * min(count_ge, count_le), permutations)
-    p_value = (1 + q) / (1 + permutations)
-    overfit = (1 + count_le) / (1 + permutations) <= alpha
-    return float(test_stat), float(p_value), bool(overfit)
+        return float(test_stat), _p_value(count_ge, permutations)
+    return (
+        float(test_stat),
+        _two_tailed_p_value(count_ge, count_le, permutations),
+        _p_value(count_le, permutations) <= alpha,
+    )
 
 
 def _warn_if_flag_cannot_fire(permutations: int, alpha: float) -> None:
@@ -309,9 +246,18 @@ def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
     return scale
 
 
-def _is_unit_variance(scale: ArrayLike | None) -> bool:
-    """True for the ``"unit_variance"`` preset of `scale`, False for None or a numeric
-    vector; any other string raises."""
+def is_unit_variance(scale: ArrayLike | None) -> bool:
+    """True for the ``"unit_variance"`` preset of ``scale``, False for None or a numeric
+    vector; any other string raises.
+
+    The preset divides every feature by the standard deviation of the pooled sample before
+    the distances are taken.
+
+    Raises
+    ------
+    ValueError
+        If ``scale`` is a string other than ``"unit_variance"``.
+    """
     if not isinstance(scale, str):
         return False
     if scale != UNIT_VARIANCE:
@@ -321,20 +267,20 @@ def _is_unit_variance(scale: ArrayLike | None) -> bool:
     return True
 
 
-def _resolve_scale(scale: ArrayLike | None, x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
+def _resolve_scale(scale: ArrayLike | None, x1: np.ndarray, x2: np.ndarray) -> np.ndarray | None:
     """``scale`` of the tests resolved to a numeric vector: the preset
     ``"unit_variance"`` is ``1 / std`` of every feature of the pooled sample
     (permutation-invariant, so the test stays exact), None and a numeric
     vector pass through :func:`_check_scale`."""
-    if _is_unit_variance(scale):
-        pooled_std = np.std(np.concatenate([x, y], axis=0), axis=0)
+    if is_unit_variance(scale):
+        pooled_std = np.std(np.concatenate([x1, x2], axis=0), axis=0)
         if np.any(pooled_std == 0):
             raise ValueError(
                 "a feature of the pooled sample has zero variance: "
                 f"'{UNIT_VARIANCE}' is undefined for it"
             )
         scale = 1.0 / pooled_std
-    return _check_scale(scale, x.shape[1])
+    return _check_scale(scale, x1.shape[1])
 
 
 def _subset_size_ratios(nx: int, n: int) -> list[float]:
@@ -487,9 +433,9 @@ class EnergyNull(NamedTuple):
 
 
 def energy_null(
-    x: ArrayLike, y: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
+    x1: ArrayLike, x2: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
 ) -> EnergyNull:
-    """Closed-form permutation null of the energy distance between ``x`` and ``y``.
+    """Closed-form permutation null of the energy distance between ``x1`` and ``x2``.
 
     Computes the exact permutation mean and standard deviation from sums of the
     double-centred pooled distance matrix, plus a floor-free p-value under the
@@ -501,10 +447,10 @@ def energy_null(
 
     Parameters
     ----------
-    x, y : array_like
+    x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
     scale : array_like, {'unit_variance'}, or None, optional
-        Per-feature multipliers or ``'unit_variance'``, as in :func:`energy_test`.
+        Per-feature multipliers or ``'unit_variance'``, as in :func:`energynd2s`.
     law : {'three_moment', 'rank_one', 'quadratic'}, default='three_moment'
         Spectral law whose p-value is placed in ``p``.
 
@@ -520,25 +466,27 @@ def energy_null(
         than 4 pooled points, or zero pooled spread.
     """
     _check_law(law)
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
-    if x.ndim < 2 or y.ndim < 2:
-        raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
-    if x.shape[1:] != y.shape[1:]:
-        raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
-    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
+    x1 = np.asarray(x1, dtype=float)
+    x2 = np.asarray(x2, dtype=float)
+    if x1.ndim < 2 or x2.ndim < 2:
+        raise ValueError(f"x1 and x2 must be at least 2D (N, D), not {x1.shape} and {x2.shape}")
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
-    nx, ny = len(x), len(y)
+    nx, ny = len(x1), len(x2)
     n = nx + ny
     if nx == 0 or ny == 0:
         raise ValueError("both samples must be non-empty")
     if n < 4:
         raise ValueError(f"the closed-form null needs at least 4 pooled points, not {n}")
-    scale = _resolve_scale(scale, x, y)
+    scale = _resolve_scale(scale, x1, x2)
     if scale is not None:
-        x = x * scale
-        y = y * scale
-    d = cdist(np.concatenate([x, y]), np.concatenate([x, y]))
+        x1 = x1 * scale
+        x2 = x2 * scale
+    d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
     centered = _centered_distances(d)
     mean, sd = _null_moments_from_sums(
         float(np.trace(centered)),
@@ -584,9 +532,9 @@ def energy_null(
     return EnergyNull(p=out["p_quadratic"], **out)
 
 
-def energy_test(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
-    x: ArrayLike,
-    y: ArrayLike,
+def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
+    x1: ArrayLike,
+    x2: ArrayLike,
     *,
     permutations: int = 200,
     rng: np.random.Generator | int | None = None,
@@ -610,12 +558,12 @@ def energy_test(  # noqa: PLR0913 - the options are those of the test; a groupin
 
     Parameters
     ----------
-    x, y : array_like
+    x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
     permutations : int, default=200
         Number of random relabellings of the pooled sample that estimate the p-value; the
         p-value is a multiple of ``1 / (1 + permutations)`` and is never 0 (see
-        :func:`permutation_resolution`).
+        :func:`ndtest.permutation.permutation_resolution`).
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
         takes one: a seed or a generator. None creates a fresh default generator.
@@ -634,7 +582,7 @@ def energy_test(  # noqa: PLR0913 - the options are those of the test; a groupin
     Returns
     -------
     test_stat : float
-        Energy distance between ``x`` and ``y``.
+        Energy distance between ``x1`` and ``x2``.
     p_value : float
         One-tailed or two-tailed permutation p-value.
     overfit : bool, optional
@@ -651,15 +599,17 @@ def energy_test(  # noqa: PLR0913 - the options are those of the test; a groupin
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     if two_tailed:
         _warn_if_flag_cannot_fire(permutations, alpha)
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
-    if x.ndim < 2 or y.ndim < 2:
-        raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
-    if x.shape[1:] != y.shape[1:]:
-        raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
-    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
+    x1 = np.asarray(x1, dtype=float)
+    x2 = np.asarray(x2, dtype=float)
+    if x1.ndim < 2 or x2.ndim < 2:
+        raise ValueError(f"x1 and x2 must be at least 2D (N, D), not {x1.shape} and {x2.shape}")
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
-    scale = _resolve_scale(scale, x, y)
+    scale = _resolve_scale(scale, x1, x2)
     if (chunk_size is None) != (chunk_iter is None):
         raise ValueError(
             "chunk_size and chunk_iter must be given together for chunked "
@@ -669,15 +619,15 @@ def energy_test(  # noqa: PLR0913 - the options are those of the test; a groupin
     rng = np.random.default_rng(rng)
 
     if scale is not None:
-        x = x * scale
-        y = y * scale
-    z = np.concatenate((x, y), axis=0)
+        x1 = x1 * scale
+        x2 = x2 * scale
+    z = np.concatenate((x1, x2), axis=0)
 
     if chunk_size is None:
-        test_stat, count_ge, count_le = _energy_test_full(x, y, z, permutations, rng)
+        test_stat, count_ge, count_le = _energy_test_full(x1, x2, z, permutations, rng)
     else:
         test_stat, count_ge, count_le = _energy_test_chunked(
-            x, y, z, permutations, rng, chunk_size=chunk_size, chunk_iter=chunk_iter
+            x1, x2, z, permutations, rng, chunk_size=chunk_size, chunk_iter=chunk_iter
         )
 
     return _assemble_pvalue(

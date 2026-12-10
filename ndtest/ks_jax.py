@@ -9,9 +9,10 @@ import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike
 
-from ndtest.ksnd import _analytic_p_value, _as_samples, _ranks, _split_labels
+from ndtest.ksnd import _analytic_p_value, _as_samples, _ranks
+from ndtest.permutation import _fresh_seed, _p_value
 
-__all__ = ["kstest_jax"]
+__all__ = ["ksnd2s_jax"]
 
 # The indicator matrices of a block of origins together hold at most this many entries,
 # so the memory of a block does not grow with the sample. A block of few rows makes the
@@ -20,8 +21,8 @@ __all__ = ["kstest_jax"]
 _BLOCK_ENTRIES = 2**26
 
 
-def kstest_jax(
-    x1: ArrayLike, x2: ArrayLike, *, permutations: int | None = None, rng: int | None = None
+def ksnd2s_jax(
+    x1: ArrayLike, x2: ArrayLike, *, permutations: int | None = None, seed: int | None = None
 ) -> tuple[np.floating, np.floating]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions, on a jax device.
 
@@ -40,9 +41,10 @@ def kstest_jax(
         Number of random relabellings of the pooled sample that estimate the p-value, as in
         :func:`ndtest.ksnd.ks2d2s`. If None, the analytic approximation is used, which
         exists for two dimensions only.
-    rng : `numpy.random.Generator`, optional
-        Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
-        takes one: a seed or a generator.
+    seed : int or None, optional
+        Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
+        are drawn on the device with `jax.random`, so the same seed does not give the
+        relabellings of the CPU tests. None draws a fresh seed.
 
     Returns
     -------
@@ -68,22 +70,35 @@ def kstest_jax(
     """
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
-    labels = _split_labels(n1, n2, permutations, rng)
+    if permutations is None and x1.shape[1] != 2:
+        raise ValueError(
+            "the analytic approximation of the p-value exists for two dimensions only; "
+            "give a number of permutations"
+        )
+    labels = jnp.asarray(_split_labels(n1, n1 + n2, permutations, seed).T, dtype=jnp.float32)
     ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
-    numerators = np.asarray(
-        _numerators(ranks, jnp.asarray(labels.T, dtype=jnp.float32), n1), dtype=np.int64
-    )
+    numerators = np.asarray(_numerators(ranks, labels, n1), dtype=np.int64)
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     if permutations is None:
-        if x1.shape[1] != 2:
-            raise ValueError(
-                "the analytic approximation of the p-value exists for two dimensions only; "
-                "give a number of permutations"
-            )
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
     count = np.sum(total[1:] >= total[0])
-    return D, np.float64((1 + count) / (1 + permutations))
+    return D, np.float64(_p_value(int(count), permutations))
+
+
+def _split_labels(n1: int, n: int, permutations: int | None, seed: int | None) -> jax.Array:
+    """Row 0 is the observed split of the pooled sample, True for its first n1 points; the
+    next `permutations` rows are random relabellings with n1 True entries each, drawn on
+    the device with `jax.random` from `seed`: a boolean array of shape (1 + permutations, n).
+    """
+    observed = jnp.arange(n) < n1
+    if not permutations:
+        return observed[None]
+    if seed is None:
+        seed = _fresh_seed()
+    keys = jax.random.split(jax.random.PRNGKey(seed), permutations)
+    relabellings = jax.vmap(lambda key: jax.random.permutation(key, n))(keys)
+    return jnp.concatenate([observed[None], relabellings < n1])
 
 
 def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:

@@ -2,7 +2,7 @@
 
 Two samples of `--n` standard normal points in `--dims` dimensions are drawn; the second one
 is shifted by 0.1 along every coordinate. The script times `energy_distance`, one call of
-`energy_test` with `--permutations` relabellings and one of `energy_null` with the default
+`energynd2s` with `--permutations` relabellings and one of `energy_null` with the default
 law; with `--chunk` the chunked test on sub-samples of `--chunk` points instead of the
 two, and with `--jax` also the test of the jax backend.
 """
@@ -16,7 +16,7 @@ import time
 
 import numpy as np
 
-from ndtest.energy import energy_distance, energy_null, energy_test
+from ndtest.energy import energy_distance, energy_null, energynd2s
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -46,38 +46,38 @@ def per_call_ms(
 
 
 def measurements(
-    args: argparse.Namespace, x: np.ndarray, y: np.ndarray
+    args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray
 ) -> list[tuple[str, Callable[[], object]]]:
     """Return the label and the call of every measurement of the run.
 
     The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of
     points; `--chunk` measures the chunked test alone, which does not.
     """
-    rows = [("energy_distance", lambda: energy_distance(x, y))]
+    rows = [("energy_distance", lambda: energy_distance(x1, x2))]
     if args.chunk > 0:
         rows.append(
             (
-                f"energy_test chunk={args.chunk}",
-                lambda: energy_test(
-                    x, y, permutations=args.permutations, chunk_size=args.chunk, chunk_iter=10
+                f"energynd2s chunk={args.chunk}",
+                lambda: energynd2s(
+                    x1, x2, permutations=args.permutations, chunk_size=args.chunk, chunk_iter=10
                 ),
             )
         )
     else:
         rows.append(
             (
-                f"energy_test permutations={args.permutations}",
-                lambda: energy_test(x, y, permutations=args.permutations),
+                f"energynd2s permutations={args.permutations}",
+                lambda: energynd2s(x1, x2, permutations=args.permutations),
             )
         )
-        rows.append(("energy_null", lambda: energy_null(x, y)))
+        rows.append(("energy_null", lambda: energy_null(x1, x2)))
     if args.jax:
-        from ndtest.energy_jax import energy_test_jax  # noqa: PLC0415 - optional dependency
+        from ndtest.energy_jax import energynd2s_jax  # noqa: PLC0415 - optional dependency
 
         rows.append(
             (
-                f"energy_test_jax permutations={args.permutations}",
-                lambda: energy_test_jax(x, y, permutations=args.permutations),
+                f"energynd2s_jax permutations={args.permutations}",
+                lambda: energynd2s_jax(x1, x2, permutations=args.permutations, seed=0),
             )
         )
     return rows
@@ -95,10 +95,10 @@ def main() -> None:
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
     args = parser.parse_args()
 
-    x, y = samples(args.n, args.dims, args.seed)
-    for label, func in measurements(args, x, y):
+    x1, x2 = samples(args.n, args.dims, args.seed)
+    for label, func in measurements(args, x1, x2):
         smallest, median = per_call_ms(func, args.repeats)
-        print(f"{label:32s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
+        print(f"{label:36s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
 
 
 if __name__ == "__main__":

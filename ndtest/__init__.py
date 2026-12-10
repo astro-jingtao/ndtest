@@ -1,1 +1,1 @@
-"""Two-dimensional two-sample Kolmogorov-Smirnov test."""
+"""Two-sample Kolmogorov-Smirnov and energy tests in any number of dimensions."""
