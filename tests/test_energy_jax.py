@@ -350,10 +350,12 @@ class TestClosedFormPValue:
             assert blocked[1] == pytest.approx(p_np, rel=1e-3, abs=1e-4)
 
     def test_the_statistic_is_the_one_of_the_permutation_test(self, energy_samples):
+        # the two modes take the statistic from kernels of different shapes, and a version
+        # of XLA may sum them in another order: the float32 roundoff differs, at 1e-5
         x1, x2 = energy_samples(shift=0.3)
         closed_form = energynd2s_jax(x1, x2, permutations=None)
         permutation = energynd2s_jax(x1, x2, permutations=5, seed=0)
-        assert closed_form[0] == permutation[0]
+        assert closed_form[0] == pytest.approx(permutation[0], rel=1e-4)
 
     def test_a_far_shift_gives_a_p_below_the_permutation_floor(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
