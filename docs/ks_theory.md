@@ -16,7 +16,7 @@ $$
 D_1 = \max_{x_i \in \text{sample 1}} \max_{R} \left( \text{the larger term of } R \right), \qquad D = \frac{D_1 + D_2}{2},
 $$
 
-where $D_2$ takes the points of the second sample as origins, with the two samples exchanged. The average of the two directions is the form of Fasano & Franceschini (1987), the one of Numerical Recipes (Press et al. 2007, section 14.8); Peacock (1983) introduced the test.
+where $D_2$ takes the points of the second sample as origins, with the two samples exchanged. The test is due to Fasano & Franceschini (1987), a variant of an earlier idea of Peacock (1983); the average of the two directions is the form of Numerical Recipes (Press et al. 2007, section 14.8).
 
 Three details of the terms matter for ties and for the exact comparison of relabellings.
 
