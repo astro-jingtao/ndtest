@@ -210,14 +210,14 @@ class TestPermutationRows:
         assert np.array_equal(whole[25:40], np.asarray(_permutation_rows(key, 15, 300, first=25)))
 
     def test_the_sort_of_xla_gives_the_same_rows(self):
-        # on a CPU device numpy takes the ranks; on an accelerator the stable sort of XLA
-        # does, on the same keys
+        # on a CPU device numpy takes the ranks; on an accelerator the sort of XLA does, by
+        # the two halves of every key, on the same keys
         key = jax.random.PRNGKey(0)
         rows = np.asarray(_permutation_rows(key, 20, 300))
         for p in range(20):
             halves = jax.random.bits(jax.random.fold_in(key, p), (2, 300), dtype=jnp.uint16)
-            keys = halves[0].astype(jnp.uint32) << 16 | halves[1]
-            assert np.array_equal(rows[p], np.asarray(jnp.argsort(keys, stable=True)))
+            on_device = jnp.lexsort(halves[::-1].astype(jnp.int32), axis=-1)
+            assert np.array_equal(rows[p], np.asarray(on_device))
 
     def test_the_energy_backend_draws_the_same_rows(self):
         key = jax.random.PRNGKey(0)
