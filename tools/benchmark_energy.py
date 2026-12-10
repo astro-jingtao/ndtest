@@ -4,7 +4,7 @@ Two samples of `--n` standard normal points in `--dims` dimensions are drawn; th
 is shifted by 0.1 along every coordinate. The script times `energy_distance`, one call of
 `energynd2s` with `--permutations` relabellings and one of `energy_null` with the default
 law; with `--chunk` the chunked test on sub-samples of `--chunk` points instead of the
-two. With `--jax` it also times the jax backend: the same calls, and with the test on the
+three. With `--jax` it also times the jax backend: the same calls, and with the test on the
 whole samples its closed-form p-value, each also with `--batch-size` when it is given.
 """
 
@@ -54,24 +54,24 @@ def measurements(
     The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of
     points; `--chunk` measures the chunked test alone, which does not.
     """
-    rows = [("energy_distance", lambda: energy_distance(x1, x2))]
     if args.chunk > 0:
-        rows.append(
+        rows = [
             (
                 f"energynd2s chunk={args.chunk}",
                 lambda: energynd2s(
                     x1, x2, permutations=args.permutations, chunk_size=args.chunk, chunk_iter=10
                 ),
             )
-        )
+        ]
     else:
-        rows.append(
+        rows = [
+            ("energy_distance", lambda: energy_distance(x1, x2)),
             (
                 f"energynd2s permutations={args.permutations}",
                 lambda: energynd2s(x1, x2, permutations=args.permutations),
-            )
-        )
-        rows.append(("energy_null", lambda: energy_null(x1, x2)))
+            ),
+            ("energy_null", lambda: energy_null(x1, x2)),
+        ]
     if not args.jax:
         return rows
     from ndtest.energy_jax import energynd2s_jax  # noqa: PLC0415 - optional dependency
