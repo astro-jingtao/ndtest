@@ -8,7 +8,7 @@ build-backend = "mesonpy"
 [project]
 name = "ndtest"
 dynamic = ["version"]
-description = "Fast two-dimensional two-sample Kolmogorov-Smirnov test with a Fortran kernel"
+description = "Two-sample Kolmogorov-Smirnov and energy tests in any number of dimensions"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -16,7 +16,10 @@ license-files = ["LICENSE"]
 authors = [{ name = "Tao Jing", email = "jingt20@mails.tsinghua.edu.cn" }]
 keywords = [
     "Kolmogorov-Smirnov",
+    "energy test",
+    "energy distance",
     "two-sample test",
+    "multivariate test",
     "nonparametric statistics",
     "astronomy",
 ]

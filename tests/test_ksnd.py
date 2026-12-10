@@ -6,7 +6,7 @@ import time
 from joblib import Parallel
 import numpy as np
 import pytest
-from scipy.stats import kstwobign, pearsonr
+from scipy.stats import ks_2samp, kstwobign, pearsonr
 
 from ndtest.ksnd import (
     _relabeled_numerator,
@@ -61,6 +61,25 @@ def reference_maxdist(x1, y1, x2, y2):
         a2, b2, c2, d2 = (np.mean(part) for part in second)
         difference = np.array((a1 - a2 - 1 / n1, b1 - b2, c1 - c2, d1 - d2))
         largest = max(largest, difference.max() + 1 / n1, -difference.min())
+    return largest
+
+
+def largest_absolute_difference(x1, x2):
+    """Largest absolute difference between the fractions of the two samples in an orthant.
+
+    At every point of the first sample the space is cut into the 2^d orthants and the
+    fractions of both samples in each orthant are compared, with no term for the origin.
+    """
+    n1, dims = x1.shape
+    largest = 0.0
+    for i in range(n1):
+        for mask in range(2**dims):
+            inside = [(x1[:, m] <= x1[i, m]) == bool(mask >> m & 1) for m in range(dims)]
+            other = [(x2[:, m] <= x1[i, m]) == bool(mask >> m & 1) for m in range(dims)]
+            largest = max(
+                largest,
+                abs(np.mean(np.all(inside, axis=0)) - np.mean(np.all(other, axis=0))),
+            )
     return largest
 
 
@@ -156,6 +175,22 @@ class TestStatistic:
     def test_average_does_not_depend_on_sample_order(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         assert avgmaxdist(x1, y1, x2, y2) == avgmaxdist(x2, y2, x1, y1)
+
+    def test_the_positive_term_of_a_quadrant_without_the_origin_counts_one_point_more(self):
+        # above and to the right of (-1, -1) lie both points of the first sample at (0, 0)
+        # and no point of the second: two of four against zero. The positive term of that
+        # quadrant counts one point of the first sample more, three of four, where the largest
+        # absolute difference between the fractions is one half in either direction
+        x1, y1 = np.array([-1.0, -1.0, 0.0, 0.0]), np.array([-1.0, -1.0, 0.0, 0.0])
+        x2, y2 = np.array([-1.0, -1.0, -1.0, 1.0]), np.array([-1.0, -1.0, 1.0, -1.0])
+        assert maxdist_wrapper(x1, y1, x2, y2) == 0.75
+        assert maxdist_wrapper(x2, y2, x1, y1) == 0.5
+        assert (
+            largest_absolute_difference(np.column_stack([x1, y1]), np.column_stack([x2, y2])) == 0.5
+        )
+        assert (
+            largest_absolute_difference(np.column_stack([x2, y2]), np.column_stack([x1, y1])) == 0.5
+        )
 
 
 class TestPValue:
@@ -292,6 +327,18 @@ class TestPValue:
             small += p <= 0.05
         assert 0.01 <= small / 300 <= 0.10
 
+    def test_analytic_p_value_rejects_at_about_its_level(self):
+        # the approximation holds around the usual levels: at 0.05 it rejects about 7% of the
+        # null pairs of 1,000 points; 300 datasets have a binomial standard error of 1.5 points
+        rng = np.random.default_rng(16)
+        small = 0
+        for _ in range(300):
+            points = rng.normal(size=(2, 2, 1000))
+            (x1, y1), (x2, y2) = points
+            _, p = ks2d2s(x1, y1, x2, y2)
+            small += p <= 0.05
+        assert 0.02 <= small / 300 <= 0.12
+
 
 class TestPermutationStatistic:
     def test_a_relabelling_equals_the_statistic_of_the_two_relabelled_samples(self):
@@ -379,6 +426,89 @@ class TestKstest:
         statistic, p = kstest(x, x, permutations=20, rng=0)
         assert statistic == pytest.approx(1 / 400, rel=1e-5)
         assert p == 1.0
+
+    @pytest.mark.parametrize("tie", [False, True])
+    @pytest.mark.parametrize("dims", [1, 2, 3])
+    def test_is_invariant_to_strictly_increasing_transformations_of_each_coordinate(
+        self, dims, tie
+    ):
+        # only the ranks along each coordinate enter, and a strictly increasing transformation
+        # keeps every rank, ties included
+        rng = np.random.default_rng(28)
+        x1, x2 = rng.normal(size=(60, dims)), rng.normal(size=(80, dims)) + 0.2
+        if tie:
+            x1, x2 = np.round(x1, 1), np.round(x2, 1)
+        statistic, p = kstest(x1, x2, permutations=0)
+        moved = [np.column_stack([np.exp(x[:, dim]) for dim in range(dims)]) for x in (x1, x2)]
+        assert kstest(*moved, permutations=0) == (statistic, p)
+
+    @pytest.mark.parametrize("dims", [1, 2, 3])
+    def test_is_invariant_to_strictly_decreasing_transformations_without_ties(self, dims):
+        # an orthant is closed below the origin and open above it. Without a tie no point lies
+        # on the boundary, so a decreasing transformation moves the whole orthant and nothing
+        # changes. In two dimensions the kernel forms the fractions in floating point, so the
+        # statistic is held to its whole number over 2 n1 n2, the quantity the p-value compares
+        rng = np.random.default_rng(28)
+        x1, x2 = rng.normal(size=(60, dims)), rng.normal(size=(80, dims)) + 0.2
+        statistic, p = kstest(x1, x2, permutations=0)
+        moved = [np.column_stack([-x[:, dim] for dim in range(dims)]) for x in (x1, x2)]
+        moved_statistic, moved_p = kstest(*moved, permutations=0)
+        assert round(moved_statistic * 2 * 60 * 80) == round(statistic * 2 * 60 * 80)
+        assert moved_p == p == 1.0
+        if dims != 2:
+            assert moved_statistic == statistic
+
+    @pytest.mark.parametrize("dims", [2, 3])
+    def test_a_decreasing_transformation_of_a_tied_coordinate_can_change_the_statistic(self, dims):
+        # with a tie the points that share the coordinate of an origin lie on the side of the
+        # origin, and a decreasing transformation moves them to the other side
+        rng = np.random.default_rng(1)
+        x1, x2 = rng.normal(size=(60, dims)), rng.normal(size=(80, dims))
+        x1[:, 0], x2[:, 0] = np.round(x1[:, 0], 1), np.round(x2[:, 0], 1)
+        statistic, _ = kstest(x1, x2, permutations=0)
+        x1[:, 0], x2[:, 0] = -x1[:, 0], -x2[:, 0]
+        moved_statistic, _ = kstest(x1, x2, permutations=0)
+        assert round(moved_statistic * 2 * 60 * 80) != round(statistic * 2 * 60 * 80)
+
+    @pytest.mark.parametrize("dims", [2, 3])
+    def test_the_positive_term_of_an_orthant_without_the_origin_counts_one_point_more(self, dims):
+        # the sample of the test of the kernel: above and to the right of (-1, -1) the first
+        # sample has two points of four and the second none, one half, whose positive term
+        # counts three points of four
+        first = np.array([[-1.0, -1.0], [-1.0, -1.0], [0.0, 0.0], [0.0, 0.0]])
+        second = np.array([[-1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]])
+        if dims == 3:
+            first = np.column_stack([first, np.zeros(4)])
+            second = np.column_stack([second, np.zeros(4)])
+        statistic, _ = kstest(first, second, permutations=0)
+        assert statistic == pytest.approx(5 / 8)
+        assert largest_absolute_difference(first, second) == pytest.approx(1 / 2)
+        assert largest_absolute_difference(second, first) == pytest.approx(1 / 2)
+
+    @pytest.mark.parametrize("tie", [False, True])
+    @pytest.mark.parametrize("dims", [1, 2, 3])
+    def test_is_at_the_largest_absolute_difference_and_at_most_one_point_above(self, dims, tie):
+        # the larger term of an orthant is the difference of the fractions or that difference
+        # with one point of the sample of the origin added
+        rng = np.random.default_rng(29)
+        n1, n2 = 40, 60
+        if tie:
+            x1 = rng.integers(0, 4, size=(n1, dims)).astype(float)
+            x2 = rng.integers(0, 4, size=(n2, dims)).astype(float)
+        else:
+            x1 = rng.normal(size=(n1, dims))
+            x2 = rng.normal(size=(n2, dims)) + 0.2
+        statistic, _ = kstest(x1, x2, permutations=0)
+        plain = (largest_absolute_difference(x1, x2) + largest_absolute_difference(x2, x1)) / 2
+        assert plain - 1e-12 <= statistic <= plain + (1 / n1 + 1 / n2) / 2 + 1e-12
+
+    def test_in_one_dimension_without_ties_it_is_the_statistic_of_scipy(self):
+        rng = np.random.default_rng(30)
+        for _ in range(20):
+            n1, n2 = rng.integers(20, 120, size=2)
+            x1, x2 = rng.normal(size=n1), rng.normal(size=n2) + 0.3
+            statistic, _ = kstest(x1[:, None], x2[:, None], permutations=0)
+            assert statistic == pytest.approx(ks_2samp(x1, x2).statistic, rel=1e-12)
 
     def test_analytic_p_value_needs_two_dimensions(self):
         rng = np.random.default_rng(26)

@@ -15,8 +15,8 @@
 - `energy_distance_jax(x, y)`: the energy distance of two samples on a jax device, the statistic of `energy_test_jax`.
 - `tools/benchmark_energy.py` times the energy test; `--chunk` times its chunked mode and `--jax` adds the jax backend.
 - Python 3.15 is supported: `pyproject.toml` declares it, the README lists it and the CI matrix tests it on Linux, macOS and Windows.
-- `ks2d2s` takes the keyword argument `backend`, the joblib backend that runs the bootstrap resamples when `n_jobs` is not 1. It is `"threading"` by default: the resamples run in threads of the calling process and start no worker processes, so the first call with `nboot=100` and `n_jobs=2` takes 0.21 s instead of the 0.9 s of joblib's own default of processes at 10,000 points per sample. `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies. The README states the measured times of both backends.
-- `TODO.md` lists two planned tests: the Kolmogorov-Smirnov test in more than two dimensions and the energy test of raddest.
+- `ks2d2s` takes the keyword argument `backend`, the joblib backend that runs the relabellings when `n_jobs` is not 1. It is `"threading"` by default: the relabellings run in threads of the calling process and start no worker processes, and the Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time. With `nboot=100` and `n_jobs=2`, 10,000 points per sample take 0.12 s, against 0.75 s with processes (`backend="loky"`), which pay the start-up of their workers. `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
+- `docs/ks_theory.md` and `docs/energy_theory.md` state the theory of the two tests. The first gives the definition of the Kolmogorov-Smirnov statistic in several dimensions, what it detects and its analytic and permutation p-values. The second gives the energy distance, the permutation test in one and two tails, and the closed-form null with its three laws, each with its measured calibration and cost. The README links both and compares the two tests on one design.
 
 ### Changed
 
@@ -25,7 +25,8 @@
 - The y coordinates are ranked through one `numpy.argsort` and reach the kernel as 32-bit ranks, the type the kernel takes, instead of through `numpy.unique` and a conversion on the way in. The ranks are the same, and one evaluation of the statistic in one direction takes 4% to 18% less time at 1,000 to 100,000 points per sample.
 - `ks2d2s` on two samples of 10,000 points takes about 3.5 ms on an Intel Xeon Gold 6248 with gfortran 8.5, and 45 ms at 100,000 points (5.5 ms and 80 ms in 0.4.0); the performance table of the README states the measurements of this build.
 - The function `maxdist_wraper` of `ndtest.ksnd`, which sorts and ranks the points for the kernel, is named `maxdist_wrapper`.
-- The Fortran kernel releases the GIL during its call, so the threads of the bootstrap overlap the kernel time of the resamples as well as their sorting and ranking. With `nboot=100`, `n_jobs=4` takes about half the time it took while the kernel held the GIL (0.14 s against 0.24 s at 10,000 points per sample, 0.6 s against 1.2 s at 50,000), and `n_jobs=2` about 70%. The statistic is the same bit for bit, and the running time of one evaluation does not change.
+- The Fortran kernel releases the GIL during its call, so the relabellings of the permutation p-value run in threads at the same time. The statistic is the same bit for bit, and the running time of one evaluation does not change.
+- The README describes both tests, opens with a table of the entry points, compares the two tests in a section of its own and links the two documents under `docs/`. The package description and the keywords of `pyproject.toml` name both tests.
 
 
 ## 0.4.0 -- 2026-11-27

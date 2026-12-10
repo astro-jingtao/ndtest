@@ -496,8 +496,8 @@ def energy_null(
     chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
     ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
     (Imhof inversion over all eigenvalues; falls back to three-moment past the
-    work cap with ``quadratic_exact=False``). `docs/energy_theory.md`, section 5, gives the
-    details.
+    work cap with ``quadratic_exact=False``). ``docs/energy_theory.md``, section 3,
+    gives the details.
 
     Parameters
     ----------
@@ -605,8 +605,8 @@ def energy_test(  # noqa: PLR0913 - the options are those of the test; a groupin
     the smaller tail and an ``overfit`` flag reports a statistic in the lower tail at level
     ``alpha``. With ``chunk_size`` and ``chunk_iter`` every distance is estimated on random
     sub-samples, at the cost ``O(chunk_size^2 * chunk_iter)`` instead of the square of the
-    pooled size, and the test stays exact. `docs/energy_theory.md` (section 4) and
-    `docs/energy_usage.md` give the details.
+    pooled size, and the test stays exact. ``docs/energy_theory.md``, sections 1 and 2,
+    give the details.
 
     Parameters
     ----------

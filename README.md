@@ -1,12 +1,19 @@
 # ndtest
 
-ndtest is a high-performance implementation of 2D Kolmogorov–Smirnov test, inspired by the original project of the same name ([syrte/ndtest](https://github.com/syrte/ndtest)). The following optimizations have been implemented to improve the performance:
+ndtest is a high-performance implementation of 2D Kolmogorov–Smirnov test, inspired by the original project of the same name ([syrte/ndtest](https://github.com/syrte/ndtest)).
 
-- **FORTRAN Backend**: The core components have been rewritten in FORTRAN to achieve significant performance improvements. FORTRAN code is seamlessly integrated into Python via `f2py`.
-- **Sorted sweep**: The kernel visits the points in the order of their x coordinate and keeps the quadrant counts in Fenwick trees over the y ranks, so one evaluation takes (n1 + n2) log(n1 + n2) steps instead of n1 (n1 + n2).
-- **Parallelization**: Utilizing `joblib` for parallel processing, the framework now efficiently calculates exact p-values by permutation.
+The package holds two tests of whether two samples of points come from one distribution, in any number of dimensions: the Kolmogorov–Smirnov test, which compares the fractions of the two samples in the regions that a data point cuts out, and the energy test, which compares the samples through their mean pairwise distances. Both run with numpy on the CPU and on a jax device:
 
-## Usage
+| Test | CPU | jax device |
+|---|---|---|
+| Kolmogorov–Smirnov | `ks2d2s` in two dimensions, `kstest` in any number | `kstest_jax` |
+| Energy | `energy_test` | `energy_test_jax` |
+
+Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `N` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (N + 1)` and it is never 0. The one exception is `ks2d2s` without `nboot`, whose p-value is an analytic approximation. `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does, and makes the relabellings repeatable.
+
+## Kolmogorov–Smirnov test
+
+`ks2d2s` is the test in two dimensions, with the Fortran kernel:
 
 ```python
 import numpy as np
@@ -18,11 +25,9 @@ x2, y2 = rng.normal(size=(2, 1000))
 D, p = ks2d2s(x1, y1, x2, y2)
 ```
 
-`ks2d2s` takes the coordinates of two samples and returns the KS statistic `D`, computed in double precision, and the two-tailed p-value `p`. Small p-values mean that the two samples are significantly different. The coordinates are one-dimensional array-likes of equal length within each sample, and the two samples may have different sizes.
+It takes the coordinates of the two samples and returns the statistic `D`, computed in double precision, and the two-tailed p-value `p`. The coordinates are one-dimensional array-likes of equal length within each sample, and the two samples may have different sizes. `nboot=N` selects the permutation p-value with `N` relabellings. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs) and `backend` the joblib backend that runs them, threads by default (see Performance). All four are keyword arguments.
 
-By default (`nboot=None`) the p-value is an analytic approximation. With `nboot=N`, `N` random relabellings of the pooled sample estimate the p-value instead: each relabelling splits the pooled points again into two samples of the sizes n1 and n2, and the p-value is `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so this permutation p-value is exact at every sample size; it is a multiple of `1 / (N + 1)` and never 0. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs), `backend` chooses the joblib backend that runs them, threads by default (see Performance), and `rng` makes the relabellings repeatable: it takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does. All four are keyword arguments.
-
-`kstest` runs the same test in any number of dimensions, with numpy:
+`kstest` runs the test in any number of dimensions:
 
 ```python
 import numpy as np
@@ -36,8 +41,6 @@ D, p = kstest(x1, x2, permutations=200, rng=0)
 
 Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `kstest` calls the Fortran kernel and returns what `ks2d2s` returns. `permutations` takes the place of `nboot`: `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`; outside two dimensions, where no sorted sweep exists, `n_jobs` splits the points into contiguous ranges over the jobs. The time there grows with the square of the size of the pooled sample (see Performance), so `kstest_jax` is the faster choice for large samples.
 
-## Tests on a jax device
-
 `kstest_jax` computes the test of `kstest` on a jax device:
 
 ```python
@@ -50,9 +53,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = kstest_jax(x1, x2, permutations=200, rng=0)
 ```
 
-Each sample is an array of shape (n, d), one row per point, and the statistic is the one of `kstest`; in two dimensions it is the Fortran kernel's, the same whole number over `2 n1 n2`. `permutations` and `rng` are those of `kstest`, and the same `rng` gives the same relabellings, so both return the same statistic and p-value. `permutations=None` gives the analytic approximation, which exists for two dimensions only. The counts are exact while `n1 * n2` stays below `2^31`.
-
-The device compares the pooled points once and obtains the counts of every relabelling as one matrix product with the labels, so the cost of the relabellings lies in the device. On a CPU, in two dimensions, 200 relabellings take about 30 ms with 1,000 points per sample and about 0.8 s with 10,000, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value.
+`permutations` and `rng` are those of `kstest`, and the same `rng` gives the same relabellings, so both return the same statistic and p-value. The counts are exact while `n1 * n2` stays below `2^31`. On a CPU, in two dimensions, 200 relabellings take about 30 ms with 1,000 points per sample and about 0.8 s with 10,000, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value.
 
 jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
 
@@ -71,7 +72,7 @@ statistic, p = energy_test(x, y, permutations=200, rng=0)
 null = energy_null(x, y)
 ```
 
-Each sample is an array of shape (n, d), one row per point. Small p-values mean that the two samples are significantly different. The p-value is a permutation p-value, as the one of `ks2d2s`: `permutations` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)`. The pooled distance matrix is computed once, and every relabelling costs one matrix product with its membership mask. `energy_distance` returns the statistic alone.
+Each sample is an array of shape (n, d), one row per point, and `permutations` is the number of relabellings. The pooled distance matrix is computed once, and every relabelling costs one matrix product with its membership mask. `energy_distance` returns the statistic alone.
 
 With `two_tailed=True` the p-value doubles the smaller of the two tails, and a third value `overfit` says whether the observed statistic lies in the lower tail at level `alpha`: the two samples are closer together than random splits of the pooled sample are, which is what a fit evaluated on the samples it was fitted to produces. `scale` weighs the features before the distances: a vector of positive multipliers, or `"unit_variance"` for the inverse standard deviation of the pooled sample. With `chunk_size` and `chunk_iter` every statistic is estimated on random sub-samples of `chunk_size` points, averaged over `chunk_iter` draws; the time stays within reach for large samples and the test stays exact. `permutation_resolution(permutations=N)` gives the smallest p-value a count can return, and `permutation_resolution(alpha=a)` the smallest count that can reject at level `a`.
 
@@ -80,8 +81,12 @@ With `two_tailed=True` the p-value doubles the smaller of the two tails, and a t
 `energy_test_jax` runs the same test on a jax device, in float32 unless jax's 64-bit mode is on:
 
 ```python
+import numpy as np
 from ndtest.energy_jax import energy_test_jax
 
+rng = np.random.default_rng(0)
+x = rng.normal(size=(1000, 3))
+y = rng.normal(size=(800, 3)) + 0.1
 statistic, p = energy_test_jax(x, y, permutations=200, rng=0)
 ```
 
@@ -98,6 +103,27 @@ The test on the whole samples holds the pooled distance matrix, 8 bytes per pair
 | 100,000           |                   |                                  |                                     |               | 9.4 s                                                        |
 
 `--chunk 500` times the chunked test instead of the tests on the whole samples, and `--jax` adds the jax backend.
+
+## Kolmogorov–Smirnov test or energy test
+
+The two statistics see an alternative through different quantities. The Kolmogorov–Smirnov statistic is built from the difference between two fractions of the samples, so it responds to an alternative in proportion to how far that alternative moves a distribution function. The energy distance averages the pairwise distances, so every feature weighs by its spread. The table measures both tests on two samples of 1,000 points in the plane. The first sample has x standard normal and y = x + noise with standard normal noise; the second sample changes one thing, the noise or the location of y. Each entry is the fraction of pairs of samples whose p-value from 199 relabellings is at most 0.05: 200 pairs, except 500 in the first row.
+
+| Second sample | Kolmogorov–Smirnov test | Energy test |
+|---|---|---|
+| same as the first | 0.05 | 0.05 |
+| noise of y given x wider by 20% | 0.22 | 0.30 |
+| noise of y given x wider by 50% | 0.93 | 1.00 |
+| y shifted by 0.1 | 0.22 | 0.29 |
+| y shifted by 0.3 | 1.00 | 1.00 |
+
+Both tests reject in every pair when y is shifted by 0.3, and the energy test rejects more often in the three rows between, by 0.07 to 0.08. The spread of the features moves this balance. With the first feature a hundred times as wide as the second, on 200 pairs of samples of 400 points, a shift of 0.5 in the narrow feature is rejected by the Kolmogorov–Smirnov test in every pair and by the energy test in 0.05 of them, no more than under the null (0.03); with `scale=[0.01, 1]` the energy test rejects in every pair.
+
+The definitions of the two statistics and their p-values are in [docs/ks_theory.md](docs/ks_theory.md) and [docs/energy_theory.md](docs/energy_theory.md).
+
+## Documentation
+
+- [The Kolmogorov–Smirnov test in several dimensions](docs/ks_theory.md): the definition of the statistic, what it detects, its analytic and permutation p-values, and how the backends compute.
+- [The energy test: theory](docs/energy_theory.md): the energy distance, the permutation test with its two-tailed mode, and the closed-form null with the measured calibration and cost of its three laws.
 
 ## Installation
 
