@@ -12,7 +12,7 @@ description = "Two-sample Kolmogorov-Smirnov and energy tests in any number of d
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Tao Jing", email = "jingt20@mails.tsinghua.edu.cn" }]
 keywords = [
     "Kolmogorov-Smirnov",

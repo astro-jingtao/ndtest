@@ -1,15 +1,13 @@
 # ndtest
 
-ndtest is a high-performance implementation of 2D Kolmogorov–Smirnov test, inspired by the original project of the same name ([syrte/ndtest](https://github.com/syrte/ndtest)).
-
-The package holds two tests of whether two samples of points come from one distribution, in any number of dimensions: the Kolmogorov–Smirnov test, which compares the fractions of the two samples in the regions that a data point cuts out, and the energy test, which compares the samples through their mean pairwise distances. Both run with numpy on the CPU and on a jax device:
+ndtest holds two tests of whether two samples of points come from one distribution, in any number of dimensions: the Kolmogorov–Smirnov test, which compares the fractions of the two samples in the regions that a data point cuts out, and the energy test, which compares the samples through their mean pairwise distances. Both run with numpy on the CPU and on a jax device:
 
 | Test | CPU | jax device |
 |---|---|---|
 | Kolmogorov–Smirnov | `ks2d2s` in two dimensions, `ksnd2s` in any number | `ksnd2s_jax` |
 | Energy | `energynd2s` | `energynd2s_jax` |
 
-Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `N` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (N + 1)` and it is never 0. The one exception is `ks2d2s` without `permutations`, whose p-value is an analytic approximation. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
+Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `N` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (N + 1)` and it is never 0. Two modes give another p-value: `ks2d2s` without `permutations` uses an analytic approximation, and the energy tests without `permutations` the closed-form approximation of the null that their section describes. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
 
 ## Kolmogorov–Smirnov test
 
@@ -39,7 +37,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = ksnd2s(x1, x2, permutations=200, rng=0)
 ```
 
-Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `ksnd2s` calls the Fortran kernel and returns what `ks2d2s` returns. `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`; outside two dimensions, where no sorted sweep exists, `n_jobs` splits the points into contiguous ranges over the jobs. The time there grows with the square of the size of the pooled sample (see Performance), so `ksnd2s_jax` is the faster choice for large samples.
+Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `ksnd2s` calls the Fortran kernel and returns what `ks2d2s` returns. `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`: with the kernel of three dimensions the jobs share the ranked plan and take the relabellings, and where the matrix products compute the statistic `n_jobs` splits the points into contiguous ranges over the jobs. In three dimensions a pooled sample of 8,192 points or more takes a kernel as well; in four or more the time grows with the square of the size of the pooled sample (see Performance), and `ksnd2s_jax` is the faster choice for large samples there.
 
 `ksnd2s_jax` computes the test of `ksnd2s` on a jax device:
 
@@ -53,7 +51,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-`permutations` is the one of `ksnd2s`. `seed` is an integer: the relabellings are drawn on the device with `jax.random`, so they are not those of the CPU tests, whose `rng` is a seed or a generator of numpy. The statistic is the same. The counts are exact while `n1 * n2` stays below `2^31`. On a CPU, in two dimensions, 200 relabellings take about 30 ms with 1,000 points per sample and about 0.8 s with 10,000, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value.
+`permutations` is the one of `ksnd2s`. `seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU tests, whose `rng` is a seed or a generator of numpy. The statistic is the same. The counts are exact while `n1 * n2` stays below `2^31`. On a CPU, in two dimensions, 200 relabellings take about 23 ms with 1,000 points per sample and about 0.65 s with 10,000, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value and 47 ms and 0.45 s with the same relabellings.
 
 jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
 
@@ -76,7 +74,7 @@ Each sample is an array of shape (n, d), one row per point, and `permutations` i
 
 With `permutations=None` no relabelling is drawn: the p-value comes from the closed-form null of the statistic, the one `energy_null` returns. Its mean and standard deviation are exact over every split of the pooled sample, and its shape is a law read from the spectrum of the centred distance matrix, selected by `law`: `"three_moment"` by default, `"rank_one"` or `"quadratic"`. That p-value has no floor and is exact at no level; the theory document measures how far each law is from the null.
 
-With `two_tailed=True` the p-value doubles the smaller of the two tails, and a third value `overfit` says whether the observed statistic lies in the lower tail at level `alpha`: the two samples are closer together than random splits of the pooled sample are, which is what a fit evaluated on the samples it was fitted to produces. `scale` weighs the features before the distances: a vector of positive multipliers, or `"unit_variance"` for the inverse standard deviation of the pooled sample. With `chunk_size` and `chunk_iter` every statistic is estimated on random sub-samples of `chunk_size` points, averaged over `chunk_iter` draws; the time stays within reach for large samples and the test stays exact. `permutation_resolution(permutations=N)` gives the smallest p-value a count can return, and `permutation_resolution(alpha=a)` the smallest count that can reject at level `a`.
+With `two_tailed=True` the p-value doubles the smaller of the two tails, and a third value `overfit` says whether the observed statistic lies in the lower tail at level `alpha`: the two samples are closer together than random splits of the pooled sample are, which is what a fit evaluated on the samples it was fitted to produces. `scale` weighs the features before the distances: a vector of positive multipliers, or `"unit_variance"` for the inverse standard deviation of the pooled sample. With `chunk_size` and `chunk_iter` every statistic is estimated on random sub-samples of `chunk_size` points, averaged over `chunk_iter` draws; the time stays within reach for large samples and the test stays exact. `permutation_resolution`, in `ndtest.permutation`, gives the smallest p-value a count can return (`permutations=N`) and the smallest count that can reject at a level (`alpha=a`).
 
 `energy_null(x1, x2)` is the closed-form null of the energy distance over the relabellings of the pooled sample: its exact mean and standard deviation over every split, and a p-value that has no floor, read from the spectrum of the centred distance matrix. `law` selects the law that gives the p-value: `"three_moment"` (the default), `"rank_one"` or `"quadratic"`.
 
@@ -92,19 +90,24 @@ x2 = rng.normal(size=(800, 3)) + 0.1
 statistic, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-It takes the options of `energynd2s` but `rng`, which `seed` replaces: the relabellings are drawn on the device with `jax.random`. `batch_size` makes it accumulate the pooled distance matrix in row blocks instead of holding it whole on the device; the chunked mode builds none of it, and the quadratic law needs all of it. `energy_distance_jax` is the statistic on the device.
+It takes the options of `energynd2s` but `rng`, which `seed` replaces: the relabellings are those of `jax.random`. `batch_size` makes it accumulate the pooled distance matrix in row blocks instead of holding it whole on the device; the chunked mode builds none of it, and the quadratic law needs all of it. `energy_distance_jax` is the statistic on the device.
 
-The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points with numpy and 4 on the device: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance with jax 0.4.30, the minima of 5 calls of `tools/benchmark_energy.py` are:
+The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points with numpy and 4 on the device: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance with jax 0.4.30, the minima of 5 calls of `tools/benchmark_energy.py` are, for the tests on the whole samples:
 
-| Points per sample | `energy_distance` | `energynd2s`, 200 relabellings | `energynd2s_jax`, 200 relabellings | `energy_null` | `energynd2s`, chunked (`chunk_size=500`, `chunk_iter=10`) |
-|-------------------|-------------------|----------------------------------|-------------------------------------|---------------|--------------------------------------------------------------|
-| 1,000             | 14 ms             | 47 ms                            | 13 ms                               | 0.15 s        |                                                              |
-| 2,000             | 0.10 s            | 0.19 s                           | 50 ms                               | 0.53 s        |                                                              |
-| 5,000             | 0.52 s            | 0.74 s                           | 0.22 s                              | 3.4 s         |                                                              |
-| 20,000            |                   |                                  |                                     |               | 7.4 s                                                        |
-| 100,000           |                   |                                  |                                     |               | 9.4 s                                                        |
+| Points per sample | `energy_distance` | `energynd2s`, 200 relabellings | `energynd2s_jax`, 200 relabellings | `energy_null` | `energynd2s_jax`, closed-form p-value |
+|-------------------|-------------------|----------------------------------|-------------------------------------|---------------|--------------------------------------|
+| 1,000             | 15 ms             | 49 ms                            | 19 ms                               | 0.13 s        | 37 ms                                |
+| 2,000             | 82 ms             | 0.17 s                           | 59 ms                               | 0.52 s        | 0.20 s                               |
+| 5,000             | 0.52 s            | 0.77 s                           | 0.23 s                              | 3.6 s         | 1.9 s                                |
 
-`--chunk 500` times the chunked test instead of the tests on the whole samples, and `--jax` adds the jax backend.
+and for the chunked test with `chunk_size=500` and `chunk_iter=10`:
+
+| Points per sample | `energynd2s`, chunked, 200 relabellings | `energynd2s_jax`, chunked, 200 relabellings |
+|-------------------|-----------------------------------------|---------------------------------------------|
+| 20,000            | 7.8 s                                   | 1.6 s                                       |
+| 100,000           | 9.7 s                                   | 2.5 s                                       |
+
+With `batch_size=2000` the device takes 19 ms, 60 ms and 0.26 s for the 200 relabellings at the three sizes of the first table, and 39 ms, 0.20 s and 1.6 s for the closed-form p-value. `--chunk 500` times the chunked test instead of the tests on the whole samples, `--jax` adds the jax backend, with its closed-form p-value on the whole samples and its chunked test with `--chunk`, and `--batch-size` the device with row blocks.
 
 ## Kolmogorov–Smirnov test or energy test
 
@@ -112,13 +115,13 @@ The two statistics see an alternative through different quantities. The Kolmogor
 
 | Second sample | Kolmogorov–Smirnov test | Energy test |
 |---|---|---|
-| same as the first | 0.050 | 0.038 |
-| noise of y given x wider by 20% | 0.170 | 0.315 |
+| same as the first | 0.050 | 0.042 |
+| noise of y given x wider by 20% | 0.170 | 0.290 |
 | noise of y given x wider by 50% | 0.965 | 1.000 |
-| y shifted by 0.1 | 0.265 | 0.255 |
+| y shifted by 0.1 | 0.265 | 0.275 |
 | y shifted by 0.3 | 1.000 | 1.000 |
 
-Both tests reject in every pair when y is shifted by 0.3 and in almost every pair when the noise is 50% wider. The energy test rejects more often, 0.315 against 0.170, when the noise is 20% wider; for a shift of 0.1 the two rates are within one standard error of each other. The spread of the features moves this balance. With the first feature a hundred times as wide as the second, on 200 pairs of samples of 400 points, a shift of 0.5 in the narrow feature is rejected by the Kolmogorov–Smirnov test in every pair and by the energy test in 0.05 of them, no more than under the null (0.03); with `scale=[0.01, 1]` the energy test rejects in every pair.
+Both tests reject in every pair when y is shifted by 0.3 and in almost every pair when the noise is 50% wider. The energy test rejects more often, 0.290 against 0.170, when the noise is 20% wider; for a shift of 0.1 the two rates are within one standard error of each other. The spread of the features moves this balance. With the first feature a hundred times as wide as the second, on 200 pairs of samples of 400 points, a shift of 0.5 in the narrow feature is rejected by the Kolmogorov–Smirnov test in every pair and by the energy test in 0.065 of them, within two standard errors of its rate under the null (0.03); with `scale=[0.01, 1]` the energy test rejects in every pair.
 
 The definitions of the two statistics and their p-values are in [docs/ks_theory.md](docs/ks_theory.md) and [docs/energy_theory.md](docs/energy_theory.md).
 
@@ -146,7 +149,7 @@ On Windows a [MinGW-w64](https://www.mingw-w64.org/) toolchain provides both the
 
 ## Performance
 
-`tools/benchmark_ks2d2s.py` times one evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic p-value, on two samples of standard normal points each (the second one with y = x + noise). The times below are the minimum of 7 batches in the fastest of 30 runs, measured on an Intel Xeon Gold 6248 CPU @ 2.50GHz with gfortran 8.5.0, Python 3.9 and numpy 2.0.2.
+`tools/benchmark_ks2d2s.py` times one evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic p-value, in two dimensions, on two samples of standard normal points each (the second one with y = x + noise). The times below are the minimum of 7 batches of one run, measured on an Intel Xeon Gold 6248 CPU @ 2.50GHz with gfortran 8.5.0, Python 3.9 and numpy 2.0.2.
 
 | Points per sample | One direction | `ks2d2s` with analytic p-value |
 |-------------------|---------------|-------------------------------|
@@ -159,22 +162,24 @@ On Windows a [MinGW-w64](https://www.mingw-w64.org/) toolchain provides both the
 
 One direction sorts both samples by x, ranks the y coordinates and runs the Fortran kernel, so its running time grows with (n1 + n2) log(n1 + n2). `ks2d2s` evaluates the statistic once per direction and averages the two.
 
-A permutation p-value sorts and ranks the pooled sample once and evaluates the statistic once per direction for every relabelling: with `permutations=100` and 10,000 points per sample, the 200 evaluations take about 0.25 s serially, and 50,000 points per sample take 1.5 s. `n_jobs` spreads the relabellings over workers; `backend` chooses what joblib runs them in, threads by default, and the times below are those of the first call in a process with `permutations=100`:
+A permutation p-value sorts and ranks the pooled sample once and evaluates the statistic once per direction for every relabelling: with `permutations=100` and 10,000 points per sample, the 200 evaluations take about 0.23 s serially, and 50,000 points per sample take 1.4 s. `n_jobs` spreads the relabellings over workers; `backend` chooses what joblib runs them in, threads by default, and the times below are those of the first call in a process with `permutations=100`, in two dimensions:
 
 | Points per sample | `n_jobs=2`, threads (default) | `n_jobs=4`, threads (default) | `n_jobs=2`, processes (`backend="loky"`) | `n_jobs=4`, processes |
 |-------------------|-------------------------------|-------------------------------|------------------------------------------|-----------------------|
-| 10,000            | 0.12 s                        | 0.073 s                       | 0.75 s                                   | 0.71 s                |
-| 50,000            | 0.68 s                        | 0.37 s                        | 1.4 s                                    | 1.1 s                 |
+| 10,000            | 0.12 s                        | 0.073 s                       | 0.80 s                                   | 0.74 s                |
+| 50,000            | 0.67 s                        | 0.35 s                        | 1.4 s                                    | 1.2 s                 |
 
-The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.6 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.43 s with `n_jobs=4`, against 0.37 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
+The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.65 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.45 s with `n_jobs=4`, against 0.34 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
 
 Outside two dimensions, `ksnd2s` compares every pair of pooled points once and takes the counts of the observed split and of every relabelling as matrix products of the 0/1 comparison matrices with the labels; `ksnd2s_jax` does the same on the device. The time of both grows with the square of the size of the pooled sample. In three dimensions, from 8,192 pooled points on, `ksnd2s` takes a kernel instead, whose time grows with n log² n: the pooled sample is ranked once, and the count of every orthant of an origin comes from three sweeps and a divide and conquer that every relabelling shares. In three dimensions, on standard normal points and on the CPU above with jax 0.4.30, the minima of 3 calls are:
 
 | Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` | `ksnd2s_jax` on the CPU, statistic alone | `ksnd2s_jax` on the CPU, 200 relabellings |
 |-------------------|---------------------------|----------------------------|------------------------------------------|------------------------------------------|-------------------------------------------|
-| 1,000             | 43 ms                     | 96 ms                       | 63 ms                                   | 8.1 ms                                   | 0.13 s                                    |
-| 3,000             | 0.35 s                    | 0.67 s                      | 0.30 s                                  | 61 ms                                    | 0.50 s                                    |
-| 10,000            | 69 ms                     | 2.3 s                       | 0.72 s                                  | 0.62 s                                   | 2.9 s                                     |
+| 1,000             | 45 ms                     | 0.10 s                      | 63 ms                                   | 8.9 ms                                   | 38 ms                                     |
+| 3,000             | 0.35 s                    | 0.73 s                      | 0.41 s                                  | 59 ms                                    | 0.17 s                                    |
+| 10,000            | 71 ms                     | 2.3 s                       | 0.74 s                                  | 0.65 s                                   | 1.7 s                                     |
+
+The first two rows lie below 8,192 pooled points, where `ksnd2s` runs the matrix products; in the third the kernel runs.
 
 To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--permutations 100` adds the permutation p-value, `--n-jobs 4` the same call with four jobs, `--dims 3` leaves two dimensions, `--jax` adds `ksnd2s_jax`, and `--generic` in two dimensions the matrix products that the Fortran kernel replaces there.
 
@@ -191,3 +196,7 @@ pytest
 An editable install keeps the build tools in the environment itself and is therefore installed without build isolation: the package rebuilds the Fortran kernel at the next import after a source changed. The build tools must be on `PATH` at that import, which an activated environment provides.
 
 The sources are formatted and linted with ruff; `ruff format --check .` and `ruff check .` report nothing. The version of the package is declared in `meson.build`. `python -m build` creates the source distribution and the wheel from a git checkout.
+
+## Acknowledgements
+
+This package started from the code of [syrte/ndtest](https://github.com/syrte/ndtest): the two-dimensional Kolmogorov–Smirnov test and its Fortran kernel. Its energy test follows [pted](https://github.com/ConnorStoneAstro/pted): the formula of the two-tailed permutation p-value and the chunked estimation of the statistic. The copyright notices and the MIT license of the two projects are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the license of this package is in [LICENSE](LICENSE).

@@ -24,7 +24,7 @@ $$
 p = \frac{1 + \#\{\pi : E_\pi \ge E\}}{1 + P},
 $$
 
-with $P$ the number of relabellings. $\Pr(p \le \alpha)$ is at most $\alpha$ at every sample size (Phipson & Smyth 2010), so the test is exact. Over 500 pairs of samples of 1,000 points in the plane, drawn from one distribution, with 199 relabellings, the fraction with $p \le 0.05$ is 0.050 on independent standard normal coordinates and 0.060 on the ridge of the table in Section 3, at a standard error of 1 point.
+with $P$ the number of relabellings. $\Pr(p \le \alpha)$ is at most $\alpha$ at every sample size (Phipson & Smyth 2010), so the test is exact. Over 500 pairs of samples of 1,000 points in the plane, drawn from one distribution, with 199 relabellings, the fraction with $p \le 0.05$ is 0.042 on independent standard normal coordinates and 0.052 on the ridge of the table in Section 3, at a standard error of 1 point.
 
 The exactness holds for any statistic of the pooled sample, so it survives two choices that change the statistic.
 
@@ -99,39 +99,39 @@ The table compares each law with the null itself. Every pooled sample is split 4
 
 | Pooled sample | Largest eigenvalue's share of $S_2$ | Skewness | Rank-one law | Three-moment law | Quadratic law |
 |---|---|---|---|---|---|
-| uniform, 1-D | 0.92 | 2.54 | 1.12 / 1.17 / 1.30 | 1.01 / 0.89 / 0.81 | 1.01 / 0.97 / 0.98 |
-| standard normal, 1-D | 0.88 | 2.43 | 1.15 / 1.34 / 1.82 | 1.01 / 0.91 / 0.95 | 1.01 / 1.02 / 1.23 |
-| a ridge: $\log_{10} y = 1.3 \log_{10} x + 0.1 + 0.2 \varepsilon$, $x$ uniform in $[0.1, 10]$ | 0.91 | 2.50 | 1.12 / 1.32 / 1.49 | 1.00 / 0.96 / 0.86 | 1.00 / 1.06 / 1.08 |
-| the same ridge with a scatter of 0.02 | 0.93 | 2.56 | 1.08 / 1.18 / 1.28 | 0.99 / 0.91 / 0.82 | 0.99 / 0.99 / 0.99 |
-| Gaussian, 3-D, axis ratios 10 / 3 / 2 | 0.88 | 2.41 | 1.15 / 1.33 / 1.60 | 1.00 / 0.89 / 0.80 | 1.00 / 1.01 / 1.07 |
-| Gaussian, isotropic, 2-D | 0.47 | 1.80 | 1.48 / 2.62 / 4.58 | 1.00 / 0.93 / 0.79 | 1.01 / 1.02 / 0.95 |
-| Gaussian, isotropic, 3-D | 0.34 | 1.50 | 1.66 / 3.49 / 8.84 | 0.98 / 0.90 / 0.99 | 0.99 / 0.96 / 1.13 |
-| Gaussian, isotropic, 4-D | 0.27 | 1.32 | 1.85 / 4.47 / 10.52 | 1.01 / 0.98 / 0.77 | 1.02 / 1.03 / 0.87 |
-| the ridge with a scatter of 0.2, 30 + 30 points | 0.89 | 2.44 | 1.15 / 1.45 / 2.12 | 1.01 / 1.01 / 1.17 | 1.01 / 1.12 / 1.47 |
-| Gaussian, isotropic, 2-D, 30 + 30 points | 0.61 | 1.83 | 1.48 / 2.71 / 5.65 | 1.02 / 1.04 / 1.16 | 1.02 / 1.19 / 1.61 |
+| uniform, 1-D | 0.92 | 2.54 | 1.12 / 1.20 / 1.24 | 1.02 / 0.91 / 0.77 | 1.01 / 0.99 / 0.94 |
+| standard normal, 1-D | 0.88 | 2.43 | 1.16 / 1.34 / 1.56 | 1.01 / 0.91 / 0.80 | 1.01 / 1.02 / 1.05 |
+| a ridge: $\log_{10} y = 1.3 \log_{10} x + 0.1 + 0.2 \varepsilon$, $x$ uniform in $[0.1, 10]$ | 0.91 | 2.50 | 1.12 / 1.30 / 1.55 | 1.00 / 0.95 / 0.90 | 1.00 / 1.04 / 1.12 |
+| the same ridge with a scatter of 0.02 | 0.93 | 2.56 | 1.10 / 1.21 / 1.12 | 1.00 / 0.93 / 0.71 | 1.00 / 1.01 / 0.86 |
+| Gaussian, 3-D, axis ratios 10 / 3 / 2 | 0.88 | 2.41 | 1.16 / 1.32 / 1.48 | 1.01 / 0.88 / 0.74 | 1.01 / 1.01 / 0.99 |
+| Gaussian, isotropic, 2-D | 0.47 | 1.80 | 1.47 / 2.69 / 4.85 | 0.99 / 0.97 / 0.85 | 1.00 / 1.05 / 1.03 |
+| Gaussian, isotropic, 3-D | 0.34 | 1.50 | 1.67 / 3.70 / 8.18 | 0.99 / 0.99 / 0.87 | 1.00 / 1.05 / 1.00 |
+| Gaussian, isotropic, 4-D | 0.27 | 1.32 | 1.83 / 4.58 / 11.91 | 0.99 / 1.02 / 0.97 | 1.00 / 1.07 / 1.09 |
+| the ridge with a scatter of 0.2, 30 + 30 points | 0.89 | 2.44 | 1.15 / 1.49 / 2.23 | 1.01 / 1.04 / 1.24 | 1.01 / 1.16 / 1.55 |
+| Gaussian, isotropic, 2-D, 30 + 30 points | 0.61 | 1.83 | 1.49 / 2.77 / 5.36 | 1.04 / 1.07 / 1.08 | 1.04 / 1.22 / 1.50 |
 
 In every row $\varepsilon$ is standard normal. What the table says.
 
-- **The three-moment law** is within 2% of the null at $10^{-2}$ on every sample and within 11% at $10^{-3}$. At $10^{-4}$ it is anti-conservative by 1% to 23% on the samples of 400 + 400 points (0.77 to 0.99) and conservative by about a sixth on those of 30 + 30 points (1.16 and 1.17).
-- **The rank-one law** is conservative at every level on every sample. On the first six rows, where the largest eigenvalue holds 0.88 or more of $S_2$, it is within 15% at $10^{-2}$ and conservative by a factor 1.3 to 1.8 at $10^{-4}$; on the isotropic samples of the next three rows, by a factor 1.5 to 1.9 at $10^{-2}$ and 4.6 to 10.5 at $10^{-4}$. On 30 + 30 points it is farther from the null: 2.12 on the ridge and 5.65 on the isotropic sample at $10^{-4}$.
-- **The quadratic law** is within 2% of the null at $10^{-2}$ and within 4% at $10^{-3}$ on every sample of 400 + 400 points; at $10^{-4}$ it lies between 0.87 and 1.23. On 30 + 30 points it is within 2% at $10^{-2}$ and within 19% at $10^{-3}$, and conservative by about a half at $10^{-4}$ (1.47 and 1.61).
+- **The three-moment law** is within 2% of the null at $10^{-2}$ on every sample and within 12% at $10^{-3}$. At $10^{-4}$ it is anti-conservative by 3% to 29% on the samples of 400 + 400 points (0.71 to 0.97) and conservative on those of 30 + 30 points, by a quarter on the ridge and by a twelfth on the isotropic sample (1.24 and 1.08).
+- **The rank-one law** is conservative at every level on every sample. On the first six rows, where the largest eigenvalue holds 0.88 or more of $S_2$, it is within 16% at $10^{-2}$ and conservative by a factor 1.1 to 1.6 at $10^{-4}$; on the isotropic samples of the next three rows, by a factor 1.5 to 1.8 at $10^{-2}$ and 4.9 to 11.9 at $10^{-4}$. On 30 + 30 points it is farther from the null: 2.23 on the ridge and 5.36 on the isotropic sample at $10^{-4}$.
+- **The quadratic law** is within 2% of the null at $10^{-2}$ and within 7% at $10^{-3}$ on every sample of 400 + 400 points; at $10^{-4}$ it lies between 0.86 and 1.12. On 30 + 30 points it is within 4% at $10^{-2}$ and within 22% at $10^{-3}$, and conservative by about a half at $10^{-4}$ (1.55 and 1.50).
 
 The times below are those of `energy_null` on two samples of standard normal points in three dimensions, the second shifted by 0.1 in every coordinate, on the CPU described in the [README](../README.md#performance) with Python 3.9 and numpy 2.0.2: the smallest of three calls.
 
 | Points per sample | Rank-one law | Three-moment law | Quadratic law |
 |---|---|---|---|
-| 1,000 | 0.09 s | 0.14 s | 0.56 s |
+| 1,000 | 65 ms | 0.15 s | 0.60 s |
 | 2,000 | 0.29 s | 0.52 s | 2.2 s |
-| 5,000 | 1.7 s | 3.6 s | 28 s |
+| 5,000 | 1.8 s | 3.4 s | 23 s |
 
-The rank-one law needs the pooled distance matrix and three sums of it. The three-moment law adds one matrix product, 35 ms, 0.29 s and 1.8 s at the three sizes. The quadratic law adds the eigendecomposition, 0.32 s, 1.4 s and 22 s, and the inversion, 0.12 s, 0.25 s and 0.78 s.
+The rank-one law needs the pooled distance matrix and three sums of it. The three-moment law adds one matrix product, 80 ms, 0.23 s and 1.6 s at the three sizes. The quadratic law adds the eigendecomposition, 0.35 s, 1.4 s and 20 s, and the inversion, 0.12 s, 0.25 s and 0.81 s.
 
 ## 4. Limits
 
 1. **The laws are approximations with a measured range.** The mean and the standard deviation of `energy_null` are exact; the shape is the Gaussian quadratic form, exact only as the samples grow. The table of Section 3 states the range on the samples measured, at 30 + 30 and 400 + 400 points, and nothing is measured below $10^{-4}$. A p-value from a law is read with its row of the table in mind; a decision at a level that the permutation test can reach is confirmed with a number of relabellings in `energynd2s`.
 2. **The power of the test depends on the feature weights.** The distance weighs each feature by its spread, so `scale` decides which alternatives the test sees, and no scale is best against every alternative. In the test suite, on three pairs of samples of 400 points whose first feature carries a hundred times the spread of the second, a shift of 0.5 in the second feature leaves the median p-value above 0.05 without `scale`, and `scale=[0.01, 1]` gives the smallest p-value in every pair. The Kolmogorov–Smirnov test ranks every coordinate on its own and needs no scale; the [README](../README.md#kolmogorovsmirnov-test-or-energy-test) compares the two tests on this design.
-3. **The device computes in float32.** `energynd2s_jax` and `energy_distance_jax` keep the dtype of a floating input and take jax's default float otherwise; without the 64-bit mode of jax a float64 input becomes float32, with it float64 stays float64. Each squared distance is the sum of the squared differences of the coordinates, and every sum is rounded in the working dtype; the matrix products of the masks with the distance matrix run at the full precision of the dtype. On three pairs of samples the statistic agreed with the numpy one to $1 \times 10^{-4}$ relative, at 1,000 and 4,000 points per sample. `energynd2s_jax` takes an integer `seed` and draws its relabellings on the device with `jax.random`, where `energynd2s` takes `rng` as `numpy.random.default_rng` does; the p-values of the two are those of different relabellings. The device gives the closed-form p-value in the same float32: the device sums the centered matrix and the host forms the mean, the standard deviation and the p-value in float64. With `batch_size` the quadratic law is refused, because it needs the whole matrix, and the three-moment law builds every slab of the matrix once more per slab, for the products of two slabs that the trace of its cube needs. The chunked mode of the device takes no `batch_size`, since it builds no pooled distance matrix.
-4. **The quadratic law is slow on a spectrum of one or two terms.** The inversion integrates the characteristic function period by period, and the period shortens as the statistic moves away from its mean: on a form with one coefficient one p-value takes 2.1 s at $z = 0.5$, 6.4 s at $z = 3$ and 18 s at $z = 9$, and with two coefficients 0.73 s at $z = 1$ and 2.1 s at $z = 4.5$. Real samples give spectra of thousands of terms, whose inversion takes less than a second; their time lies in the eigendecomposition.
+3. **The device computes in float32.** `energynd2s_jax` and `energy_distance_jax` keep the dtype of a floating input and take jax's default float otherwise; without the 64-bit mode of jax a float64 input becomes float32, with it float64 stays float64. Each squared distance is the sum of the squared differences of the coordinates, and every sum is rounded in the working dtype; the matrix products of the masks with the distance matrix run at the full precision of the dtype. On three pairs of samples the statistic agreed with the numpy one to $1 \times 10^{-4}$ relative, at 1,000 and 4,000 points per sample. `energynd2s_jax` takes an integer `seed` and draws its relabellings with `jax.random`, where `energynd2s` takes `rng` as `numpy.random.default_rng` does; the p-values of the two are those of different relabellings. The device gives the closed-form p-value in the same float32: the device sums the centered matrix and the host forms the mean, the standard deviation and the p-value in float64. With `batch_size` the quadratic law is refused, because it needs the whole matrix, and the three-moment law builds every slab of the matrix once more per slab, for the products of two slabs that the trace of its cube needs. The chunked mode of the device takes no `batch_size`, since it builds no pooled distance matrix.
+4. **The quadratic law is slow on a spectrum of one or two terms.** The inversion integrates the characteristic function period by period, and the period shortens as the statistic moves away from its mean: on a form with one coefficient one p-value takes 2.1 s at $z = 0.5$, 6.3 s at $z = 3$ and 18 s at $z = 9$, and with two coefficients 0.76 s at $z = 1$ and 2.2 s at $z = 4.5$. Real samples give spectra of thousands of terms, whose inversion takes less than a second; their time lies in the eigendecomposition.
 5. **The measurements are narrower than the claims they support.** The laws are calibrated on the ten pooled samples of the table and on none other. The power that `scale` decides is measured on one design, that of limit 2. The false-positive rate of the overfit flag is held by one test of 100 pairs of samples, which bounds the number of flags between 0 and 12 at a level of 0.05.
 
 ## 5. References
