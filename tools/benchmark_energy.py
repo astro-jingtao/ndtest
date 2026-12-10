@@ -3,8 +3,8 @@
 Two samples of `--n` standard normal points in `--dims` dimensions are drawn; the second one
 is shifted by 0.1 along every coordinate. The script times `energy_distance`, one call of
 `energy_test` with `--permutations` relabellings and one of `energy_null` with the default
-law; with `--chunk` also the chunked test on sub-samples of `--chunk` points, and with
-`--jax` the calls of the jax backend.
+law; with `--chunk` the chunked test on sub-samples of `--chunk` points instead of the
+two, and with `--jax` also the test of the jax backend.
 """
 
 from __future__ import annotations
@@ -74,7 +74,12 @@ def measurements(
     if args.jax:
         from ndtest.energy_jax import energy_test_jax  # noqa: PLC0415 - optional dependency
 
-        rows.append(("energy_test_jax", lambda: energy_test_jax(x, y, permutations=200)))
+        rows.append(
+            (
+                f"energy_test_jax permutations={args.permutations}",
+                lambda: energy_test_jax(x, y, permutations=args.permutations),
+            )
+        )
     return rows
 
 

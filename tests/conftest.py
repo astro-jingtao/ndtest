@@ -1,7 +1,31 @@
 """Fixtures shared by the test modules."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
+
+
+@pytest.fixture
+def energy_samples():
+    """Draw two samples of standard normal points in the plane, the first one shifted."""
+
+    def samples(seed=42, n_x=200, n_y=150, shift=0.0):
+        rng = np.random.default_rng(seed)
+        x = rng.normal(size=(n_x, 2)) + shift
+        y = rng.normal(size=(n_y, 2))
+        return x, y
+
+    return samples
+
+
+@pytest.fixture
+def energy_reference():
+    """The energy distance of the samples that `energy_samples` draws, recorded once and
+    held fixed; the file states the recipe of the samples."""
+    path = Path(__file__).parent / "data" / "energy_reference.json"
+    return json.loads(path.read_text())
 
 
 @pytest.fixture

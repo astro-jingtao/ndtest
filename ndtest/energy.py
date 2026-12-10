@@ -109,14 +109,22 @@ def _permuted_energy_stats(
     """
     n_all = d.shape[0]
     block = max(1, _PERM_BLOCK_BYTES // (3 * 8 * n_all))
-    split = np.zeros(n_all)
-    split[:nx] = 1.0
     stats = np.empty(permutations)
     for start in range(0, permutations, block):
         size = min(block, permutations - start)
-        masks = rng.permuted(np.broadcast_to(split, (size, n_all)), axis=1)
+        masks = _relabelling_masks(n_all, nx, size, rng)
         stats[start : start + size] = _masked_energy_stats(d, nx, masks)
     return stats
+
+
+def _relabelling_masks(n: int, nx: int, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Membership masks of `count` random relabellings of a pooled sample of `n` points:
+    an array of shape `(count, n)` whose row is 1 where the relabelling puts the point into
+    the first sample, which has `nx` points. A block of `count` masks drawn at a time gives
+    the same rows as one mask at a time, in the same order."""
+    split = np.zeros(n)
+    split[:nx] = 1.0
+    return rng.permuted(np.broadcast_to(split, (count, n)), axis=1)
 
 
 def _energy_test_full(

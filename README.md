@@ -77,17 +77,27 @@ With `two_tailed=True` the p-value doubles the smaller of the two tails, and a t
 
 `energy_null(x, y)` is the closed-form null of the energy distance over the relabellings of the pooled sample: its exact mean and standard deviation over every split, and a p-value that has no floor, read from the spectrum of the centred distance matrix. `law` selects the law that gives the p-value: `"three_moment"` (the default), `"rank_one"` or `"quadratic"`.
 
-The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance, the minima of 5 calls of `tools/benchmark_energy.py` are:
+`energy_test_jax` runs the same test on a jax device, in float32 unless jax's 64-bit mode is on:
 
-| Points per sample | `energy_distance` | `energy_test`, 200 relabellings | `energy_null` | `energy_test`, chunked (`chunk_size=500`, `chunk_iter=10`) |
-|-------------------|-------------------|----------------------------------|---------------|--------------------------------------------------------------|
-| 1,000             | 14 ms             | 47 ms                            | 0.15 s        |                                                              |
-| 2,000             | 0.10 s            | 0.19 s                           | 0.53 s        |                                                              |
-| 5,000             | 0.52 s            | 0.74 s                           | 3.4 s         |                                                              |
-| 20,000            |                   |                                  |               | 7.4 s                                                        |
-| 100,000           |                   |                                  |               | 9.4 s                                                        |
+```python
+from ndtest.energy_jax import energy_test_jax
 
-`--chunk 500` times the chunked test instead of the test on the whole samples.
+statistic, p = energy_test_jax(x, y, permutations=200, rng=0)
+```
+
+It takes the options of `energy_test` but the chunked ones, and `batch_size` makes it accumulate the pooled distance matrix in row blocks instead of holding it whole on the device. The relabellings are drawn on the host from the same generator, so the same `rng` gives the p-value of `energy_test` up to the roundoff of the device. `energy_distance_jax` is the statistic on the device.
+
+The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points with numpy and 4 on the device: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance with jax 0.4.30, the minima of 5 calls of `tools/benchmark_energy.py` are:
+
+| Points per sample | `energy_distance` | `energy_test`, 200 relabellings | `energy_test_jax`, 200 relabellings | `energy_null` | `energy_test`, chunked (`chunk_size=500`, `chunk_iter=10`) |
+|-------------------|-------------------|----------------------------------|-------------------------------------|---------------|--------------------------------------------------------------|
+| 1,000             | 14 ms             | 47 ms                            | 13 ms                               | 0.15 s        |                                                              |
+| 2,000             | 0.10 s            | 0.19 s                           | 50 ms                               | 0.53 s        |                                                              |
+| 5,000             | 0.52 s            | 0.74 s                           | 0.22 s                              | 3.4 s         |                                                              |
+| 20,000            |                   |                                  |                                     |               | 7.4 s                                                        |
+| 100,000           |                   |                                  |                                     |               | 9.4 s                                                        |
+
+`--chunk 500` times the chunked test instead of the tests on the whole samples, and `--jax` adds the jax backend.
 
 ## Installation
 
