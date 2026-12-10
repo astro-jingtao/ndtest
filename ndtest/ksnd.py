@@ -20,7 +20,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
-from ndtest.maxdist import maxdist
+from ndtest.maxdist import ksnd3count, ksnd3eval, maxdist
 from ndtest.permutation import _p_value, _relabellings
 
 __all__ = ["ks2d2s", "ksnd2s"]
@@ -33,6 +33,11 @@ __all__ = ["ks2d2s", "ksnd2s"]
 # take about a third more time with a quarter of the entries.
 _INDICATOR_ENTRIES = 15 * 2**20
 _COUNT_ENTRIES = 2**19
+
+# In three dimensions a pooled sample of at least this many points goes to the kernel of
+# `maxdist.f90`, whose time grows with n log^2 n; below, the matrix products are faster,
+# and they are the only route in another number of dimensions than two and three.
+_KERNEL3_POINTS = 2**13
 
 
 def ks2d2s(
@@ -217,10 +222,14 @@ def ksnd2s(
             "give a number of permutations"
         )
     labels = _split_labels(n1, n2, permutations, rng)
-    numerators = np.asarray(
-        _product_numerators(_ranks(x1, x2), labels.T, n1, n_jobs=n_jobs, backend=backend),
-        dtype=np.int64,
-    )
+    ranks = _ranks(x1, x2)
+    if x1.shape[1] == 3 and len(ranks) >= _KERNEL3_POINTS:
+        numerators = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend)
+    else:
+        numerators = np.asarray(
+            _product_numerators(ranks, labels.T, n1, n_jobs=n_jobs, backend=backend),
+            dtype=np.int64,
+        )
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     count = np.sum(total[1:] >= total[0])
@@ -523,3 +532,132 @@ def _split_labels(
     masks = np.zeros((permutations, n1 + n2), dtype=np.int64)
     masks[np.arange(permutations)[:, None], relabellings[:, :n1]] = 1
     return np.concatenate([observed, masks])
+
+
+class _Plan3(NamedTuple):
+    """The comparisons of a pooled sample of three dimensions, laid out for the kernel of
+    `maxdist.ksnd3eval`. `op`, `ze` and `pe` are the levels of the divide and conquer: for
+    every event of a level, whether the left half of its block inserts it (1) or its right
+    half queries it (2), its z rank and its point. `x_order`, `y_order` and `z_order` hold
+    the events in the order of the sweeps along x, y and z: the point of an event, its kind
+    (0 an insertion, 1 a query) and the rank of the second dimension of the sweep.
+    `totals` holds the corner counts of the whole pooled sample."""
+
+    op: np.ndarray
+    ze: np.ndarray
+    pe: np.ndarray
+    x_order: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    y_order: tuple[np.ndarray, np.ndarray, np.ndarray]
+    z_order: tuple[np.ndarray, np.ndarray]
+    my: int
+    mz: int
+    totals: np.ndarray
+
+
+def _plan3(ranks: np.ndarray) -> _Plan3:
+    """Sort the pooled sample once for every relabelling, in three dimensions.
+
+    The dense ranks of the three dimensions are 1-based. Every point has two events, its
+    insertion and its query, and an insertion comes before every query of the same rank.
+    The sweep along x is cut in blocks at every level of the divide and conquer, and the
+    events of a block are in the order of y: the insertions of its left half serve the
+    queries of its right half, so every pair of an insertion and a later query meets at
+    exactly one level.
+    """
+    n = len(ranks)
+    x, y, z = (ranks[:, dim].astype(np.int64) + 1 for dim in range(3))
+    point = np.concatenate([np.arange(n), np.arange(n)])
+    kind = np.concatenate([np.zeros(n, dtype=np.int64), np.ones(n, dtype=np.int64)])
+
+    def events(order: np.ndarray, *second: np.ndarray) -> tuple[np.ndarray, ...]:
+        """The events in the order `order` as the kernel reads them: their points, 1-based,
+        their kinds and the ranks of the second dimensions `second`."""
+        points = point[order]
+        return (
+            (points + 1).astype(np.int32),
+            kind[order].astype(np.int32),
+            *(value[points].astype(np.int32) for value in second),
+        )
+
+    sweep = np.argsort(2 * x[point] + kind, kind="stable")
+    x_order = events(sweep, y, z)
+    y_order = events(np.argsort(2 * y[point] + kind, kind="stable"), z)
+    z_order = events(np.argsort(2 * z[point] + kind, kind="stable"))
+    levels = (2 * n - 1).bit_length()
+    position = np.arange(2 * n)
+    point_sweep, kind_sweep = point[sweep], kind[sweep]
+    z_sweep = z[point_sweep]
+    # the key of a level is the block of an event, then its y rank and its kind, in one integer
+    y_key = 2 * y[point_sweep] + kind_sweep
+    stride = 2 * int(y.max()) + 2
+    op = np.empty((levels, 2 * n), dtype=np.int32)
+    ze = np.empty_like(op)
+    pe = np.empty_like(op)
+    for level in range(1, levels + 1):
+        half = 2 ** (level - 1)
+        merged = np.argsort((position >> level) * stride + y_key, kind="stable")
+        left = merged % (2 * half) < half
+        op[level - 1] = np.where(left & (kind_sweep[merged] == 0), 1, 0)
+        op[level - 1, ~left & (kind_sweep[merged] == 1)] = 2
+        ze[level - 1] = z_sweep[merged]
+        pe[level - 1] = point_sweep[merged] + 1
+    plan = _Plan3(
+        op.T,
+        ze.T,
+        pe.T,
+        x_order,
+        y_order,
+        z_order,
+        int(y.max()),
+        int(z.max()),
+        np.empty((n, 7), dtype=np.int32),
+    )
+    corners = ksnd3count(
+        plan.op,
+        plan.ze,
+        plan.pe,
+        *x_order,
+        *y_order,
+        *z_order,
+        np.ones(n, dtype=np.int32),
+        plan.my,
+        plan.mz,
+    )
+    totals = np.stack([corners[0], corners[1], corners[3], corners[2], *corners[4:]], axis=1)
+    return plan._replace(totals=np.asfortranarray(totals))
+
+
+def _eval3(plan: _Plan3, lab: np.ndarray, n1: int) -> tuple[int, int]:
+    """The statistic of one split as two whole numbers over n1 n2: the maxima over the origins of
+    the first and of the second sample. `lab` is 1 at the n1 points of the first sample."""
+    numerators = ksnd3eval(
+        plan.op,
+        plan.ze,
+        plan.pe,
+        *plan.x_order,
+        *plan.y_order,
+        *plan.z_order,
+        lab,
+        n1,
+        plan.my,
+        plan.mz,
+        plan.totals,
+    )
+    return int(numerators[0]), int(numerators[1])
+
+
+def _kernel3_numerators(
+    plan: _Plan3, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
+) -> np.ndarray:
+    """The statistic of every split in `labels` as two whole numbers over n1 n2, an array of
+    shape (2, splits). Every split is one evaluation of the plan; with more than one job the
+    jobs share the plan, which they only read."""
+    if n_jobs == 0:
+        raise ValueError("n_jobs must be a non-zero integer")
+    labels = np.asarray(labels, dtype=np.int32)
+    if n_jobs == 1:
+        rows = range(len(labels))
+        return np.asarray([_eval3(plan, labels[row], n1) for row in rows], dtype=np.int64).T
+    with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
+        parts = parallel(delayed(_eval3)(plan, labels[row], n1) for row in range(len(labels)))
+    return np.asarray(parts, dtype=np.int64).T

@@ -7,6 +7,8 @@ statistic in one direction and one call of `ks2d2s` with its analytic p-value; i
 number of dimensions one call of `ksnd2s` that returns the statistic alone. With
 `--permutations N` also one call with the permutation p-value of N relabellings, with
 `--n-jobs J` the same call with J jobs, and with `--jax` the same calls on a jax device.
+With `--generic` in two dimensions also the matrix products that `ksnd2s` uses in another
+number of dimensions, on the same samples.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import time
 
 import numpy as np
 
-from ndtest.ksnd import ks2d2s, ksnd2s, maxdist_wrapper
+from ndtest.ksnd import _product_numerators, _ranks, _split_labels, ks2d2s, ksnd2s, maxdist_wrapper
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -79,6 +81,17 @@ def measurements(
                     *coordinates, permutations=permutations, n_jobs=n_jobs
                 ),
             )
+        if args.generic:
+            n = len(x1)
+            labels = _split_labels(n, n, args.permutations, None)
+            rows.append(
+                (
+                    "ksnd2s, matrix products",
+                    lambda: _product_numerators(
+                        _ranks(x1, x2), labels.T, n, n_jobs=1, backend=None
+                    ),
+                )
+            )
     else:
         rows = [("ksnd2s", lambda: ksnd2s(x1, x2, permutations=0))]
         if args.permutations > 0:
@@ -117,9 +130,16 @@ def main() -> None:
     )
     parser.add_argument("--n-jobs", type=int, default=1, help="jobs of the permutation p-value")
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
+    parser.add_argument(
+        "--generic",
+        action="store_true",
+        help="in two dimensions, also the matrix products of ksnd2s without its special case",
+    )
     args = parser.parse_args()
 
     x1, x2 = samples(args.n, args.dims, args.seed)
+    if args.generic and args.dims != 2:
+        parser.error("--generic needs --dims 2")
     for label, func in measurements(args, x1, x2):
         smallest, median = per_call_ms(func, args.repeats)
         print(f"{label:36s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")

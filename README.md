@@ -168,15 +168,15 @@ A permutation p-value sorts and ranks the pooled sample once and evaluates the s
 
 The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.6 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.43 s with `n_jobs=4`, against 0.37 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
 
-Outside two dimensions, `ksnd2s` compares every pair of pooled points once and takes the counts of the observed split and of every relabelling as matrix products of the 0/1 comparison matrices with the labels; `ksnd2s_jax` does the same on the device. The time of both grows with the square of the size of the pooled sample. In three dimensions, on standard normal points and on the CPU above with jax 0.4.30, the minima of 3 calls are:
+Outside two dimensions, `ksnd2s` compares every pair of pooled points once and takes the counts of the observed split and of every relabelling as matrix products of the 0/1 comparison matrices with the labels; `ksnd2s_jax` does the same on the device. The time of both grows with the square of the size of the pooled sample. In three dimensions, from 8,192 pooled points on, `ksnd2s` takes a kernel instead, whose time grows with n log² n: the pooled sample is ranked once, and the count of every orthant of an origin comes from three sweeps and a divide and conquer that every relabelling shares. In three dimensions, on standard normal points and on the CPU above with jax 0.4.30, the minima of 3 calls are:
 
 | Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` | `ksnd2s_jax` on the CPU, statistic alone | `ksnd2s_jax` on the CPU, 200 relabellings |
 |-------------------|---------------------------|----------------------------|------------------------------------------|------------------------------------------|-------------------------------------------|
-| 1,000             | 52 ms                     | 0.13 s                     | 0.074 s                                  | 7.6 ms                                   | 44 ms                                     |
-| 3,000             | 0.36 s                    | 0.77 s                     | 0.31 s                                   | 59 ms                                    | 0.18 s                                    |
-| 10,000            | 4.0 s                     | 8.7 s                      | 4.7 s                                    | 0.60 s                                   | 1.7 s                                     |
+| 1,000             | 43 ms                     | 96 ms                       | 63 ms                                   | 8.1 ms                                   | 0.13 s                                    |
+| 3,000             | 0.35 s                    | 0.67 s                      | 0.30 s                                  | 61 ms                                    | 0.50 s                                    |
+| 10,000            | 69 ms                     | 2.3 s                       | 0.72 s                                  | 0.62 s                                   | 2.9 s                                     |
 
-To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--permutations 100` adds the permutation p-value, `--n-jobs 4` the same call with four jobs, `--dims 3` leaves two dimensions, and `--jax` adds `ksnd2s_jax`.
+To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--permutations 100` adds the permutation p-value, `--n-jobs 4` the same call with four jobs, `--dims 3` leaves two dimensions, `--jax` adds `ksnd2s_jax`, and `--generic` in two dimensions the matrix products that the Fortran kernel replaces there.
 
 ## Development
 

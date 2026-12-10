@@ -8,7 +8,11 @@ import numpy as np
 import pytest
 from scipy.stats import ks_2samp, kstwobign, pearsonr
 
+import ndtest.ksnd
 from ndtest.ksnd import (
+    _eval3,
+    _kernel3_numerators,
+    _plan3,
     _product_numerators,
     _ranks,
     _relabeled_numerator,
@@ -474,6 +478,120 @@ class TestKsnd2s:
             ksnd2s(np.zeros(10), np.zeros((10, 3)), permutations=5, rng=0)
 
 
+class TestKernel3:
+    """The kernel of three dimensions against the matrix products, which the definition
+    holds: the same whole numbers on every split."""
+
+    @pytest.mark.parametrize("tie", [False, True])
+    @pytest.mark.parametrize(("n1", "n2"), [(30, 40), (200, 150)])
+    def test_gives_the_numerators_of_the_matrix_products(self, tie, n1, n2):
+        rng = np.random.default_rng(30)
+        if tie:
+            x1 = rng.integers(0, 4, size=(n1, 3)).astype(float)
+            x2 = rng.integers(0, 4, size=(n2, 3)).astype(float) + 0.5
+        else:
+            x1, x2 = rng.normal(size=(n1, 3)), rng.normal(size=(n2, 3)) + 0.2
+        labels = _split_labels(n1, n2, 30, 5)
+        ranks = _ranks(x1, x2)
+        expected = np.asarray(_product_numerators(ranks, labels.T, n1, n_jobs=1, backend=None))
+        got = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=1, backend=None)
+        assert np.array_equal(got, expected)
+
+    @pytest.mark.parametrize(
+        "kind", ["identical tied", "one coordinate tied", "two coordinates tied", "a line"]
+    )
+    def test_agrees_on_samples_full_of_ties(self, kind):
+        rng = np.random.default_rng(31)
+        n1, n2 = 60, 80
+        x1, x2 = rng.normal(size=(n1, 3)), rng.normal(size=(n2, 3))
+        if kind == "identical tied":
+            x2 = x1[:n2].copy() if n1 >= n2 else np.concatenate([x1, x1[: n2 - n1]])
+            x1, x2 = np.round(x1), np.round(x2)
+        elif kind == "one coordinate tied":
+            x1[:, 1], x2[:, 1] = rng.integers(0, 3, n1), rng.integers(0, 3, n2)
+        elif kind == "two coordinates tied":
+            x1[:, :2], x2[:, :2] = rng.integers(0, 3, (n1, 2)), rng.integers(0, 3, (n2, 2))
+        else:
+            t1, t2 = rng.normal(size=n1), rng.normal(size=n2) + 0.3
+            x1, x2 = np.column_stack([t1, 2 * t1, t1 + 1]), np.column_stack([t2, 2 * t2, t2 + 1])
+        labels = _split_labels(n1, n2, 30, 6)
+        ranks = _ranks(x1, x2)
+        expected = np.asarray(_product_numerators(ranks, labels.T, n1, n_jobs=1, backend=None))
+        got = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=1, backend=None)
+        assert np.array_equal(got, expected)
+
+    def test_identical_tied_samples_give_zero(self):
+        rng = np.random.default_rng(32)
+        x = rng.integers(0, 5, size=(70, 3)).astype(float)
+        statistic, p = ksnd2s(x, x, permutations=20, rng=0)
+        assert statistic == 0.0
+        assert p == 1.0
+
+
+class TestKernel3Routing:
+    """The test of three dimensions hands a large pooled sample to the kernel and returns
+    what the matrix products return."""
+
+    @staticmethod
+    def samples(rng, tie) -> tuple[np.ndarray, np.ndarray]:
+        if tie:
+            x1 = rng.integers(0, 4, size=(60, 3)).astype(float)
+            x2 = rng.integers(0, 4, size=(80, 3)).astype(float)
+        else:
+            x1, x2 = rng.normal(size=(60, 3)), rng.normal(size=(80, 3)) + 0.2
+        return x1, x2
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_returns_what_the_matrix_products_return(self, monkeypatch, tie):
+        x1, x2 = self.samples(np.random.default_rng(33), tie)
+        expected = ksnd2s(x1, x2, permutations=40, rng=3)
+        assert expected[1] < 1.0
+        monkeypatch.setattr(ndtest.ksnd, "_KERNEL3_POINTS", 2)
+        assert ksnd2s(x1, x2, permutations=40, rng=3) == expected
+        assert ksnd2s(x1, x2, permutations=40, rng=3, n_jobs=2) == expected
+        assert ksnd2s(x1, x2, permutations=0, rng=3)[0] == expected[0]
+
+    def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self, monkeypatch):
+        monkeypatch.setattr(ndtest.ksnd, "_KERNEL3_POINTS", 2)
+        rng = np.random.default_rng(34)
+        x1 = rng.integers(0, 4, size=(60, 3)).astype(float)
+        x2 = rng.integers(0, 4, size=(80, 3)).astype(float) + 0.5
+        statistic, _ = ksnd2s(x1, x2, permutations=5, rng=0)
+        for _ in range(5):
+            a = x1[rng.permutation(60)], x2[rng.permutation(80)]
+            assert ksnd2s(*a, permutations=5, rng=0)[0] == statistic
+
+    def test_the_pooled_size_decides_the_route(self, monkeypatch):
+        calls = []
+        original = ndtest.ksnd._plan3
+
+        def spy(ranks):
+            calls.append(len(ranks))
+            return original(ranks)
+
+        monkeypatch.setattr(ndtest.ksnd, "_plan3", spy)
+        rng = np.random.default_rng(35)
+        small = rng.normal(size=(2, 3)), rng.normal(size=(2, 3))
+        large = rng.normal(size=(5000, 3)), rng.normal(size=(5000, 3))
+        ksnd2s(*small, permutations=3, rng=0)
+        assert calls == []
+        statistic, p = ksnd2s(*large, permutations=3, rng=0)
+        assert calls == [10_000]
+        assert 0 <= statistic <= 1
+        assert 1 / 4 <= p <= 1
+        # two dimensions and four take the matrix products at every size
+        ksnd2s(np.zeros((10_000, 2)), np.zeros((10_000, 2)) + 1.0, permutations=3, rng=0)
+        ksnd2s(np.zeros((10_000, 4)), np.zeros((10_000, 4)) + 1.0, permutations=3, rng=0)
+        assert calls == [10_000]
+
+    def test_zero_jobs_are_refused(self, monkeypatch):
+        monkeypatch.setattr(ndtest.ksnd, "_KERNEL3_POINTS", 2)
+        rng = np.random.default_rng(36)
+        x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
+        with pytest.raises(ValueError, match="non-zero"):
+            ksnd2s(x1, x2, permutations=5, rng=0, n_jobs=0)
+
+
 class TestSplitLabels:
     def test_a_relabelling_is_the_first_n1_entries_of_one_permutation(self):
         labels = _split_labels(3, 5, 4, 7)
@@ -575,6 +693,29 @@ class TestGIL:
         time.sleep(0.05)
         start[0] = time.perf_counter()
         maxdist(*arguments)
+        end = time.perf_counter()
+        watcher.join()
+        assert first_run[0] - start[0] < (end - start[0]) / 4
+
+    def test_the_kernel_of_three_dimensions_releases_the_gil_during_its_call(self):
+        rng = np.random.default_rng(0)
+        n = 50_000
+        plan = _plan3(_ranks(rng.normal(size=(n, 3)), rng.normal(size=(n, 3))))
+        lab = _split_labels(n, n, 0, None)[0].astype(np.int32)
+        _eval3(plan, lab, n)
+        start = [None]
+        first_run = [None]
+
+        def note_first_run():
+            while first_run[0] is None:
+                if start[0] is not None:
+                    first_run[0] = time.perf_counter()
+
+        watcher = threading.Thread(target=note_first_run)
+        watcher.start()
+        time.sleep(0.05)
+        start[0] = time.perf_counter()
+        _eval3(plan, lab, n)
         end = time.perf_counter()
         watcher.join()
         assert first_run[0] - start[0] < (end - start[0]) / 4
