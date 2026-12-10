@@ -1,5 +1,5 @@
-! Largest difference between the empirical distribution functions of two samples, with the points of the first sample as origins.
-! The points of each sample arrive in the order of their x coordinate, with the dense rank of their y coordinate. Two Fenwick trees over the y ranks hold the points with an x coordinate up to the current one, one tree per sample, so that every quadrant count is a sum over the ranks up to the rank of the origin.
+! Largest absolute difference between the fractions of the two samples in the quadrants around the points of the first sample.
+! A quadrant holds every point on its low edges, so an origin is counted in its own quadrant. The points of each sample arrive in the order of their x coordinate, with the dense rank of their y coordinate. Two Fenwick trees over the y ranks hold the points with an x coordinate up to the current one, one tree per sample, so that every quadrant count is a sum over the ranks up to the rank of the origin.
 subroutine maxdist(x1, rank1, x2, rank2, n1, n2, D_max)
     ! The wrapper releases the GIL around the call, so threads may run the kernel at the same time: the kernel must stay reentrant, with no saved state and its work arrays allocated on every call.
     !f2py threadsafe
@@ -88,9 +88,10 @@ subroutine maxdist(x1, rank1, x2, rank2, n1, n2, D_max)
         call quadct(i_indx2, below2, cum2(this_rank), n2, a2, b2, c2, d2)
         ! write(*,*) n2, a2, b2, c2, d2, a2 + b2 + c2 + d2
 
-        ! see Press, William H. Numerical recipes 3rd edition: The art of scientific computing. Cambridge university press, 2007. Section 14.8 for 1/real(n1) term.
-        D = [(a1 - a2 - 1 / real(n1, dp)), (b1 - b2), (c1 - c2), (d1 - d2)]
-        D_max(1) = max(D_max(1), maxval(D) + 1 / real(n1, dp), -minval(D))
+        ! the origin lies in the quadrant x <= x0, y <= y0 and is counted there; every quadrant
+        ! contributes the absolute difference of the fractions of the two samples
+        D = [(a1 - a2), (b1 - b2), (c1 - c2), (d1 - d2)]
+        D_max(1) = max(D_max(1), maxval(abs(D)))
     end do
 
     ! write(*,*) D_max

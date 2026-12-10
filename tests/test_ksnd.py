@@ -9,6 +9,8 @@ import pytest
 from scipy.stats import ks_2samp, kstwobign, pearsonr
 
 from ndtest.ksnd import (
+    _product_numerators,
+    _ranks,
     _relabeled_numerator,
     _sorted_pooled,
     _split_labels,
@@ -35,54 +37,6 @@ def tied_sample(rng, n, values=5):
     return x, y
 
 
-def reference_maxdist(x1, y1, x2, y2):
-    """Largest difference between the two empirical distribution functions.
-
-    At every point of the first sample, the plane is cut into the four
-    quadrants and the fractions of both samples in each quadrant are compared.
-    A quadrant holds every point on its edge, so a point of the first sample
-    sees the points that share its x coordinate. This is the definition of the
-    statistic, evaluated in double precision and without any sorting, so it is
-    slow and independent of the Fortran kernel.
-    """
-    n1 = len(x1)
-    largest = 0.0
-    for i in range(n1):
-        left, below = x1 <= x1[i], y1 <= y1[i]
-        far_left, far_below = x2 <= x1[i], y2 <= y1[i]
-        first = (left & below, left & ~below, ~left & below, ~left & ~below)
-        second = (
-            far_left & far_below,
-            far_left & ~far_below,
-            ~far_left & far_below,
-            ~far_left & ~far_below,
-        )
-        a1, b1, c1, d1 = (np.mean(part) for part in first)
-        a2, b2, c2, d2 = (np.mean(part) for part in second)
-        difference = np.array((a1 - a2 - 1 / n1, b1 - b2, c1 - c2, d1 - d2))
-        largest = max(largest, difference.max() + 1 / n1, -difference.min())
-    return largest
-
-
-def largest_absolute_difference(x1, x2):
-    """Largest absolute difference between the fractions of the two samples in an orthant.
-
-    At every point of the first sample the space is cut into the 2^d orthants and the
-    fractions of both samples in each orthant are compared, with no term for the origin.
-    """
-    n1, dims = x1.shape
-    largest = 0.0
-    for i in range(n1):
-        for mask in range(2**dims):
-            inside = [(x1[:, m] <= x1[i, m]) == bool(mask >> m & 1) for m in range(dims)]
-            other = [(x2[:, m] <= x1[i, m]) == bool(mask >> m & 1) for m in range(dims)]
-            largest = max(
-                largest,
-                abs(np.mean(np.all(inside, axis=0)) - np.mean(np.all(other, axis=0))),
-            )
-    return largest
-
-
 @pytest.fixture
 def two_samples():
     rng = np.random.default_rng(0)
@@ -103,17 +57,15 @@ class TestDocumentedUsage:
 
 
 class TestStatistic:
-    def test_identical_samples_give_one_over_n(self):
+    def test_identical_samples_give_zero(self):
         rng = np.random.default_rng(1)
         x, y = sample(rng, 400)
-        d, _ = ks2d2s(x, y, x, y)
-        assert d == pytest.approx(1 / 400, rel=1e-5)
+        assert ks2d2s(x, y, x, y)[0] == 0.0
 
-    def test_identical_tied_samples_give_one_over_n(self):
+    def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(6)
         x, y = tied_sample(rng, 400)
-        d, _ = ks2d2s(x, y, x, y)
-        assert d == pytest.approx(1 / 400, rel=1e-5)
+        assert ks2d2s(x, y, x, y)[0] == 0.0
 
     def test_separated_samples_give_the_largest_possible_difference(self):
         rng = np.random.default_rng(2)
@@ -130,37 +82,36 @@ class TestStatistic:
         d_shifted, _ = ks2d2s(x1, y1, x2, y2 + 0.5)
         assert d_same < d_independent < d_shifted
 
-    def test_agrees_with_reference(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        assert maxdist_wrapper(x1, y1, x2, y2) == pytest.approx(
-            reference_maxdist(x1, y1, x2, y2), rel=1e-12
-        )
-        assert maxdist_wrapper(x2, y2, x1, y1) == pytest.approx(
-            reference_maxdist(x2, y2, x1, y1), rel=1e-12
-        )
-        expected = (reference_maxdist(x1, y1, x2, y2) + reference_maxdist(x2, y2, x1, y1)) / 2
+    def test_agrees_with_the_definition(self, two_samples, reference_maxdist):
+        first, second = (np.column_stack(part) for part in two_samples)
+        x1, y1, x2, y2 = (*first.T, *second.T)
+        assert maxdist_wrapper(x1, y1, x2, y2) == pytest.approx(reference_maxdist(first, second))
+        assert maxdist_wrapper(x2, y2, x1, y1) == pytest.approx(reference_maxdist(second, first))
+        expected = (reference_maxdist(first, second) + reference_maxdist(second, first)) / 2
         assert avgmaxdist(x1, y1, x2, y2) == pytest.approx(expected, rel=1e-12)
 
-    def test_agrees_with_reference_on_tied_coordinates(self):
+    def test_agrees_with_the_definition_on_tied_coordinates(self, reference_maxdist):
         rng = np.random.default_rng(9)
         (x1, y1), (x2, y2) = tied_sample(rng, 60), tied_sample(rng, 80)
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
         assert maxdist_wrapper(x1, y1, x2, y2) == pytest.approx(
-            reference_maxdist(x1, y1, x2, y2), rel=1e-12
+            reference_maxdist(first, second), rel=1e-12
         )
         assert maxdist_wrapper(x2, y2, x1, y1) == pytest.approx(
-            reference_maxdist(x2, y2, x1, y1), rel=1e-12
+            reference_maxdist(second, first), rel=1e-12
         )
 
-    def test_agrees_with_reference_beyond_single_precision(self):
+    def test_agrees_with_the_definition_beyond_single_precision(self, reference_maxdist):
         """Coordinates 1e-3 apart around 1e6 collapse to one value in single precision only."""
         rng = np.random.default_rng(11)
         x1, y1 = 1e6 + rng.normal(size=(2, 120)) * 1e-3
         x2, y2 = 1e6 + rng.normal(size=(2, 90)) * 1e-3
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
         assert maxdist_wrapper(x1, y1, x2, y2) == pytest.approx(
-            reference_maxdist(x1, y1, x2, y2), rel=1e-12
+            reference_maxdist(first, second), rel=1e-12
         )
         assert maxdist_wrapper(x2, y2, x1, y1) == pytest.approx(
-            reference_maxdist(x2, y2, x1, y1), rel=1e-12
+            reference_maxdist(second, first), rel=1e-12
         )
 
     def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self):
@@ -176,21 +127,16 @@ class TestStatistic:
         (x1, y1), (x2, y2) = two_samples
         assert avgmaxdist(x1, y1, x2, y2) == avgmaxdist(x2, y2, x1, y1)
 
-    def test_the_positive_term_of_a_quadrant_without_the_origin_counts_one_point_more(self):
-        # above and to the right of (-1, -1) lie both points of the first sample at (0, 0)
-        # and no point of the second: two of four against zero. The positive term of that
-        # quadrant counts one point of the first sample more, three of four, where the largest
-        # absolute difference between the fractions is one half in either direction
+    def test_every_quadrant_takes_the_absolute_difference_of_the_fractions(self):
+        # the first sample: (-1, -1) twice and (0, 0) twice; the second sample: (-1, -1) twice,
+        # (-1, 1) and (1, -1). At the origin (-1, -1) of the first sample the quadrant above and
+        # to the right holds two of the four points of the first sample and none of the second
+        # sample: one half, the largest absolute difference over the origins and the quadrants.
+        # The origin is counted in its own quadrant, where both samples hold two of four points
         x1, y1 = np.array([-1.0, -1.0, 0.0, 0.0]), np.array([-1.0, -1.0, 0.0, 0.0])
         x2, y2 = np.array([-1.0, -1.0, -1.0, 1.0]), np.array([-1.0, -1.0, 1.0, -1.0])
-        assert maxdist_wrapper(x1, y1, x2, y2) == 0.75
+        assert maxdist_wrapper(x1, y1, x2, y2) == 0.5
         assert maxdist_wrapper(x2, y2, x1, y1) == 0.5
-        assert (
-            largest_absolute_difference(np.column_stack([x1, y1]), np.column_stack([x2, y2])) == 0.5
-        )
-        assert (
-            largest_absolute_difference(np.column_stack([x2, y2]), np.column_stack([x1, y1])) == 0.5
-        )
 
 
 class TestPValue:
@@ -420,11 +366,11 @@ class TestKstest:
         with pytest.raises(ValueError, match="non-zero"):
             kstest(x1, x2, permutations=5, rng=0, n_jobs=0)
 
-    def test_identical_tied_samples_give_one_over_n(self):
+    def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(25)
         x = rng.integers(0, 5, size=(400, 3)).astype(float)
         statistic, p = kstest(x, x, permutations=20, rng=0)
-        assert statistic == pytest.approx(1 / 400, rel=1e-5)
+        assert statistic == 0.0
         assert p == 1.0
 
     @pytest.mark.parametrize("tie", [False, True])
@@ -442,21 +388,17 @@ class TestKstest:
         moved = [np.column_stack([np.exp(x[:, dim]) for dim in range(dims)]) for x in (x1, x2)]
         assert kstest(*moved, permutations=0) == (statistic, p)
 
-    @pytest.mark.parametrize("dims", [1, 2, 3])
-    def test_is_invariant_to_strictly_decreasing_transformations_without_ties(self, dims):
-        # an orthant is closed below the origin and open above it. Without a tie no point lies
-        # on the boundary, so a decreasing transformation moves the whole orthant and nothing
-        # changes. In two dimensions the kernel forms the fractions in floating point, so the
-        # statistic is held to its whole number over 2 n1 n2, the quantity the p-value compares
-        rng = np.random.default_rng(28)
-        x1, x2 = rng.normal(size=(60, dims)), rng.normal(size=(80, dims)) + 0.2
-        statistic, p = kstest(x1, x2, permutations=0)
-        moved = [np.column_stack([-x[:, dim] for dim in range(dims)]) for x in (x1, x2)]
-        moved_statistic, moved_p = kstest(*moved, permutations=0)
-        assert round(moved_statistic * 2 * 60 * 80) == round(statistic * 2 * 60 * 80)
-        assert moved_p == p == 1.0
-        if dims != 2:
-            assert moved_statistic == statistic
+    def test_a_decreasing_transformation_can_change_the_statistic(self):
+        # an orthant is closed below the origin and open above it, so an origin lies in its own
+        # orthant. The origin (1, 1) of the second sample lies below and left of its two partners
+        # and of every point of the first sample: above and to the right of it the first sample
+        # has all three of its points and the second two, 1 against 2/3. A decreasing
+        # transformation of both coordinates moves the two partners into the orthant of the
+        # origin, together with one point of the first sample: 1 against 1/3
+        first = np.array([[0.0, 2.0], [4.0, 4.0], [3.0, 0.0]])
+        second = np.array([[5.0, 5.0], [1.0, 1.0], [2.0, 3.0]])
+        assert kstest(first, second, permutations=0)[0] == pytest.approx(1 / 3)
+        assert kstest(-first, -second, permutations=0)[0] == pytest.approx(1 / 2)
 
     @pytest.mark.parametrize("dims", [2, 3])
     def test_a_decreasing_transformation_of_a_tied_coordinate_can_change_the_statistic(self, dims):
@@ -471,25 +413,21 @@ class TestKstest:
         assert round(moved_statistic * 2 * 60 * 80) != round(statistic * 2 * 60 * 80)
 
     @pytest.mark.parametrize("dims", [2, 3])
-    def test_the_positive_term_of_an_orthant_without_the_origin_counts_one_point_more(self, dims):
+    def test_every_orthant_takes_the_absolute_difference_of_the_fractions(self, dims):
         # the sample of the test of the kernel: above and to the right of (-1, -1) the first
-        # sample has two points of four and the second none, one half, whose positive term
-        # counts three points of four
+        # sample has two points of four and the second none, one half
         first = np.array([[-1.0, -1.0], [-1.0, -1.0], [0.0, 0.0], [0.0, 0.0]])
         second = np.array([[-1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]])
         if dims == 3:
             first = np.column_stack([first, np.zeros(4)])
             second = np.column_stack([second, np.zeros(4)])
-        statistic, _ = kstest(first, second, permutations=0)
-        assert statistic == pytest.approx(5 / 8)
-        assert largest_absolute_difference(first, second) == pytest.approx(1 / 2)
-        assert largest_absolute_difference(second, first) == pytest.approx(1 / 2)
+        assert kstest(first, second, permutations=0)[0] == pytest.approx(1 / 2)
 
     @pytest.mark.parametrize("tie", [False, True])
     @pytest.mark.parametrize("dims", [1, 2, 3])
-    def test_is_at_the_largest_absolute_difference_and_at_most_one_point_above(self, dims, tie):
-        # the larger term of an orthant is the difference of the fractions or that difference
-        # with one point of the sample of the origin added
+    def test_is_the_average_of_the_largest_absolute_differences_of_the_two_directions(
+        self, dims, tie, reference_maxdist
+    ):
         rng = np.random.default_rng(29)
         n1, n2 = 40, 60
         if tie:
@@ -499,16 +437,31 @@ class TestKstest:
             x1 = rng.normal(size=(n1, dims))
             x2 = rng.normal(size=(n2, dims)) + 0.2
         statistic, _ = kstest(x1, x2, permutations=0)
-        plain = (largest_absolute_difference(x1, x2) + largest_absolute_difference(x2, x1)) / 2
-        assert plain - 1e-12 <= statistic <= plain + (1 / n1 + 1 / n2) / 2 + 1e-12
+        expected = (reference_maxdist(x1, x2) + reference_maxdist(x2, x1)) / 2
+        assert statistic == pytest.approx(expected, rel=1e-12, abs=1e-12)
 
-    def test_in_one_dimension_without_ties_it_is_the_statistic_of_scipy(self):
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_in_one_dimension_the_larger_direction_is_the_statistic_of_scipy(self, tie):
+        # in one dimension both orthants of an origin give the same absolute difference, so a
+        # direction is the largest absolute difference of the two empirical distribution
+        # functions over the points of one sample. Ranging over the points of both samples
+        # gives the one-dimensional Kolmogorov-Smirnov statistic; the test returns the average
+        # of the two directions, which is at most that statistic
         rng = np.random.default_rng(30)
         for _ in range(20):
             n1, n2 = rng.integers(20, 120, size=2)
             x1, x2 = rng.normal(size=n1), rng.normal(size=n2) + 0.3
-            statistic, _ = kstest(x1[:, None], x2[:, None], permutations=0)
-            assert statistic == pytest.approx(ks_2samp(x1, x2).statistic, rel=1e-12)
+            if tie:
+                x1, x2 = np.round(x1, 1), np.round(x2, 1)
+            first, second = x1[:, None], x2[:, None]
+            labels = _split_labels(n1, n2, 0, None).T
+            numerators = _product_numerators(
+                _ranks(first, second), labels, n1, n_jobs=1, backend=None
+            )
+            expected = ks_2samp(x1, x2).statistic
+            assert max(numerators[:, 0]) / (n1 * n2) == pytest.approx(expected, rel=1e-12)
+            statistic, _ = kstest(first, second, permutations=0)
+            assert statistic <= expected + 1e-12
 
     def test_analytic_p_value_needs_two_dimensions(self):
         rng = np.random.default_rng(26)
@@ -540,7 +493,7 @@ class TestSplitLabels:
 class TestInputs:
     def test_lists_are_accepted(self):
         d, _ = ks2d2s([1, 2], [1, 2], [1, 2], [1, 2])
-        assert d == pytest.approx(0.5)
+        assert d == 0.0
 
     def test_mismatched_lengths_raise(self):
         with pytest.raises(AssertionError):
@@ -559,7 +512,7 @@ class TestExactValues:
 
     def test_continuous_samples(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
-        assert maxdist_wrapper(x1, y1, x2, y2) == 0.14809523809523809
+        assert maxdist_wrapper(x1, y1, x2, y2) == 0.14476190476190476
         assert maxdist_wrapper(x2, y2, x1, y1) == 0.14761904761904765
 
     def test_tied_coordinates_in_both_samples(self):
@@ -577,7 +530,7 @@ class TestExactValues:
         y1 = rng.integers(0, 5, size=30).astype(float)
         x2 = rng.integers(0, 5, size=40).astype(float) + rng.choice([0.0, 0.5])
         y2 = rng.integers(0, 5, size=40).astype(float)
-        assert maxdist_wrapper(x1, y1, x2, y2) == 0.8333333333333334
+        assert maxdist_wrapper(x1, y1, x2, y2) == 0.8
 
 
 class TestDenseRank:

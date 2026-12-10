@@ -54,13 +54,15 @@ class TestStatistic:
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
     def test_coordinates_beyond_single_precision_are_told_apart(self):
-        # coordinates 1e-3 apart around 1e6 collapse to one value in single precision only
+        # coordinates 1e-3 apart around 1e6 collapse to one value in single precision only; the
+        # whole number over n1 n2 is compared, as the p-value compares it
         rng = np.random.default_rng(2)
         x1 = 1e6 + rng.normal(size=(120, 2)) * 1e-3
         x2 = 1e6 + rng.normal(size=(90, 2)) * 1e-3
         D_kernel, _ = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
         statistic, _ = kstest_jax(x1, x2)
-        assert statistic == D_kernel
+        assert round(statistic * 2 * 120 * 90) == round(D_kernel * 2 * 120 * 90)
+        assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
     @pytest.mark.parametrize("tie", [False, True])
     @pytest.mark.parametrize("dims", [1, 2, 3, 4])
@@ -71,18 +73,26 @@ class TestStatistic:
         statistic, _ = kstest_jax(x1, x2, permutations=5, rng=0)
         assert statistic == pytest.approx(reference_avgmaxdist(x1, x2), rel=1e-12)
 
-    def test_identical_samples_give_one_over_n(self):
+    def test_identical_samples_give_zero(self):
         rng = np.random.default_rng(4)
         x = sample(rng, 400, 3)
         statistic, _ = kstest_jax(x, x, permutations=5, rng=0)
-        assert statistic == pytest.approx(1 / 400, rel=1e-5)
+        assert statistic == 0.0
 
-    def test_separated_samples_give_the_largest_difference(self):
+    def test_every_orthant_takes_the_absolute_difference_of_the_fractions(self):
+        first = np.array([[-1.0, -1.0], [-1.0, -1.0], [0.0, 0.0], [0.0, 0.0]])
+        second = np.array([[-1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]])
+        statistic, _ = kstest_jax(first, second, permutations=0, rng=0)
+        assert statistic == pytest.approx(1 / 2)
+
+    def test_separated_samples_give_almost_the_largest_difference(self):
+        # no point of the second sample is the nearest one to the first in every coordinate, so
+        # no origin sees the whole of the other sample in one orthant
         rng = np.random.default_rng(5)
         x1 = sample(rng, 100, 3)
         x2 = sample(rng, 100, 3, center=1000.0)
         statistic, _ = kstest_jax(x1, x2, permutations=5, rng=0)
-        assert statistic == 1.0
+        assert statistic > 0.9
 
     def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self):
         rng = np.random.default_rng(6)

@@ -145,13 +145,10 @@ def _numerators(ranks: jax.Array, labels: jax.Array, n1: int) -> jax.Array:
         count_other = first + second - count_own
         n_own = (n2 + own * (n1 - n2))[:, None, :]
         n_other = n - n_own
-        difference = count_own * n_other - count_other * n_own
-        # the orthant of the origin carries the 1 / n term of its own sample on both sides;
-        # the other orthants carry it on the side of the sample of the origin only
-        at_origin = (jnp.arange(2**dims) == 2**dims - 1)[None, :, None]
-        above = difference + jnp.where(at_origin, 0, n_other)
-        under = -difference + jnp.where(at_origin, n_other, 0)
-        best = jnp.maximum(jnp.max(above, axis=1), jnp.max(under, axis=1))
+        # the term of an orthant is |count_own * n_other - count_other * n_own| over n1 * n2: the
+        # absolute difference of the fractions of the two samples, the origin counted in the
+        # orthant of the full mask, where it lies
+        best = jnp.max(jnp.abs(count_own * n_other - count_other * n_own), axis=1)
         return jnp.stack([jnp.max(own * best, axis=0), jnp.max((1 - own) * best, axis=0)])
 
     blocks = -(-n // block)

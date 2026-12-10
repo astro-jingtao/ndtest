@@ -110,13 +110,13 @@ The two statistics see an alternative through different quantities. The Kolmogor
 
 | Second sample | Kolmogorov–Smirnov test | Energy test |
 |---|---|---|
-| same as the first | 0.05 | 0.05 |
-| noise of y given x wider by 20% | 0.22 | 0.30 |
-| noise of y given x wider by 50% | 0.93 | 1.00 |
-| y shifted by 0.1 | 0.22 | 0.29 |
-| y shifted by 0.3 | 1.00 | 1.00 |
+| same as the first | 0.050 | 0.038 |
+| noise of y given x wider by 20% | 0.170 | 0.315 |
+| noise of y given x wider by 50% | 0.965 | 1.000 |
+| y shifted by 0.1 | 0.265 | 0.255 |
+| y shifted by 0.3 | 1.000 | 1.000 |
 
-Both tests reject in every pair when y is shifted by 0.3, and the energy test rejects more often in the three rows between, by 0.07 to 0.08. The spread of the features moves this balance. With the first feature a hundred times as wide as the second, on 200 pairs of samples of 400 points, a shift of 0.5 in the narrow feature is rejected by the Kolmogorov–Smirnov test in every pair and by the energy test in 0.05 of them, no more than under the null (0.03); with `scale=[0.01, 1]` the energy test rejects in every pair.
+Both tests reject in every pair when y is shifted by 0.3 and in almost every pair when the noise is 50% wider. The energy test rejects more often, 0.315 against 0.170, when the noise is 20% wider; for a shift of 0.1 the two rates are within one standard error of each other. The spread of the features moves this balance. With the first feature a hundred times as wide as the second, on 200 pairs of samples of 400 points, a shift of 0.5 in the narrow feature is rejected by the Kolmogorov–Smirnov test in every pair and by the energy test in 0.05 of them, no more than under the null (0.03); with `scale=[0.01, 1]` the energy test rejects in every pair.
 
 The definitions of the two statistics and their p-values are in [docs/ks_theory.md](docs/ks_theory.md) and [docs/energy_theory.md](docs/energy_theory.md).
 

@@ -292,7 +292,7 @@ class _Comparison(NamedTuple):
         n, dims = self.ranks.shape
         columns = self.labels.shape[1]
         orthants = work.products.shape[0]
-        n1, n2 = self.n1, n - self.n1
+        n1 = self.n1
         rows = last - first
         own = self.labels[first:last]
         # every matrix that enters a product is a contiguous buffer of the workspace: numpy
@@ -323,30 +323,15 @@ class _Comparison(NamedTuple):
             folded = folded.reshape(rows, -1, 2, 2**bit, columns + 1)
             folded[:, :, 0] -= folded[:, :, 1]
 
-        # Over n1 n2, the two terms of an origin in an orthant are
-        #   x + n_other * [the orthant is not the one of the origin]  and  -x + n_other * [it is],
-        # where x is first * n2 - second * n1 for an origin of the first sample and its negative
-        # for an origin of the second sample. The best of an origin is n_other plus the largest of
-        # the largest x of the other orthants, the largest -x of the other orthants minus n_other,
-        # x of the orthant of the origin minus n_other and -x of the orthant of the origin; the
-        # sample of the origin exchanges the two of each pair.
+        # Over n1 n2, the term of an origin in an orthant is |first * n - second * n1|: the
+        # absolute difference of the fractions of the two samples in that orthant. The origin
+        # lies in the orthant of the full mask and is counted there, as every point on a low edge
+        # of an orthant is.
         terms = work.terms[:rows]
         np.multiply(corner[:, :, :columns], n, out=terms)
         terms -= corner[:, :, columns:] * n1
-        largest, smallest, at_origin = (
-            terms[:, :-1].max(axis=1),
-            terms[:, :-1].min(axis=1),
-            terms[:, -1],
-        )
-        n_other = np.where(own, n2, n1)
-        best = n_other + np.maximum.reduce(
-            [
-                np.where(own, largest, -smallest),
-                np.where(own, -smallest, largest) - n_other,
-                np.where(own, at_origin, -at_origin) - n_other,
-                np.where(own, -at_origin, at_origin),
-            ]
-        )
+        np.abs(terms, out=terms)
+        best = terms.max(axis=1)
         return np.stack([(own * best).max(axis=0), ((1 - own) * best).max(axis=0)])
 
 
