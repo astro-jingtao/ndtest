@@ -19,10 +19,10 @@ import ndtest.energy_jax
 from ndtest.energy_jax import (
     _as_jax_float,
     _jax_cdist_sq,
-    _permutation_rows,
     energy_distance_jax,
     energynd2s_jax,
 )
+from ndtest.permutation_jax import _permutation_rows
 
 # float32 roundoff of the device: the energy distance is a small difference of large sums
 RTOL_JAX = 1e-3

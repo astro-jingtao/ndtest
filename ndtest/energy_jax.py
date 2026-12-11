@@ -25,6 +25,7 @@ from ndtest.energy import (
     _warn_if_flag_cannot_fire,
 )
 from ndtest.permutation import _fresh_seed
+from ndtest.permutation_jax import _permutation_rows
 
 __all__ = ["energy_distance_jax", "energynd2s_jax"]
 
@@ -110,24 +111,6 @@ def _relabelling_masks(n: int, nx: int, count: int, seed: int) -> jax.Array:
     points."""
     relabellings = _permutation_rows(jax.random.PRNGKey(seed), count, n)
     return (relabellings < nx).astype(jnp.float32)
-
-
-def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
-    """Rows ``first`` to ``first + draws - 1`` of the relabellings of `key`, an array of shape
-    `(draws, size)`: row ``p`` is a random permutation of `size` elements, the ranks of `size`
-    random keys of 32 bits that `jax.random` draws from ``fold_in(key, p)``, the same on every
-    device. On a CPU device numpy takes the ranks: its sort of the two 16-bit halves of a key
-    is more than ten times faster than the sort of XLA. Not for a jitted function, which
-    cannot leave the device."""
-    numbers = jnp.arange(first, first + draws)
-    keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key, numbers)
-    halves = jax.vmap(jax.random.bits, in_axes=(0, None, None), out_axes=1)(
-        keys, (2, size), jnp.uint16
-    )
-    order = halves[::-1]
-    if next(iter(order.devices())).platform == "cpu":
-        return jnp.asarray(np.lexsort(np.asarray(order), axis=-1))
-    return jnp.lexsort(order.astype(jnp.int32), axis=-1)
 
 
 def _energy_stats_from_left(

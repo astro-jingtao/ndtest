@@ -93,6 +93,7 @@ py.install_sources(
     'ndtest/energy.py',
     'ndtest/energy_jax.py',
     'ndtest/permutation.py',
+    'ndtest/permutation_jax.py',
   ],
   subdir: 'ndtest',
 )
