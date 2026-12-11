@@ -2,7 +2,7 @@
 
 A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)` is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return.
 
-The tests that use this module are :func:`ndtest.ksnd.ks2d2s`, :func:`ndtest.ksnd.ksnd2s` and :func:`ndtest.energy.energynd2s` on the CPU. The backends on a jax device draw their relabellings on the device.
+The tests that use this module are :func:`ndtest.ks.ks2d2s`, :func:`ndtest.ks.ksnd2s` and :func:`ndtest.energy.energynd2s` on the CPU. The backends on a jax device draw their relabellings on the device.
 """
 
 from __future__ import annotations

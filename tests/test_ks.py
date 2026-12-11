@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from scipy.stats import ks_2samp, kstwobign, pearsonr
 
-import ndtest.ksnd
-from ndtest.ksnd import (
+import ndtest.ks
+from ndtest.ks import (
     _eval3,
     _kernel3_numerators,
     _plan3,
@@ -217,7 +217,7 @@ class TestPValue:
         observed = round(d * 2 * len(x1) * len(x2))
         # one relabelling ties the observed statistic, two lie above it, three below it
         numerators = iter([observed, observed + 1, observed + 2, 0, 0, 0])
-        monkeypatch.setattr("ndtest.ksnd._relabeled_numerator", lambda *args: next(numerators))
+        monkeypatch.setattr("ndtest.ks._relabeled_numerator", lambda *args: next(numerators))
         _, p = ks2d2s(x1, y1, x2, y2, permutations=6, rng=0)
         assert p == (1 + 3) / 7
 
@@ -241,7 +241,7 @@ class TestPValue:
             backends.append(kwargs["backend"])
             return Parallel(**kwargs)
 
-        monkeypatch.setattr("ndtest.ksnd.Parallel", spy)
+        monkeypatch.setattr("ndtest.ks.Parallel", spy)
         ks2d2s(x1, y1, x2, y2, permutations=10, n_jobs=2, rng=0)
         assert backends == ["threading"]
 
@@ -345,8 +345,8 @@ class TestKsnd2s:
         x1, x2 = rng.normal(size=(300, 3)), rng.normal(size=(400, 3))
         expected = ksnd2s(x1, x2, permutations=50, rng=1)
         assert expected[1] > 1 / 51
-        monkeypatch.setattr("ndtest.ksnd._INDICATOR_ENTRIES", 7)
-        monkeypatch.setattr("ndtest.ksnd._COUNT_ENTRIES", 8)
+        monkeypatch.setattr("ndtest.ks._INDICATOR_ENTRIES", 7)
+        monkeypatch.setattr("ndtest.ks._COUNT_ENTRIES", 8)
         assert ksnd2s(x1, x2, permutations=50, rng=1) == expected
 
     def test_p_value_is_on_the_grid_of_its_count(self):
@@ -546,13 +546,13 @@ class TestKernel3Routing:
         x1, x2 = self.samples(np.random.default_rng(33), tie)
         expected = ksnd2s(x1, x2, permutations=40, rng=3)
         assert expected[1] < 1.0
-        monkeypatch.setattr(ndtest.ksnd, "_KERNEL3_POINTS", 2)
+        monkeypatch.setattr(ndtest.ks, "_KERNEL3_POINTS", 2)
         assert ksnd2s(x1, x2, permutations=40, rng=3) == expected
         assert ksnd2s(x1, x2, permutations=40, rng=3, n_jobs=2) == expected
         assert ksnd2s(x1, x2, permutations=0, rng=3)[0] == expected[0]
 
     def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self, monkeypatch):
-        monkeypatch.setattr(ndtest.ksnd, "_KERNEL3_POINTS", 2)
+        monkeypatch.setattr(ndtest.ks, "_KERNEL3_POINTS", 2)
         rng = np.random.default_rng(34)
         x1 = rng.integers(0, 4, size=(60, 3)).astype(float)
         x2 = rng.integers(0, 4, size=(80, 3)).astype(float) + 0.5
@@ -563,13 +563,13 @@ class TestKernel3Routing:
 
     def test_the_pooled_size_decides_the_route(self, monkeypatch):
         calls = []
-        original = ndtest.ksnd._plan3
+        original = ndtest.ks._plan3
 
         def spy(ranks):
             calls.append(len(ranks))
             return original(ranks)
 
-        monkeypatch.setattr(ndtest.ksnd, "_plan3", spy)
+        monkeypatch.setattr(ndtest.ks, "_plan3", spy)
         rng = np.random.default_rng(35)
         small = rng.normal(size=(2, 3)), rng.normal(size=(2, 3))
         large = rng.normal(size=(5000, 3)), rng.normal(size=(5000, 3))
@@ -585,7 +585,7 @@ class TestKernel3Routing:
         assert calls == [10_000]
 
     def test_zero_jobs_are_refused(self, monkeypatch):
-        monkeypatch.setattr(ndtest.ksnd, "_KERNEL3_POINTS", 2)
+        monkeypatch.setattr(ndtest.ks, "_KERNEL3_POINTS", 2)
         rng = np.random.default_rng(36)
         x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
         with pytest.raises(ValueError, match="non-zero"):

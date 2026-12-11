@@ -8,7 +8,7 @@ This package contains work that started from the two projects below and follows 
 - Copyright: Copyright (c) 2019 syrte
 - License: MIT
 
-The two-dimensional Kolmogorov-Smirnov test of this package started from the code of the project: `ndtest/ksnd.py` (`ks2d2s` with the analytic approximation of its p-value) and the kernel `maxdist` of `ndtest/maxdist.f90`.
+The two-dimensional Kolmogorov-Smirnov test of this package started from the code of the project: `ndtest/ks.py` (`ks2d2s` with the analytic approximation of its p-value) and the kernel `maxdist` of `ndtest/maxdist.f90`.
 
 ## pted
 

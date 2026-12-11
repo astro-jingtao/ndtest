@@ -7,9 +7,9 @@ jax = pytest.importorskip("jax")
 import jax.numpy as jnp
 
 from ndtest.energy_jax import _permutation_rows as _energy_permutation_rows
+from ndtest.ks import _product_numerators, _ranks, ks2d2s, ksnd2s
 import ndtest.ks_jax
 from ndtest.ks_jax import _permutation_rows, ksnd2s_jax
-from ndtest.ksnd import _product_numerators, _ranks, ks2d2s, ksnd2s
 
 
 def sample(rng, n, dims, center=0.0, tie=False):

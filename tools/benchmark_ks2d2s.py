@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-from ndtest.ksnd import _product_numerators, _ranks, _split_labels, ks2d2s, ksnd2s, maxdist_wrapper
+from ndtest.ks import _product_numerators, _ranks, _split_labels, ks2d2s, ksnd2s, maxdist_wrapper
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:

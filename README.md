@@ -15,7 +15,7 @@ Each test function returns the statistic and a p-value; a small p-value means th
 
 ```python
 import numpy as np
-from ndtest.ksnd import ks2d2s
+from ndtest.ks import ks2d2s
 
 rng = np.random.default_rng(0)
 x1, y1 = rng.normal(size=(2, 1000))
@@ -29,7 +29,7 @@ It takes the coordinates of the two samples and returns the statistic `D`, compu
 
 ```python
 import numpy as np
-from ndtest.ksnd import ksnd2s
+from ndtest.ks import ksnd2s
 
 rng = np.random.default_rng(0)
 x1 = rng.normal(size=(1000, 3))

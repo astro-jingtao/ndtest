@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike
 
-from ndtest.ksnd import _analytic_p_value, _as_samples, _ranks
+from ndtest.ks import _analytic_p_value, _as_samples, _ranks
 from ndtest.permutation import _fresh_seed, _p_value
 
 __all__ = ["ksnd2s_jax"]
@@ -26,7 +26,7 @@ def ksnd2s_jax(
 ) -> tuple[np.floating, np.floating]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions, on a jax device.
 
-    The statistic is the one of :func:`ndtest.ksnd.ks2d2s` in any number of dimensions: at
+    The statistic is the one of :func:`ndtest.ks.ks2d2s` in any number of dimensions: at
     every point of each sample the space is cut into the 2^d orthants and the fractions of
     both samples in each orthant are compared. The points are compared through their ranks
     along every dimension, which are computed on the host in double precision, so in two
@@ -39,7 +39,7 @@ def ksnd2s_jax(
         different sizes.
     permutations : None or int
         Number of random relabellings of the pooled sample that estimate the p-value, as in
-        :func:`ndtest.ksnd.ks2d2s`. If None, the analytic approximation is used, which
+        :func:`ndtest.ks.ks2d2s`. If None, the analytic approximation is used, which
         exists for two dimensions only.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
