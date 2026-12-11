@@ -220,9 +220,11 @@ def ksnd2s(
     -----
     All routes return the same statistic: the points are compared through their ranks, and
     the statistic is the whole number over `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax`
-    returns on a jax device. The matrix-product route grows with the square of the size of
-    the pooled sample; the origins are walked in blocks, so the memory is that of one block
-    per job whatever the sample.
+    returns on a jax device. Sub-quadratic Fortran kernels are implemented for two dimensions
+    (`n log n`) and three dimensions (`n log^2 n`); other dimensions use the matrix-product
+    route, whose time grows with the square of the size of the pooled sample. The origins are
+    walked in blocks, so the memory of the matrix-product route is that of one block per job
+    whatever the sample.
 
     Raises
     ------
