@@ -17,7 +17,7 @@
 - Python 3.15 is supported: `pyproject.toml` declares it, the README lists it and the CI matrix tests it on Linux, macOS and Windows.
 - `ks2d2s` takes the keyword argument `backend`, the joblib backend that runs the relabellings when `n_jobs` is not 1. It is `"threading"` by default: the relabellings run in threads of the calling process and start no worker processes, and the Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time. With `permutations=100` and `n_jobs=2`, 10,000 points per sample take 0.12 s, against 0.8 s with processes (`backend="loky"`), which pay the start-up of their workers. `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
 - `docs/ks_theory.md` and `docs/energy_theory.md` state the theory of the two tests. The first gives the definition of the Kolmogorov-Smirnov statistic in several dimensions, what it detects and its analytic and permutation p-values. The second gives the energy distance, the permutation test in one and two tails, and the closed-form null with its three laws, each with its measured calibration and cost. The README links both and compares the two tests on one design.
-- `THIRD_PARTY_NOTICES.md` names the two projects the package started from, syrte/ndtest and pted, with their copyright lines and the MIT license. It ships next to `LICENSE`, and the README names both projects in its acknowledgements.
+- `THIRD_PARTY_NOTICES.md` names the two third-party projects credited by the package, syrte/ndtest and pted, with their copyright lines and the MIT license. It ships next to `LICENSE`, and the README names both projects in its acknowledgements.
 
 ### Changed
 

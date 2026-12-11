@@ -1,6 +1,6 @@
 # Third-party notices
 
-This package contains work that started from the two projects below and follows one of them. Both are distributed under the MIT License, whose text stands at the end of this file.
+This package started from the first project below and follows the second. Both are distributed under the MIT License, whose text stands at the end of this file.
 
 ## ndtest
 
