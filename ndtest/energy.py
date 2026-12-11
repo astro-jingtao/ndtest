@@ -626,9 +626,12 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     mask with that matrix. Small p-values mean that the two samples are significantly
     different. The test is one-tailed by default; when ``two_tailed=True`` the p-value doubles
     the smaller tail and an ``overfit`` flag reports a statistic in the lower tail at level
-    ``alpha``. With ``chunk_size`` and ``chunk_iter`` every distance is estimated on random
-    sub-samples, at the cost ``O(chunk_size^2 * chunk_iter)`` instead of the square of the
-    pooled size, and the test stays exact. With ``permutations=None`` no relabelling is
+    ``alpha``. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
+    estimate instead of the energy distance of the whole samples: each statistic, the
+    observed one and that of every relabelling, is the average of ``chunk_iter`` energy
+    distances, each between random sub-samples of ``chunk_size`` points of the two samples.
+    One estimate costs ``O(chunk_size^2 * chunk_iter)`` instead of the square of the pooled
+    size, and the test stays exact. With ``permutations=None`` no relabelling is
     drawn: the p-value is that of the closed-form null of the statistic, whose exact mean
     and standard deviation and whose law come from the spectrum of the centred pooled
     distance matrix (:func:`energy_null`); it has no floor and it is not exact at any
@@ -652,8 +655,15 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         Positive per-feature multipliers ``(D,)`` applied before the distances, or
         ``'unit_variance'`` (pooled inverse std; permutation-invariant).
     chunk_size, chunk_iter : int or None, optional
-        Sub-sample size and draw count for chunked estimation (provide both or
-        neither, both positive).
+        The Monte Carlo estimation of every statistic, for samples too large for the
+        pooled distance matrix (provide both or neither, both positive). Each statistic,
+        the observed one and that of every relabelling, is the average of ``chunk_iter``
+        energy distances, each between two random sub-samples of ``chunk_size`` points,
+        drawn without replacement, one from each sample; a sub-sample is the whole sample
+        when ``chunk_size`` exceeds its size. The estimate is biased upwards by about
+        ``(E|x - x'| + E|y - y'|) / chunk_size``, which ``chunk_iter`` does not reduce; the
+        test stays exact because every statistic is estimated the same way. None computes
+        the statistics on the whole samples.
     two_tailed : bool, default=False
         Return two-tailed p-value and lower-tail ``overfit`` flag.
     alpha : float, default=0.05
@@ -666,7 +676,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     Returns
     -------
     test_stat : float
-        Energy distance between ``x1`` and ``x2``.
+        Energy distance between ``x1`` and ``x2``, or its Monte Carlo estimate with the
+        chunk options.
     p_value : float
         One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
         p-value of the closed-form null.

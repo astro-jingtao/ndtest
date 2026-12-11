@@ -705,6 +705,28 @@ class TestEnergyTestChunked:
         )
         assert p_shift < 0.05
 
+    def test_chunk_estimate_expectation_carries_the_self_pairs(self, energy_samples):
+        # A sub-sample of c points counts the zero distance of a point to itself among its
+        # c^2 pairs, while the distance between two sub-samples does not: the expectation of
+        # an estimate over every pair of sub-samples is the whole-sample energy distance
+        # plus a share of the two mean distances within the samples, the bias of the mode
+        x1, x2 = energy_samples(n_x=6, n_y=5, shift=0.3)
+        c = 3
+        d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
+        e_xx = d[:6, :6].mean()
+        e_yy = d[6:, 6:].mean()
+        estimates = [
+            energy_distance(x1[list(a)], x2[list(b)])
+            for a in itertools.combinations(range(6), c)
+            for b in itertools.combinations(range(5), c)
+        ]
+        share_xx = 1 - (c - 1) / c * 6 / (6 - 1)
+        share_yy = 1 - (c - 1) / c * 5 / (5 - 1)
+        expected = energy_distance(x1, x2) + e_xx * share_xx + e_yy * share_yy
+        assert share_xx > 0
+        assert share_yy > 0
+        assert np.mean(estimates) == pytest.approx(expected, rel=1e-12, abs=1e-12)
+
     def test_chunk_deterministic_given_rng(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
         res1 = energynd2s(

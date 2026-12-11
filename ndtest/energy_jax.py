@@ -457,8 +457,12 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         of being held whole on the device. The chunked mode holds none of it, and the
         quadratic law needs all of it.
     chunk_size, chunk_iter : int or None, optional
-        Sub-sample size and draw count of the chunked estimation, as in
-        :func:`ndtest.energy.energynd2s` (provide both or neither, both positive).
+        The Monte Carlo estimation of every statistic, as in
+        :func:`ndtest.energy.energynd2s` (provide both or neither, both positive): each
+        statistic, the observed one and that of every relabelling, is the average of
+        ``chunk_iter`` energy distances, each between random sub-samples of ``chunk_size``
+        points of the two samples, drawn without replacement. No pooled distance matrix
+        is built.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
         None is ``'three_moment'``. With a number of relabellings it must be left None.
@@ -466,7 +470,8 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     Returns
     -------
     test_stat : float
-        Energy distance between ``x1`` and ``x2``.
+        Energy distance between ``x1`` and ``x2``, or its Monte Carlo estimate with the
+        chunk options.
     p_value : float
         One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
         p-value of the closed-form null.
