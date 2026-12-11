@@ -118,11 +118,11 @@ In every row $\varepsilon$ is standard normal. What the table says.
 
 The times below are those of `energy_null` on two samples of standard normal points in three dimensions, the second shifted by 0.1 in every coordinate, on the CPU described in the [README](../README.md#performance) with Python 3.9 and numpy 2.0.2: the smallest of three calls.
 
-| Points per sample | Rank-one law | Three-moment law | Quadratic law |
-|---|---|---|---|
-| 1,000 | 65 ms | 0.15 s | 0.60 s |
-| 2,000 | 0.29 s | 0.52 s | 2.2 s |
-| 5,000 | 1.8 s | 3.4 s | 23 s |
+| Dimensions | Points per sample | Rank-one law | Three-moment law | Quadratic law |
+|---|---|---|---|---|
+| 3 | 1,000 | 65 ms | 0.15 s | 0.60 s |
+| 3 | 2,000 | 0.29 s | 0.52 s | 2.2 s |
+| 3 | 5,000 | 1.8 s | 3.4 s | 23 s |
 
 The rank-one law needs the pooled distance matrix and three sums of it. The three-moment law adds one matrix product, 80 ms, 0.23 s and 1.6 s at the three sizes. The quadratic law adds the eigendecomposition, 0.35 s, 1.4 s and 20 s, and the inversion, 0.12 s, 0.25 s and 0.81 s.
 
