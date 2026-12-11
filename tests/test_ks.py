@@ -591,6 +591,101 @@ class TestKernel3Routing:
         with pytest.raises(ValueError, match="non-zero"):
             ksnd2s(x1, x2, permutations=5, rng=0, n_jobs=0)
 
+    def test_statistic_alone_takes_the_kernel_below_the_threshold(self, monkeypatch):
+        calls = []
+        original = ndtest.ks._plan3
+
+        def spy(ranks):
+            calls.append(len(ranks))
+            return original(ranks)
+
+        monkeypatch.setattr(ndtest.ks, "_plan3", spy)
+        rng = np.random.default_rng(37)
+        x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(50, 3)) + 0.2
+        got = ksnd2s(x1, x2, permutations=0)
+        assert calls == [90]
+        assert got == ksnd2s(x1, x2, permutations=0, method="matmul")
+
+
+class TestMethod:
+    """Explicit selection of the kernel or matrix-product route in `ksnd2s`."""
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_two_dimensions_matmul_agrees_with_kernel(self, tie):
+        rng = np.random.default_rng(38)
+        if tie:
+            x1, x2 = tied_sample(rng, 80), tied_sample(rng, 100)
+        else:
+            x1, x2 = sample(rng, 80), sample(rng, 100)
+        x1, x2 = np.column_stack(x1), np.column_stack(x2)
+        d_k, p_k = ksnd2s(x1, x2, method="kernel")
+        d_m, p_m = ksnd2s(x1, x2, method="matmul")
+        assert d_m == pytest.approx(d_k, rel=1e-12)
+        assert p_m == pytest.approx(p_k, rel=1e-12)
+        res_k = ksnd2s(x1, x2, permutations=40, rng=7, method="kernel")
+        res_m = ksnd2s(x1, x2, permutations=40, rng=7, method="matmul")
+        assert res_m[0] == pytest.approx(res_k[0], rel=1e-12)
+        assert res_m[1] == res_k[1]
+
+    def test_two_dimensions_matmul_bypasses_the_fortran_kernel(self, monkeypatch):
+        rng = np.random.default_rng(39)
+        x1, x2 = rng.normal(size=(40, 2)), rng.normal(size=(50, 2))
+        monkeypatch.setattr(
+            ndtest.ks,
+            "avgmaxdist",
+            lambda *args: pytest.fail("method='matmul' called avgmaxdist"),
+        )
+        d, p = ksnd2s(x1, x2, permutations=10, rng=0, method="matmul")
+        assert 0 <= d <= 1
+        assert 1 / 11 <= p <= 1
+
+    def test_three_dimensions_kernel_and_matmul_override_auto(self, monkeypatch):
+        plan_calls = []
+        matmul_calls = []
+        orig_plan = ndtest.ks._plan3
+        orig_matmul = ndtest.ks._product_numerators
+
+        def spy_plan(ranks):
+            plan_calls.append(len(ranks))
+            return orig_plan(ranks)
+
+        def spy_matmul(*args, **kwargs):
+            matmul_calls.append(len(args[0]))
+            return orig_matmul(*args, **kwargs)
+
+        monkeypatch.setattr(ndtest.ks, "_plan3", spy_plan)
+        monkeypatch.setattr(ndtest.ks, "_product_numerators", spy_matmul)
+        rng = np.random.default_rng(40)
+        small = rng.normal(size=(40, 3)), rng.normal(size=(50, 3)) + 0.2
+        res_k = ksnd2s(*small, permutations=20, rng=3, method="kernel")
+        assert plan_calls == [90]
+        assert matmul_calls == []
+        res_m = ksnd2s(*small, permutations=20, rng=3, method="matmul")
+        assert matmul_calls == [90]
+        assert res_k == res_m
+        # method='matmul' also overrides the size threshold and permutations=0
+        monkeypatch.setattr(ndtest.ks, "_KERNEL3_POINTS", 10)
+        res_m0 = ksnd2s(*small, permutations=0, method="matmul")
+        assert matmul_calls == [90, 90]
+        assert res_m0[0] == res_k[0]
+        assert plan_calls == [90]
+
+    @pytest.mark.parametrize("dims", [1, 4])
+    def test_kernel_is_refused_outside_two_and_three_dimensions(self, dims):
+        rng = np.random.default_rng(41)
+        x1, x2 = rng.normal(size=(20, dims)), rng.normal(size=(20, dims))
+        with pytest.raises(ValueError, match="two and three dimensions only"):
+            ksnd2s(x1, x2, permutations=5, rng=0, method="kernel")
+        assert ksnd2s(x1, x2, permutations=5, rng=0, method="matmul") == ksnd2s(
+            x1, x2, permutations=5, rng=0, method="auto"
+        )
+
+    def test_unknown_method_is_refused(self):
+        rng = np.random.default_rng(42)
+        x1, x2 = rng.normal(size=(20, 3)), rng.normal(size=(20, 3))
+        with pytest.raises(ValueError, match="method must be one of"):
+            ksnd2s(x1, x2, permutations=5, rng=0, method="sweep")
+
 
 class TestSplitLabels:
     def test_a_relabelling_is_the_first_n1_entries_of_one_permutation(self):

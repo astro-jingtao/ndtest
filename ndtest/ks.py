@@ -35,9 +35,32 @@ _INDICATOR_ENTRIES = 15 * 2**20
 _COUNT_ENTRIES = 2**19
 
 # In three dimensions a pooled sample of at least this many points goes to the kernel of
-# `maxdist.f90`, whose time grows with n log^2 n; below, the matrix products are faster,
-# and they are the only route in another number of dimensions than two and three.
+# `maxdist.f90`, whose time grows with n log^2 n; below, the matrix products are faster when
+# relabellings are asked, whereas `permutations=0` takes the kernel at every size. Matrix
+# products are the only route outside two and three dimensions.
 _KERNEL3_POINTS = 2**13
+
+_METHODS = ("auto", "kernel", "matmul")
+
+
+def _resolve_method(method: str, dims: int, n: int, permutations: int | None) -> str:
+    """Resolve `method` to `"kernel"` or `"matmul"` for `dims` dimensions and `n` pooled points."""
+    if method not in _METHODS:
+        raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
+    if method == "kernel":
+        if dims not in (2, 3):
+            raise ValueError(
+                f"method='kernel' is available in two and three dimensions only, not {dims}; "
+                "use method='auto' or method='matmul'"
+            )
+        return "kernel"
+    if method == "matmul":
+        return "matmul"
+    if dims == 2:
+        return "kernel"
+    if dims == 3 and (n >= _KERNEL3_POINTS or permutations == 0):
+        return "kernel"
+    return "matmul"
 
 
 def ks2d2s(
@@ -148,14 +171,17 @@ def ksnd2s(
     n_jobs: int = 1,
     rng: np.random.Generator | int | None = None,
     backend: str | None = "threading",
+    method: str = "auto",
 ) -> tuple[np.floating, np.floating]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions.
 
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
     both samples in each orthant are compared: the statistic of :func:`ks2d2s` in d
-    dimensions. In two dimensions the Fortran kernel computes it. In more, every pooled point
-    is compared with every other once, and the counts of a split are matrix products of the
-    0/1 comparison matrices with the labels of the split.
+    dimensions. Two dimensions have a linearithmic Fortran kernel, and three dimensions a
+    Fortran kernel whose time grows with n log^2 n; everywhere else, and in three dimensions
+    below 8,192 pooled points when relabellings are asked, every pooled point is compared with
+    every other once and the counts of every split are matrix products of the 0/1 comparison
+    matrices with the labels.
 
     Parameters
     ----------
@@ -168,14 +194,20 @@ def ksnd2s(
         0 returns the statistic with a p-value of 1. If None, the analytic approximation is
         used, which exists for two dimensions only.
     n_jobs : int, optional
-        The number of jobs. In two dimensions each job runs relabellings; in more, each job
-        walks a contiguous range of the pooled points, for the observed split and every
-        relabelling together. If -1, all CPUs are used.
+        The number of jobs. With the kernels each job runs relabellings; with the matrix
+        products each job walks a contiguous range of the pooled points, for the observed
+        split and every relabelling together. If -1, all CPUs are used.
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
         takes one: a seed or a generator.
     backend : str, optional
         The joblib backend that runs the jobs when `n_jobs` is not 1, as in :func:`ks2d2s`.
+    method : {'auto', 'kernel', 'matmul'}, optional
+        Route that computes the statistic. `"auto"` (the default) uses the Fortran kernel in
+        two dimensions, the three-dimensional Fortran kernel in three dimensions when the
+        pooled sample holds at least 8,192 points or `permutations` is 0, and matrix products
+        everywhere else. `"kernel"` forces the Fortran kernel (available in two and three
+        dimensions only). `"matmul"` forces the matrix products in any number of dimensions.
 
     Returns
     -------
@@ -186,28 +218,38 @@ def ksnd2s(
 
     Notes
     -----
-    The time of the test in more than two dimensions grows with the square of the size of the
-    pooled sample: the comparisons of the pooled points are made once, and the counts of the
-    observed split and of every relabelling are matrix products of these matrices. The points
-    are walked in blocks, so the memory is that of one block per job whatever the sample. The
-    points are compared through their ranks, and the statistic is the whole number over
-    `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax` returns on a jax device.
+    All routes return the same statistic: the points are compared through their ranks, and
+    the statistic is the whole number over `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax`
+    returns on a jax device. The matrix-product route grows with the square of the size of
+    the pooled sample; the origins are walked in blocks, so the memory is that of one block
+    per job whatever the sample.
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
-        empty or holds a value that is not finite, `permutations` is None for a number
-        of dimensions other than two, or `n_jobs` is 0.
+        empty or holds a value that is not finite, `permutations` is None for a number of
+        dimensions other than two, `n_jobs` is 0, `method` is not one of `'auto'`,
+        `'kernel'`, `'matmul'`, or `method='kernel'` is requested outside two and three
+        dimensions.
 
     References
     ----------
     Fasano, G. and Franceschini, A. 1987, A Multidimensional Version of the Kolmogorov-Smirnov Test, MNRAS, 225, 155-170
 
     """
+    if method not in _METHODS:
+        raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
-    if x1.shape[1] == 2:
+    dims = x1.shape[1]
+    if permutations is None and dims != 2:
+        raise ValueError(
+            "the analytic approximation of the p-value exists for two dimensions only; "
+            "give a number of permutations"
+        )
+    route = _resolve_method(method, dims, n1 + n2, permutations)
+    if dims == 2 and route == "kernel":
         D = avgmaxdist(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
         if permutations is None:
             return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
@@ -216,14 +258,9 @@ def ksnd2s(
         return D, _relabelling_p_value(
             pooled, observed, permutations, n_jobs=n_jobs, rng=rng, backend=backend
         )
-    if permutations is None:
-        raise ValueError(
-            "the analytic approximation of the p-value exists for two dimensions only; "
-            "give a number of permutations"
-        )
     labels = _split_labels(n1, n2, permutations, rng)
     ranks = _ranks(x1, x2)
-    if x1.shape[1] == 3 and len(ranks) >= _KERNEL3_POINTS:
+    if route == "kernel":
         numerators = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend)
     else:
         numerators = np.asarray(
@@ -232,6 +269,8 @@ def ksnd2s(
         )
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
+    if permutations is None:
+        return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
     count = np.sum(total[1:] >= total[0])
     return D, np.float64(_p_value(int(count), permutations))
 
