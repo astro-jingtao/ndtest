@@ -1,23 +1,25 @@
 """Measure the running time of the energy test.
 
-Two samples of `--n` standard normal points in `--dims` dimensions are drawn; the second one
-is shifted by 0.1 along every coordinate. The script times `energy_distance`, one call of
-`energynd2s` with `--permutations` relabellings and one of `energy_null` with the default
-law; with `--chunk` the chunked test on sub-samples of `--chunk` points instead of the
-three. With `--jax` it also times the jax backend: the same calls, and with the test on the
-whole samples its closed-form p-value, each also with `--batch-size` when it is given.
+For each size in `--n`, two samples of that many standard normal points in `--dims` dimensions
+are drawn; the second one is shifted by 0.1 along every coordinate. The script times
+`energy_distance`, one call of `energynd2s` with `--permutations` relabellings and one of
+`energy_null` with `--law`; with `--chunk` the chunked test on sub-samples of `--chunk` points
+(`--chunk-iter` draws) instead of the three. With `--jax` (or `--jax-only`) it also times the
+jax backend on `--device`: the same calls, and with the test on the whole samples its
+closed-form p-value, each also with `--batch-size` when it is given.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+import os
 import statistics
 import time
 
 import numpy as np
 
-from ndtest.energy import energy_distance, energy_null, energynd2s
+from ndtest.energy import NULL_LAWS, energy_distance, energy_null, energynd2s
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -46,38 +48,45 @@ def per_call_ms(
     return min(times), statistics.median(times)
 
 
-def measurements(
+def cpu_measurements(
     args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray
 ) -> list[tuple[str, Callable[[], object]]]:
-    """Return the label and the call of every measurement of the run.
-
-    The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of
-    points; `--chunk` measures the chunked test alone, which does not.
-    """
+    """Return the label and call of every CPU (numpy) measurement."""
     if args.chunk > 0:
-        rows = [
+        return [
             (
                 f"energynd2s chunk={args.chunk}",
                 lambda: energynd2s(
-                    x1, x2, permutations=args.permutations, chunk_size=args.chunk, chunk_iter=10
+                    x1,
+                    x2,
+                    permutations=args.permutations,
+                    chunk_size=args.chunk,
+                    chunk_iter=args.chunk_iter,
                 ),
             )
         ]
-    else:
-        rows = [
-            ("energy_distance", lambda: energy_distance(x1, x2)),
-            (
-                f"energynd2s permutations={args.permutations}",
-                lambda: energynd2s(x1, x2, permutations=args.permutations),
-            ),
-            ("energy_null", lambda: energy_null(x1, x2)),
-        ]
-    if not args.jax:
-        return rows
-    from ndtest.energy_jax import energynd2s_jax  # noqa: PLC0415 - optional dependency
+    return [
+        ("energy_distance", lambda: energy_distance(x1, x2)),
+        (
+            f"energynd2s permutations={args.permutations}",
+            lambda: energynd2s(x1, x2, permutations=args.permutations),
+        ),
+        (
+            f"energy_null law={args.law}",
+            lambda: energy_null(x1, x2, law=args.law),
+        ),
+    ]
 
+
+def jax_measurements(
+    args: argparse.Namespace,
+    x1: np.ndarray,
+    x2: np.ndarray,
+    energynd2s_jax: Callable[..., object],
+) -> list[tuple[str, Callable[[], object]]]:
+    """Return the label and call of every jax-device measurement."""
     if args.chunk > 0:
-        rows.append(
+        return [
             (
                 f"energynd2s_jax chunk={args.chunk}",
                 lambda: energynd2s_jax(
@@ -86,11 +95,11 @@ def measurements(
                     permutations=args.permutations,
                     seed=0,
                     chunk_size=args.chunk,
-                    chunk_iter=10,
+                    chunk_iter=args.chunk_iter,
                 ),
             )
-        )
-        return rows
+        ]
+    rows: list[tuple[str, Callable[[], object]]] = []
     blocked = [None] if args.batch_size == 0 else [None, args.batch_size]
     for batch_size in blocked:
         suffix = "" if batch_size is None else f" batch_size={batch_size}"
@@ -102,34 +111,76 @@ def measurements(
                 ),
             )
         )
-        rows.append(
-            (
-                f"energynd2s_jax closed-form p-value{suffix}",
-                lambda size=batch_size: energynd2s_jax(x1, x2, permutations=None, batch_size=size),
+        if batch_size is None or args.law != "quadratic":
+            rows.append(
+                (
+                    f"energynd2s_jax closed-form ({args.law}){suffix}",
+                    lambda size=batch_size: energynd2s_jax(
+                        x1, x2, permutations=None, law=args.law, batch_size=size
+                    ),
+                )
             )
-        )
     return rows
 
 
-def main() -> None:
-    """Run the timing for the requested sample size."""
+def parse_args() -> argparse.Namespace:
+    """Parse command-line options for the energy-test benchmark."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--n", type=int, default=1_000, help="points per sample")
+    parser.add_argument("--n", type=int, nargs="+", default=[1_000], help="points per sample")
     parser.add_argument("--dims", type=int, default=3, help="number of dimensions")
     parser.add_argument("--repeats", type=int, default=7, help="timed batches per measurement")
     parser.add_argument("--seed", type=int, default=0, help="seed of the sample generation")
     parser.add_argument("--permutations", type=int, default=200, help="relabellings of the test")
     parser.add_argument("--chunk", type=int, default=0, help="sub-sample size of the chunked test")
     parser.add_argument(
+        "--chunk-iter", type=int, default=10, help="sub-sample draws per chunked estimate"
+    )
+    parser.add_argument(
+        "--law",
+        choices=NULL_LAWS,
+        default="three_moment",
+        help="closed-form null law to time",
+    )
+    parser.add_argument(
         "--batch-size", type=int, default=0, help="with --jax, also the row blocks of the device"
     )
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
+    parser.add_argument("--jax-only", action="store_true", help="time the jax backend only")
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "gpu"),
+        default=None,
+        help="jax platform to select when timing the jax backend",
+    )
     args = parser.parse_args()
+    if args.jax_only:
+        args.jax = True
+    return args
 
-    x1, x2 = samples(args.n, args.dims, args.seed)
-    for label, func in measurements(args, x1, x2):
-        smallest, median = per_call_ms(func, args.repeats)
-        print(f"{label:48s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
+
+def main() -> None:
+    """Run the timing for every requested sample size."""
+    args = parse_args()
+    energynd2s_jax = None
+    if args.jax:
+        if args.device is not None:
+            os.environ["JAX_PLATFORMS"] = args.device
+        from ndtest import energy_jax  # noqa: PLC0415 - optional dependency
+
+        print(f"jax devices: {energy_jax.jax.devices()}", flush=True)
+        energynd2s_jax = energy_jax.energynd2s_jax
+
+    for n in args.n:
+        x1, x2 = samples(n, args.dims, args.seed)
+        rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
+        if energynd2s_jax is not None:
+            rows += jax_measurements(args, x1, x2, energynd2s_jax)
+        for label, func in rows:
+            smallest, median = per_call_ms(func, args.repeats)
+            print(
+                f"{label:48s} d={args.dims} n={n}: min {smallest:.2f} ms, median {median:.2f} ms",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

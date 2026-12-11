@@ -115,7 +115,7 @@ On a Tesla V100, in the job of 20 cores of that CPU described under Performance,
 | 3          | 2,000             | 4.9 ms           | 11 ms               |
 | 3          | 5,000             | 9.5 ms           | 0.16 s              |
 
-With `batch_size=2000` the device on the CPU takes 19 ms, 60 ms and 0.26 s for the 200 relabellings at the three sizes of the table of the whole samples, and 39 ms, 0.20 s and 1.6 s for the closed-form p-value. `--chunk 500` times the chunked test instead of the tests on the whole samples, `--jax` adds the jax backend, with its closed-form p-value on the whole samples and its chunked test with `--chunk`, and `--batch-size` the device with row blocks.
+With `batch_size=2000` the device on the CPU takes 19 ms, 60 ms and 0.26 s for the 200 relabellings at the three sizes of the table of the whole samples, and 39 ms, 0.20 s and 1.6 s for the closed-form p-value. To measure on your machine, install the package and run `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` for the whole-sample tables (add `--device cpu` or `--device gpu`, `--jax-only`, `--law`, or `--batch-size 2000`), and `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5` for the chunked table.
 
 ## Kolmogorov–Smirnov test or energy test
 
@@ -199,7 +199,7 @@ The statistic alone runs the kernel at every size; with relabellings, the first 
 
 The rows up to 10,000 points per sample of both tables are the minima of 3 calls on the CPU above, with jax 0.4.30 on the device; the row of 50,000 points and the columns of the V100 are the minima of 5 batches of one job of 20 cores of that CPU and a Tesla V100 (jax 0.4.30 for CUDA 12). On the device the time grows with the square of the size of the pooled sample. At 50,000 points per sample, the largest size measured, the V100 returns the permutation p-value of 200 relabellings in less time than the CPU with four jobs, 3.3 s against 4.4 s, and the statistic alone in more, 1.0 s against 0.44 s. The first call in a process also compiles the kernel for the device: about 2 s more for `ksnd2s_jax` and for `energynd2s_jax` at 1,000 points per sample on the V100.
 
-To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 10000`; `--permutations 100` adds the permutation p-value, `--n-jobs 4` the same call with four jobs, `--dims 3` leaves two dimensions, `--jax` adds `ksnd2s_jax`, and `--generic` in two dimensions the matrix products that the Fortran kernel replaces there.
+To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 1000 5000 10000 20000 50000 100000` for the two-dimensional table, `python tools/benchmark_ks2d2s.py --n 10000 50000 --permutations 100 --n-jobs 2 4` for the worker table (add `--backend loky` for processes), or `python tools/benchmark_ks2d2s.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` for the three-dimensional tables (add `--device cpu` or `--device gpu`, `--jax-only`, or `--generic` in two dimensions to time `ksnd2s(..., method="matmul")`).
 
 ## Development
 

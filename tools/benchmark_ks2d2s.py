@@ -1,26 +1,27 @@
 """Measure the running time of the Kolmogorov-Smirnov tests of the package.
 
-Two samples of `--n` points in `--dims` dimensions are drawn. Sample 1 has independent
-standard normal coordinates and in sample 2 the last coordinate is the sum of the first
-and standard normal noise. In two dimensions the script times one evaluation of the
-statistic in one direction and one call of `ks2d2s` with its analytic p-value; in another
-number of dimensions one call of `ksnd2s` that returns the statistic alone. With
-`--permutations N` also one call with the permutation p-value of N relabellings, with
-`--n-jobs J` the same call with J jobs, and with `--jax` the same calls on a jax device.
-With `--generic` in two dimensions also the matrix products that `ksnd2s` uses in another
-number of dimensions, on the same samples.
+For each size in `--n`, two samples of that many points in `--dims` dimensions are drawn.
+Sample 1 has independent standard normal coordinates and in sample 2 the last coordinate is
+the sum of the first and standard normal noise. In two dimensions the script times one
+evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic
+p-value; in another number of dimensions one call of `ksnd2s` that returns the statistic
+alone. With `--permutations N` also one call with the permutation p-value of N relabellings,
+with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the same
+calls on a jax device (`--device cpu` or `--device gpu`). With `--generic` in two dimensions
+also the matrix-product route (`ksnd2s(..., method="matmul")`) on the same samples.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+import os
 import statistics
 import time
 
 import numpy as np
 
-from ndtest.ks import _product_numerators, _ranks, _split_labels, ks2d2s, ksnd2s, maxdist_wrapper
+from ndtest.ks import ks2d2s, ksnd2s, maxdist_wrapper
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -55,18 +56,24 @@ def per_call_ms(
 def relabelling_rows(
     args: argparse.Namespace, name: str, call: Callable[[int, int], object]
 ) -> list[tuple[str, Callable[[], object]]]:
-    """Return the rows of the permutation p-value: with one job, and with `--n-jobs` jobs."""
-    rows = [(f"{name} permutations={args.permutations}", lambda: call(args.permutations, 1))]
-    if args.n_jobs != 1:
-        label = f"{name} permutations={args.permutations} n_jobs={args.n_jobs}"
-        rows.append((label, lambda: call(args.permutations, args.n_jobs)))
+    """Return the rows of the permutation p-value for every job count in `--n-jobs`."""
+    counts = [1] + [j for j in args.n_jobs if j != 1]
+    rows: list[tuple[str, Callable[[], object]]] = []
+    for jobs in counts:
+        suffix = "" if jobs == 1 else f" n_jobs={jobs}"
+        rows.append(
+            (
+                f"{name} permutations={args.permutations}{suffix}",
+                lambda j=jobs: call(args.permutations, j),
+            )
+        )
     return rows
 
 
-def measurements(
+def cpu_measurements(
     args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray
 ) -> list[tuple[str, Callable[[], object]]]:
-    """Return the label and the call of every measurement of the run."""
+    """Return the label and call of every CPU (numpy/Fortran) measurement."""
     if args.dims == 2:
         coordinates = x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1]
         rows = [
@@ -78,71 +85,115 @@ def measurements(
                 args,
                 "ks2d2s",
                 lambda permutations, n_jobs: ks2d2s(
-                    *coordinates, permutations=permutations, n_jobs=n_jobs
+                    *coordinates,
+                    permutations=permutations,
+                    n_jobs=n_jobs,
+                    backend=args.backend,
                 ),
             )
         if args.generic:
-            n = len(x1)
-            labels = _split_labels(n, n, args.permutations, None)
+            perms = max(0, args.permutations)
             rows.append(
                 (
                     "ksnd2s, matrix products",
-                    lambda: _product_numerators(
-                        _ranks(x1, x2), labels.T, n, n_jobs=1, backend=None
-                    ),
+                    lambda: ksnd2s(x1, x2, permutations=perms, method="matmul"),
                 )
             )
-    else:
-        rows = [("ksnd2s", lambda: ksnd2s(x1, x2, permutations=0))]
-        if args.permutations > 0:
-            rows += relabelling_rows(
-                args,
-                "ksnd2s",
-                lambda permutations, n_jobs: ksnd2s(
-                    x1, x2, permutations=permutations, n_jobs=n_jobs
-                ),
-            )
-    if args.jax:
-        from ndtest.ks_jax import ksnd2s_jax  # noqa: PLC0415 - jax is an optional dependency
-
-        # the analytic p-value exists for two dimensions only
-        alone = None if args.dims == 2 else 0
-        rows.append(("ksnd2s_jax", lambda: ksnd2s_jax(x1, x2, permutations=alone)))
-        if args.permutations > 0:
-            rows.append(
-                (
-                    f"ksnd2s_jax permutations={args.permutations}",
-                    lambda: ksnd2s_jax(x1, x2, permutations=args.permutations),
-                )
-            )
+        return rows
+    rows = [("ksnd2s", lambda: ksnd2s(x1, x2, permutations=0))]
+    if args.permutations > 0:
+        rows += relabelling_rows(
+            args,
+            "ksnd2s",
+            lambda permutations, n_jobs: ksnd2s(
+                x1, x2, permutations=permutations, n_jobs=n_jobs, backend=args.backend
+            ),
+        )
     return rows
 
 
-def main() -> None:
-    """Run the timing for the requested sample size."""
+def jax_measurements(
+    args: argparse.Namespace,
+    x1: np.ndarray,
+    x2: np.ndarray,
+    ksnd2s_jax: Callable[..., object],
+) -> list[tuple[str, Callable[[], object]]]:
+    """Return the label and call of every jax-device measurement."""
+    # the analytic p-value exists for two dimensions only
+    alone = None if args.dims == 2 else 0
+    rows: list[tuple[str, Callable[[], object]]] = [
+        ("ksnd2s_jax", lambda: ksnd2s_jax(x1, x2, permutations=alone))
+    ]
+    if args.permutations > 0:
+        rows.append(
+            (
+                f"ksnd2s_jax permutations={args.permutations}",
+                lambda: ksnd2s_jax(x1, x2, permutations=args.permutations, seed=0),
+            )
+        )
+    return rows
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse command-line options for the Kolmogorov-Smirnov benchmark."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--n", type=int, default=10_000, help="points per sample")
+    parser.add_argument("--n", type=int, nargs="+", default=[10_000], help="points per sample")
     parser.add_argument("--dims", type=int, default=2, help="number of dimensions")
     parser.add_argument("--repeats", type=int, default=7, help="timed batches per measurement")
     parser.add_argument("--seed", type=int, default=0, help="seed of the sample generation")
     parser.add_argument(
         "--permutations", type=int, default=0, help="relabellings of the permutation p-value"
     )
-    parser.add_argument("--n-jobs", type=int, default=1, help="jobs of the permutation p-value")
+    parser.add_argument(
+        "--n-jobs", type=int, nargs="+", default=[1], help="job counts of the permutation p-value"
+    )
+    parser.add_argument(
+        "--backend", default="threading", help="joblib backend for CPU relabellings"
+    )
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
+    parser.add_argument("--jax-only", action="store_true", help="time the jax backend only")
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "gpu"),
+        default=None,
+        help="jax platform to select when timing the jax backend",
+    )
     parser.add_argument(
         "--generic",
         action="store_true",
         help="in two dimensions, also the matrix products of ksnd2s without its special case",
     )
     args = parser.parse_args()
-
-    x1, x2 = samples(args.n, args.dims, args.seed)
     if args.generic and args.dims != 2:
         parser.error("--generic needs --dims 2")
-    for label, func in measurements(args, x1, x2):
-        smallest, median = per_call_ms(func, args.repeats)
-        print(f"{label:36s} n={args.n}: min {smallest:.2f} ms, median {median:.2f} ms")
+    if args.jax_only:
+        args.jax = True
+    return args
+
+
+def main() -> None:
+    """Run the timing for every requested sample size."""
+    args = parse_args()
+    ksnd2s_jax = None
+    if args.jax:
+        if args.device is not None:
+            os.environ["JAX_PLATFORMS"] = args.device
+        from ndtest import ks_jax  # noqa: PLC0415 - jax is an optional dependency
+
+        print(f"jax devices: {ks_jax.jax.devices()}", flush=True)
+        ksnd2s_jax = ks_jax.ksnd2s_jax
+
+    for n in args.n:
+        x1, x2 = samples(n, args.dims, args.seed)
+        rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
+        if ksnd2s_jax is not None:
+            rows += jax_measurements(args, x1, x2, ksnd2s_jax)
+        for label, func in rows:
+            smallest, median = per_call_ms(func, args.repeats)
+            print(
+                f"{label:36s} d={args.dims} n={n}: min {smallest:.2f} ms, median {median:.2f} ms",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":
