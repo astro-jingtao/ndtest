@@ -12,8 +12,11 @@ import ndtest.energy
 from ndtest.energy import (
     _assemble_pvalue,
     _masked_energy_stats,
+    _qf_cdf,
     _qf_sf,
+    _rank_one_cdf,
     _spectrum_moments,
+    _three_moment_cdf,
     _three_moment_sf,
     energy_distance,
     energy_null,
@@ -544,6 +547,32 @@ class TestEnergyNull:
         p, exact = _qf_sf(2.0, mu)
         assert p == pytest.approx(float(_three_moment_sf(2.0, skew)))
         assert exact is False
+        p_lo, exact_lo = _qf_cdf(2.0, mu)
+        assert p_lo == pytest.approx(float(_three_moment_cdf(2.0, skew)))
+        assert exact_lo is False
+
+    def test_lower_tail_cdfs_agree_with_survival_and_boundaries(self):
+        # rank-one and three-moment have zero probability below their support boundaries
+        assert float(_rank_one_cdf(-1.0 / np.sqrt(2.0) - 1e-6)) == 0.0
+        assert float(_three_moment_cdf(-2.0 / 1.8 - 1e-6, 1.8)) == 0.0
+        assert float(_rank_one_cdf(0.5)) == pytest.approx(float(chi2.cdf(1 + np.sqrt(2) * 0.5, 1)))
+        d = 8.0 / 1.8**2
+        assert float(_three_moment_cdf(0.5, 1.8)) == pytest.approx(
+            float(chi2.cdf(d + np.sqrt(2 * d) * 0.5, d))
+        )
+        # quadratic lower tail matches 1 - sf and tracks Monte Carlo in the lower tail
+        mu = np.array([0.4, 0.3, 0.2, 0.15, 0.1])
+        mu = mu / np.sqrt(2.0 * np.sum(mu**2))
+        rng = np.random.default_rng(14)
+        draws = (rng.standard_normal((500_000, len(mu))) ** 2 - 1) @ mu
+        for z in (-1.2, -0.8, 0.0, 1.5):
+            p_up, exact_up = _qf_sf(z, mu)
+            p_lo, exact_lo = _qf_cdf(z, mu)
+            assert exact_up is True
+            assert exact_lo is True
+            assert p_up + p_lo == pytest.approx(1.0, abs=1e-12)
+            mc = (draws <= z).mean()
+            assert p_lo == pytest.approx(mc, abs=4 * np.sqrt(mc * (1 - mc) / len(draws)) + 1e-4)
 
     def test_quadratic_law_reports_the_stand_in(self):
         # within the work cap the quadratic p is the inversion itself: it
@@ -811,14 +840,57 @@ class TestEnergyTestClosedForm:
 
     def test_the_options_name_no_test(self, energy_samples):
         x1, x2 = energy_samples(n_x=50, n_y=50)
-        with pytest.raises(ValueError, match="no overfit flag"):
-            energynd2s(x1, x2, permutations=None, two_tailed=True)
+        for bad_law in (None, "three_moment", "rank_one"):
+            with pytest.raises(
+                ValueError, match=r"requires law='quadratic'.*lower support boundary"
+            ):
+                energynd2s(x1, x2, permutations=None, two_tailed=True, law=bad_law)
         with pytest.raises(ValueError, match="whole samples"):
             energynd2s(x1, x2, permutations=None, chunk_size=20, chunk_iter=2)
         with pytest.raises(ValueError, match="needs permutations=None"):
             energynd2s(x1, x2, permutations=20, law="rank_one")
         with pytest.raises(ValueError, match="law must be one of"):
             energynd2s(x1, x2, permutations=None, law="chi2")
+
+    def test_two_tailed_quadratic_law(self, energy_samples):
+        x1, x2 = energy_samples(n_x=120, n_y=120)
+        # identical samples: observed statistic is 0, in the deep lower tail -> overfit True
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            stat, p, overfit = energynd2s(
+                x1, x1, permutations=None, two_tailed=True, law="quadratic"
+            )
+        assert stat == pytest.approx(0.0, abs=1e-12)
+        assert p < 1e-4
+        assert overfit is True
+        # shifted samples: upper tail dominates -> small p, overfit False
+        x1_s, x2_s = energy_samples(n_x=150, n_y=150, shift=1.0)
+        stat_s, p_s, overfit_s = energynd2s(
+            x1_s, x2_s, permutations=None, two_tailed=True, law="quadratic"
+        )
+        stat_1, p_1 = energynd2s(x1_s, x2_s, permutations=None, law="quadratic")
+        assert stat_s == stat_1
+        assert p_s == pytest.approx(min(2 * p_1, 1.0), rel=1e-12)
+        assert p_s < 1e-6
+        assert overfit_s is False
+        # null samples: two-tailed p doubles the smaller tail and overfit follows alpha
+        null = energy_null(x1, x2, law="quadratic")
+        p_lower = 1.0 - null.p
+        stat_n, p_n, flag_low = energynd2s(
+            x1, x2, permutations=None, two_tailed=True, law="quadratic", alpha=p_lower / 2
+        )
+        _, _, flag_high = energynd2s(
+            x1,
+            x2,
+            permutations=None,
+            two_tailed=True,
+            law="quadratic",
+            alpha=min(0.99, p_lower + 0.05),
+        )
+        assert stat_n == null.stat
+        assert p_n == pytest.approx(min(2 * min(null.p, p_lower), 1.0), rel=1e-12)
+        assert flag_low is False
+        assert flag_high is True
 
     def test_identical_samples_give_the_statistic_zero_and_a_large_p(self, energy_samples):
         # the statistic 0 is the smallest value that a split of the pooled sample gives

@@ -18,9 +18,12 @@ from numpy.typing import ArrayLike
 from ndtest.energy import (
     _assemble_pvalue,
     _check_chunk_options,
+    _closed_form_two_tailed,
     _law_of_test,
     _law_p_value,
     _null_moments_from_sums,
+    _qf_mu,
+    _qf_tail_probs,
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
@@ -288,8 +291,14 @@ def _energy_null_jax_kernel(z: jax.Array, nx: int, batch_size: int | None, law: 
 
 
 def _energy_null_jax(
-    x1: jax.Array, x2: jax.Array, law: str, batch_size: int | None
-) -> tuple[float, float]:
+    x1: jax.Array,
+    x2: jax.Array,
+    law: str,
+    batch_size: int | None,
+    *,
+    two_tailed: bool = False,
+    alpha: float = 0.05,
+) -> tuple[float, float] | tuple[float, float, bool]:
     """The statistic and the closed-form p-value of `law` on the device: the device gives
     the sums of the centered matrix, the host turns them into the exact mean and standard
     deviation, the standardized statistic and the p-value, in float64."""
@@ -304,6 +313,9 @@ def _energy_null_jax(
     if sd == 0:
         raise ValueError("the pooled sample has no spread: the permutation null is a single point")
     z = (stat - mean) / sd
+    if two_tailed:
+        p_upper, p_lower, _ = _qf_tail_probs(z, _qf_mu(out[4:], sq_sum))
+        return _closed_form_two_tailed(stat, p_upper, p_lower, alpha)
     if law == "three_moment":
         return float(stat), _law_p_value(law, z, sq_sum=sq_sum, trace_cube=float(out[4]))
     return float(stat), _law_p_value(law, z, sq_sum=sq_sum, spectrum=out[4:])
@@ -448,10 +460,12 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
     two_tailed : bool, default=False
-        Return the two-tailed p-value and the lower-tail ``overfit`` flag.
+        Return the two-tailed p-value and the lower-tail ``overfit`` flag. With
+        ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
+        ``'three_moment'`` have no probability mass below their lower support boundary.
     alpha : float, default=0.05
-        Lower-tail level for ``overfit`` (two-tailed mode; warns if
-        ``permutations < 1 / alpha - 1``).
+        Lower-tail level for ``overfit`` (two-tailed mode; with a permutation count, warns
+        if ``permutations < 1 / alpha - 1``).
     batch_size : int or None, optional
         Size of the row blocks in which the pooled distance matrix is accumulated instead
         of being held whole on the device. The chunked mode holds none of it, and the
@@ -465,7 +479,8 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         is built.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
-        None is ``'three_moment'``. With a number of relabellings it must be left None.
+        None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
+        accepted. With a number of relabellings it must be left None.
 
     Returns
     -------
@@ -484,9 +499,10 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         If a sample is not two-dimensional, the numbers of features differ, a sample holds
         a value that is not finite, `scale`, `batch_size` or the chunk options are invalid,
         ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
-        test: ``law`` with a number of relabellings, ``permutations=None`` with
-        ``two_tailed=True`` or with the chunk options, `batch_size` with the chunk options,
-        or the quadratic law with `batch_size`.
+        test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
+        options, ``permutations=None`` with ``two_tailed=True`` and a law other than
+        ``'quadratic'``, `batch_size` with the chunk options, or the quadratic law with
+        `batch_size`.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -496,7 +512,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         two_tailed=two_tailed,
         chunked=chunk_size is not None or chunk_iter is not None,
     )
-    if two_tailed:
+    if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
     x1 = _as_jax_float(x1)
     x2 = _as_jax_float(x2)
@@ -515,7 +531,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         x1 = x1 * scale
         x2 = x2 * scale
     if law is not None:
-        return _energy_null_jax(x1, x2, law, batch_size)
+        return _energy_null_jax(x1, x2, law, batch_size, two_tailed=two_tailed, alpha=alpha)
     if seed is None:
         seed = _fresh_seed()
     if chunk_size is not None:

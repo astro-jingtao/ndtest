@@ -345,11 +345,22 @@ def _rank_one_sf(z: ArrayLike) -> ArrayLike:
     return chi2.sf(1.0 + math.sqrt(2.0) * z, 1)
 
 
+def _rank_one_cdf(z: ArrayLike) -> ArrayLike:
+    """Lower-tail cumulative probability of the rank-one law: 0 below ``-1 / sqrt(2)``."""
+    return chi2.cdf(1.0 + math.sqrt(2.0) * z, 1)
+
+
 def _three_moment_sf(z: ArrayLike, skew: float) -> ArrayLike:
     """Survival function of the three-moment law: a scaled ``chi2_d`` of the
     null's skewness, ``d = 8 / skew^2``, matching mean, variance and skewness."""
     d = 8.0 / skew**2
     return chi2.sf(d + math.sqrt(2.0 * d) * z, d)
+
+
+def _three_moment_cdf(z: ArrayLike, skew: float) -> ArrayLike:
+    """Lower-tail cumulative probability of the three-moment law: 0 below ``-sqrt(d / 2)``."""
+    d = 8.0 / skew**2
+    return chi2.cdf(d + math.sqrt(2.0 * d) * z, d)
 
 
 def _qf_mu(spectrum: ArrayLike, sq_sum: float) -> np.ndarray:
@@ -360,11 +371,11 @@ def _qf_mu(spectrum: ArrayLike, sq_sum: float) -> np.ndarray:
     return np.sort(mu[mu > 0] / math.sqrt(2.0 * sq_sum))[::-1]
 
 
-def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
-    """Survival probability ``P(Q > z)`` for ``Q = sum_j mu_j (Z_j^2 - 1)``
-    (``sum mu_j^2 = 1/2``) via Imhof's characteristic-function inversion
-    (16-node Gauss-Legendre per oscillation period), returning ``(p, exact)``.
-    Falls back to :func:`_three_moment_sf` with ``exact=False`` when
+def _qf_tail_probs(z: float, mu: np.ndarray) -> tuple[float, float, bool]:
+    """Upper and lower tail probabilities ``(P(Q > z), P(Q <= z), exact)`` for
+    ``Q = sum_j mu_j (Z_j^2 - 1)`` (``sum mu_j^2 = 1/2``) via one Imhof
+    characteristic-function inversion (16-node Gauss-Legendre per oscillation
+    period). Falls back to the three-moment law with ``exact=False`` when
     ``n_panels * len(mu) > _QF_WORK``."""
     mu = np.asarray(mu, dtype=np.float64)
     mu = np.sort(mu[mu > 0])[::-1]
@@ -385,7 +396,8 @@ def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
     n_panels = math.ceil(hi * 1.2 / panel)
     if n_panels * mu.size > _QF_WORK:
         s2, s3 = float(np.sum(mu**2)), float(np.sum(mu**3))
-        return float(_three_moment_sf(z, math.sqrt(8.0) * s3 / s2**1.5)), False
+        skew = math.sqrt(8.0) * s3 / s2**1.5
+        return float(_three_moment_sf(z, skew)), float(_three_moment_cdf(z, skew)), False
     edges = np.arange(n_panels + 1) * panel
     mid = 0.5 * (edges[1:] + edges[:-1])
     # the GL nodes of every panel, (n_panels, 16); panels are evaluated in
@@ -401,7 +413,27 @@ def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
         log_rho = 0.25 * np.log1p(arg**2).sum(axis=2)
         integrand = np.sin(theta) * np.exp(-log_rho) / tt
         total += float(np.sum(integrand * weights[None, :]))
-    return min(max(0.5 + total / math.pi, 0.0), 1.0), True
+    integral = total / math.pi
+    return min(max(0.5 + integral, 0.0), 1.0), min(max(0.5 - integral, 0.0), 1.0), True
+
+
+def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
+    """Survival probability ``P(Q > z)`` via :func:`_qf_tail_probs`, returning ``(p, exact)``."""
+    p_upper, _, exact = _qf_tail_probs(z, mu)
+    return p_upper, exact
+
+
+def _qf_cdf(z: float, mu: np.ndarray) -> tuple[float, bool]:
+    """Lower-tail probability ``P(Q <= z)`` via :func:`_qf_tail_probs`, returning ``(p, exact)``."""
+    _, p_lower, exact = _qf_tail_probs(z, mu)
+    return p_lower, exact
+
+
+def _closed_form_two_tailed(
+    stat: float, p_upper: float, p_lower: float, alpha: float
+) -> tuple[float, float, bool]:
+    """Assemble ``(stat, p_two_tailed, overfit)`` from closed-form upper and lower tails."""
+    return float(stat), min(2.0 * min(p_upper, p_lower), 1.0), bool(p_lower <= alpha)
 
 
 def _check_law(law: str) -> None:
@@ -457,9 +489,10 @@ def _law_of_test(
 ) -> str | None:
     """The law that gives the closed-form p-value when `permutations` is None, the default
     law when `law` is None; None when relabellings give the p-value. With a number of
-    relabellings `law` selects nothing and is refused. The closed-form p-value has no
-    overfit flag and is that of the statistic on the whole samples, so it refuses
-    `two_tailed` and the chunk options."""
+    relabellings `law` selects nothing and is refused. With `permutations=None`, the chunk
+    options are refused, and `two_tailed=True` accepts `law='quadratic'` only: `'rank_one'`
+    and `'three_moment'` put zero probability below their lower support boundary, where the
+    permutation null still carries mass."""
     if permutations is not None:
         if law is not None:
             raise ValueError(
@@ -467,11 +500,6 @@ def _law_of_test(
                 f"got permutations={permutations}"
             )
         return None
-    if two_tailed:
-        raise ValueError(
-            "the closed-form p-value has no overfit flag: "
-            "give a number of permutations with two_tailed=True"
-        )
     if chunked:
         raise ValueError(
             "the closed-form p-value is that of the statistic on the whole samples: "
@@ -479,6 +507,13 @@ def _law_of_test(
         )
     law = DEFAULT_NULL_LAW if law is None else law
     _check_law(law)
+    if two_tailed and law != "quadratic":
+        boundary = "-1/sqrt(2)" if law == "rank_one" else "-sqrt(d/2)"
+        raise ValueError(
+            f"two_tailed=True with permutations=None requires law='quadratic': "
+            f"law={law!r} has zero probability mass below its lower support boundary "
+            f"({boundary}), where the permutation null still carries mass"
+        )
     return law
 
 
@@ -506,39 +541,11 @@ class EnergyNull(NamedTuple):
     d_eff: float | None = None
 
 
-def energy_null(
+def _energy_null_core(
     x1: ArrayLike, x2: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
-) -> EnergyNull:
-    """Closed-form permutation null of the energy distance between ``x1`` and ``x2``.
-
-    Computes the exact permutation mean and standard deviation from sums of the
-    double-centred pooled distance matrix, plus a floor-free p-value under the
-    chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
-    ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
-    (Imhof inversion over all eigenvalues; falls back to three-moment past the
-    work cap with ``quadratic_exact=False``). ``docs/energy_theory.md``, section 3,
-    gives the details.
-
-    Parameters
-    ----------
-    x1, x2 : array_like
-        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
-    scale : array_like, {'unit_variance'}, or None, optional
-        Per-feature multipliers or ``'unit_variance'``, as in :func:`energynd2s`.
-    law : {'three_moment', 'rank_one', 'quadratic'}, default='three_moment'
-        Spectral law whose p-value is placed in ``p``.
-
-    Returns
-    -------
-    EnergyNull
-        Observed statistic, exact null moments, ``z``, ``p``, and law fields.
-
-    Raises
-    ------
-    ValueError
-        For invalid ``law``, mismatched shapes, non-finite/empty input, fewer
-        than 4 pooled points, or zero pooled spread.
-    """
+) -> tuple[EnergyNull, float | None]:
+    """Compute :class:`EnergyNull` together with the quadratic lower-tail probability when
+    ``law == 'quadratic'`` (None for the other laws)."""
     _check_law(law)
     x1 = np.asarray(x1, dtype=float)
     x2 = np.asarray(x2, dtype=float)
@@ -585,7 +592,7 @@ def energy_null(
         "p_rank_one": _law_p_value("rank_one", z),
     }
     if law == "rank_one":
-        return EnergyNull(p=out["p_rank_one"], **out)
+        return EnergyNull(p=out["p_rank_one"], **out), None
     s2, trace_cube, fourth = _spectrum_moments(centered)
     skew = _law_skew(trace_cube, s2)
     out.update(
@@ -595,15 +602,51 @@ def energy_null(
         d_eff=8.0 / skew**2,
     )
     if law == "three_moment":
-        return EnergyNull(p=out["p_three_moment"], **out)
+        return EnergyNull(p=out["p_three_moment"], **out), None
     spectrum = np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
-    p_quadratic, quadratic_exact = _qf_sf(z, _qf_mu(spectrum, s2))
+    p_quadratic, p_lower, quadratic_exact = _qf_tail_probs(z, _qf_mu(spectrum, s2))
     out.update(
         p_quadratic=p_quadratic,
         quadratic_exact=quadratic_exact,
         top_share=float(spectrum[0] ** 2 / s2),
     )
-    return EnergyNull(p=out["p_quadratic"], **out)
+    return EnergyNull(p=out["p_quadratic"], **out), p_lower
+
+
+def energy_null(
+    x1: ArrayLike, x2: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
+) -> EnergyNull:
+    """Closed-form permutation null of the energy distance between ``x1`` and ``x2``.
+
+    Computes the exact permutation mean and standard deviation from sums of the
+    double-centred pooled distance matrix, plus a floor-free p-value under the
+    chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
+    ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
+    (Imhof inversion over all eigenvalues; falls back to three-moment past the
+    work cap with ``quadratic_exact=False``). ``docs/energy_theory.md``, section 3,
+    gives the details.
+
+    Parameters
+    ----------
+    x1, x2 : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
+    scale : array_like, {'unit_variance'}, or None, optional
+        Per-feature multipliers or ``'unit_variance'``, as in :func:`energynd2s`.
+    law : {'three_moment', 'rank_one', 'quadratic'}, default='three_moment'
+        Spectral law whose p-value is placed in ``p``.
+
+    Returns
+    -------
+    EnergyNull
+        Observed statistic, exact null moments, ``z``, ``p``, and law fields.
+
+    Raises
+    ------
+    ValueError
+        For invalid ``law``, mismatched shapes, non-finite/empty input, fewer
+        than 4 pooled points, or zero pooled spread.
+    """
+    return _energy_null_core(x1, x2, scale=scale, law=law)[0]
 
 
 def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
@@ -665,13 +708,16 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         test stays exact because every statistic is estimated the same way. None computes
         the statistics on the whole samples.
     two_tailed : bool, default=False
-        Return two-tailed p-value and lower-tail ``overfit`` flag.
+        Return two-tailed p-value and lower-tail ``overfit`` flag. With
+        ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
+        ``'three_moment'`` have no probability mass below their lower support boundary.
     alpha : float, default=0.05
-        Lower-tail level for ``overfit`` (two-tailed mode; warns if
-        ``permutations < 1 / alpha - 1``).
+        Lower-tail level for ``overfit`` (two-tailed mode; with a permutation count, warns
+        if ``permutations < 1 / alpha - 1``).
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
-        None is ``'three_moment'``. With a number of relabellings it must be left None.
+        None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
+        accepted. With a number of relabellings it must be left None.
 
     Returns
     -------
@@ -690,8 +736,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``scale`` or the chunk options are
         invalid, ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options
-        name no test: ``law`` with a number of relabellings, or ``permutations=None`` with
-        ``two_tailed=True`` or with the chunk options.
+        name no test: ``law`` with a number of relabellings, ``permutations=None`` with
+        the chunk options, or ``permutations=None`` with ``two_tailed=True`` and a law
+        other than ``'quadratic'``.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -701,7 +748,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         two_tailed=two_tailed,
         chunked=chunk_size is not None or chunk_iter is not None,
     )
-    if two_tailed:
+    if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
     x1 = np.asarray(x1, dtype=float)
     x2 = np.asarray(x2, dtype=float)
@@ -715,7 +762,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         raise ValueError("Input contains NaN or Inf")
     chunk_size, chunk_iter = _check_chunk_options(chunk_size, chunk_iter)
     if law is not None:
-        null = energy_null(x1, x2, scale=scale, law=law)
+        null, p_lower = _energy_null_core(x1, x2, scale=scale, law=law)
+        if two_tailed:
+            return _closed_form_two_tailed(null.stat, null.p, p_lower, alpha)
         return null.stat, null.p
     scale = _resolve_scale(scale, x1, x2)
 

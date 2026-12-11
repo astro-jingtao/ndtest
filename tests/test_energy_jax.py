@@ -381,8 +381,11 @@ class TestClosedFormPValue:
 
     def test_the_options_name_no_test(self, energy_samples):
         x1, x2 = energy_samples(n_x=50, n_y=50)
-        with pytest.raises(ValueError, match="no overfit flag"):
-            energynd2s_jax(x1, x2, permutations=None, two_tailed=True, seed=0)
+        for bad_law in (None, "three_moment", "rank_one"):
+            with pytest.raises(
+                ValueError, match=r"requires law='quadratic'.*lower support boundary"
+            ):
+                energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law=bad_law, seed=0)
         with pytest.raises(ValueError, match="whole samples"):
             energynd2s_jax(x1, x2, permutations=None, chunk_size=20, chunk_iter=2, seed=0)
         with pytest.raises(ValueError, match="needs permutations=None"):
@@ -391,6 +394,27 @@ class TestClosedFormPValue:
             energynd2s_jax(x1, x2, permutations=None, law="chi2")
         with pytest.raises(ValueError, match="whole centered distance matrix"):
             energynd2s_jax(x1, x2, permutations=None, law="quadratic", batch_size=64)
+        with pytest.raises(ValueError, match="whole centered distance matrix"):
+            energynd2s_jax(
+                x1, x2, permutations=None, two_tailed=True, law="quadratic", batch_size=64
+            )
+
+    def test_two_tailed_quadratic_law_agrees_with_numpy(self, energy_samples):
+        x1, x2 = energy_samples(n_x=120, n_y=120, shift=0.3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            got = energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law="quadratic")
+        expected = energynd2s(x1, x2, permutations=None, two_tailed=True, law="quadratic")
+        assert got[0] == pytest.approx(expected[0], rel=RTOL_JAX, abs=1e-4)
+        assert got[1] == pytest.approx(expected[1], rel=1e-3, abs=1e-4)
+        assert got[2] is expected[2]
+        # identical samples raise the overfit flag
+        stat, p, overfit = energynd2s_jax(
+            x1, x1, permutations=None, two_tailed=True, law="quadratic"
+        )
+        assert stat == pytest.approx(0.0, abs=1e-4)
+        assert p < 1e-4
+        assert overfit is True
 
 
 class TestEnergyTestChunkedJax:
