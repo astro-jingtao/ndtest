@@ -156,6 +156,42 @@ The times are the smallest of two or three calls on the CPU of the [README](../R
 
 The counts are whole numbers. The 0/1 matrices are float32 and their products with the labels hold counts below $2^{24}$ exactly; the terms of the statistic are formed in int64 (`ksnd2s`) or in int32 (`ksnd2s_jax`, exact while $n_1 n_2 < 2^{31}$). Both backends therefore return the same statistic and compare the relabellings with the observed one exactly. `ksnd2s` draws its relabellings on the host from `numpy.random.default_rng(rng)`; `ksnd2s_jax` takes an integer `seed` and draws them with `jax.random` as the ranks of the random keys that it gives to the pooled points of a relabelling, so the p-values of the two are those of different relabellings.
 
+### GPU block sizing and peak device memory
+
+In `ksnd2s_jax`, `block_bytes` (default `2**28`, 256 MiB) budgets the $2^d - 1$ float32 indicator matrices of one device block, $(2^d - 1) \cdot r \cdot N \cdot 4$ bytes for $r$ origin rows and $N = n_1 + n_2$ pooled points. Actual peak device memory (`device.memory_stats()["peak_bytes_in_use"]`) on a Tesla V100 (CUDA 12, jax 0.4.30) is governed by two regimes:
+
+- **Block-buffer regime (`_numerators`).** Inside each compiled block, XLA allocates the indicator matrices together with the boolean `below` tensor ($r N d$ bytes, about $11\%$ of the indicator budget in 3-D and $6.7\%$ in 4-D), the int32 `counts`/`orthant` tensors ($2^d r (S + 1) \cdot 4$ bytes, about $1\%$ at $N = 20{,}000, P = 200$ and $36\%$ at $N = 6{,}000, P = 2{,}000$), and 15–70 MiB of XLA/cuBLAS scratch. Above the relabelling floor, static XLA scratch (`compiled.memory_analysis().temp_size_in_bytes`) and total runtime peak VRAM stay within $1.05\times$ to $1.29\times$ of `block_bytes` for budgets of 256 MiB or more.
+- **Relabelling-sort floor (`_split_labels`).** Before `_numerators` runs, drawing `permutations` random splits sorts a $(P, N)$ array of 32-bit random keys on the device, peaking at roughly 48 bytes per $(P, N)$ entry on CUDA: about 183 MiB at $N = 20{,}000, P = 200$, 917 MiB at $N = 100{,}000, P = 200$, and 550 MiB at $N = 6{,}000, P = 2{,}000$. Lowering `block_bytes` or `count_entries` below this floor does not reduce the call's peak device memory; it only shrinks the block height and slows the walk.
+
+Measured on a Tesla V100-PCIE-32GB (jax 0.4.30, CUDA 12, fresh process per row, minimum of 5 timed batches; `count_entries=None` unless noted):
+
+| Dimensions | Pooled points $N$ | Relabellings $P$ | `block_bytes` | `max_block_rows` | Block rows | XLA scratch | Peak VRAM | Time |
+|---|---|---|---|---|---|---|---|---|
+| 3 | 20,000 | 200 | 64 MiB | 1024 | 119 | 86 MiB | 183 MiB | 173 ms |
+| 3 | 20,000 | 200 | 256 MiB | 1024 | 479 | 276 MiB | 307 MiB | 152 ms |
+| 3 | 20,000 | 200 | 512 MiB | 1024 | 958 | 532 MiB | 563 MiB | 143 ms |
+| 3 | 20,000 | 200 | 1,024 MiB | None | 1,917 | 1,045 MiB | 1,076 MiB | 135 ms |
+| 3 | 100,000 | 200 | 64 MiB | 1024 | 23 | 152 MiB | 917 MiB | 5.29 s |
+| 3 | 100,000 | 200 | 256 MiB | 1024 | 95 | 336 MiB | 917 MiB | 3.32 s |
+| 3 | 100,000 | 200 | 512 MiB | 1024 | 191 | 592 MiB | 917 MiB | 3.20 s |
+| 3 | 100,000 | 200 | 1,024 MiB | 1024 | 383 | 1,105 MiB | 1,260 MiB | 3.47 s |
+| 4 | 6,000 | 200 | 256 MiB | 1024 | 745 | 273 MiB | 366 MiB | 37.9 ms |
+| 4 | 6,000 | 200 | 512 MiB | 1024 | 1,024 | 372 MiB | 469 MiB | 35.6 ms |
+| 4 | 6,000 | 200 | 1,024 MiB | None | 2,982 | 1,035 MiB | 1,044 MiB | 43.4 ms |
+| 4 | 20,000 | 200 | 256 MiB | 1024 | 223 | 288 MiB | 319 MiB | 322 ms |
+| 4 | 20,000 | 200 | 512 MiB | 1024 | 447 | 561 MiB | 592 MiB | 321 ms |
+| 4 | 20,000 | 200 | 1,024 MiB | 1024 | 894 | 1,107 MiB | 1,138 MiB | 304 ms |
+| 4 | 20,000 | 200 | 2,048 MiB | 1024 | 1,024 | 1,265 MiB | 1,297 MiB | 298 ms |
+| 4 | 20,000 | 200 | 2,048 MiB | None | 1,789 | 2,199 MiB | 2,231 MiB | 304 ms |
+| 4 | 20,000 | 0 | 256 MiB | 1024 | 223 | 281 MiB | 340 MiB | 142 ms |
+| 4 | 20,000 | 0 | 512 MiB | 1024 | 447 | 546 MiB | 547 MiB | 96.2 ms |
+| 4 | 100,000 | 200 | 256 MiB | 1024 | 44 | 349 MiB | 918 MiB | 9.98 s |
+| 4 | 100,000 | 200 | 512 MiB | 1024 | 89 | 622 MiB | 918 MiB | 7.73 s |
+| 4 | 100,000 | 200 | 1,024 MiB | 1024 | 178 | 1,164 MiB | 1,321 MiB | 7.43 s |
+| 4 | 100,000 | 200 | 2,048 MiB | 1024 | 357 | 2,256 MiB | 2,413 MiB | 8.04 s |
+
+The default `block_bytes=2**28` (256 MiB) with `max_block_rows=1024` stays within about 6% of peak throughput up to 20,000 pooled points while keeping peak VRAM around 310–370 MiB. Raising `block_bytes` to 512 MiB pays off most at 100,000 pooled points in 4-D (cutting 200 relabellings from 9.98 s to 7.73 s with zero increase above the 918 MiB relabelling-sort peak) and in 4-D with `permutations=0` (142 ms to 96 ms). Removing `max_block_rows=1024` adds device memory without speeding up 4-D (at $N = 20{,}000$, 1,024 capped rows take 298 ms at 1,297 MiB against 304 ms at 2,231 MiB uncapped; at $N = 6{,}000$, 35.6 ms against 43.4 ms). With many relabellings (4-D, $N = 6{,}000, P = 2{,}000$, 256 MiB budget), the `counts` tensor adds 91 MiB on top of the 256 MiB indicators (XLA scratch 347 MiB, total peak 550 MiB from the relabelling sort, 224 ms); setting `count_entries=2**21` or `2**19` drops block rows from 745 to 65 or 16 and slows execution to 321 ms or 576 ms while the 550 MiB sort peak remains unchanged.
+
 ## 5. References
 
 - Fasano, G. & Franceschini, A. (1987). A multidimensional version of the Kolmogorov–Smirnov test. *Monthly Notices of the Royal Astronomical Society* 225, 155–170.
