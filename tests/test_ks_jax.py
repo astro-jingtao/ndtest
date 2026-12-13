@@ -223,9 +223,9 @@ class TestBlockBudget:
         uncapped = _jax_block_rows(20_000, 2, 201, max_block_rows=None)
         assert uncapped == _BLOCK_BYTES // 4 // (20_000 * 3)
         assert uncapped > 1024
-        # raising block_bytes raises block height in 3D n=20_000
-        assert _jax_block_rows(20_000, 3, 201, block_bytes=512 * 2**20) == 2 * _jax_block_rows(
-            20_000, 3, 201
+        # raising block_bytes raises block height in 4D n=20_000
+        assert _jax_block_rows(20_000, 4, 201, block_bytes=2 * _BLOCK_BYTES) == 2 * _jax_block_rows(
+            20_000, 4, 201
         )
         # count_entries limits the count tensor directly
         assert _jax_block_rows(20_000, 3, 201, count_entries=2**16) == 2**16 // (8 * 202)
@@ -253,9 +253,9 @@ class TestBlockBudget:
         assert seen_blocks[4] == 180
 
     def test_the_byte_budget_is_declared_in_the_signature(self):
-        # 256 MiB of float32 entries: an omitted block_bytes is the constant itself
+        # 512 MiB of float32 entries: an omitted block_bytes is the constant itself
         parameters = inspect.signature(ksnd2s_jax).parameters
-        assert parameters["block_bytes"].default == _BLOCK_BYTES == 2**28
+        assert parameters["block_bytes"].default == _BLOCK_BYTES == 2**29
         assert parameters["max_block_rows"].default == _MAX_BLOCK_ROWS == 1024
         # None means no cap for the count entries and the rows, and nothing for block_bytes
         assert parameters["count_entries"].default is None

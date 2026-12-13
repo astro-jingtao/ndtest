@@ -25,7 +25,7 @@ __all__ = ["ksnd2s_jax"]
 # float32 entries, so the memory of a block does not grow with the sample. A block of few
 # rows makes the matrix products narrow, which costs time on a CPU: at 10,000 points per
 # sample in two dimensions, 52 rows take five times the time of 838.
-_BLOCK_BYTES = 2**28
+_BLOCK_BYTES = 2**29
 _MAX_BLOCK_ROWS = 1024
 
 
@@ -82,7 +82,7 @@ def ksnd2s_jax(
         not give the relabellings of the CPU tests. None draws a fresh seed.
     block_bytes : int, optional
         Byte budget for the float32 indicator matrices of one device block. The default is
-        `256 MiB` (`2^28` bytes, `2^26` float32 entries).
+        `512 MiB` (`2^29` bytes, `2^27` float32 entries).
     count_entries : int or None, optional
         Maximum number of entries in the int32 orthant-count tensor of one device block.
         None, the default, applies no count-entry cap beyond `block_bytes` and
