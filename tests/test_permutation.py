@@ -5,6 +5,8 @@ import pytest
 
 from ndtest.permutation import (
     PermutationResolution,
+    _check_optional_positive_int,
+    _check_positive_int,
     _fresh_seed,
     _p_value,
     _relabellings,
@@ -118,3 +120,19 @@ class TestFreshSeed:
         np.random.seed(1)
         _fresh_seed()
         assert np.random.random() == expected
+
+
+class TestPositiveIntValidation:
+    def test_accepts_positive_python_and_numpy_ints(self):
+        assert _check_positive_int("limit", 1) == 1
+        assert type(_check_positive_int("limit", np.int64(8))) is int
+        assert _check_optional_positive_int("limit", None) is None
+        assert _check_optional_positive_int("limit", np.int32(4)) == 4
+
+    def test_refuses_non_positive_booleans_and_non_ints(self):
+        for bad in (None, 0, -3, True, False, 1.5, "8"):
+            with pytest.raises(ValueError, match="limit"):
+                _check_positive_int("limit", bad)
+        for bad in (0, -3, True, False, 1.5, "8"):
+            with pytest.raises(ValueError, match="limit"):
+                _check_optional_positive_int("limit", bad)

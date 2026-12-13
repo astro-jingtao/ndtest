@@ -12,11 +12,14 @@ from numpy.typing import ArrayLike
 from ndtest.ks import (
     _analytic_p_value,
     _as_samples,
-    _check_optional_positive_int,
-    _check_positive_int,
     _ranks,
 )
-from ndtest.permutation import _fresh_seed, _p_value
+from ndtest.permutation import (
+    _check_optional_positive_int,
+    _check_positive_int,
+    _fresh_seed,
+    _p_value,
+)
 from ndtest.permutation_jax import _permutation_rows
 
 __all__ = ["ksnd2s_jax"]

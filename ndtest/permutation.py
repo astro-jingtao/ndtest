@@ -116,3 +116,16 @@ def _fresh_seed() -> int:
     """A seed for a generator that takes an integer, drawn from a generator of its own so that
     the global random state of numpy is left untouched."""
     return int(np.random.default_rng().integers(2**31 - 1))
+
+
+def _check_positive_int(name: str, value: object) -> int:
+    """Validate a positive integer parameter (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value <= 0:
+        raise ValueError(f"{name} must be a positive int, not {value!r}")
+    return int(value)
+
+
+def _check_optional_positive_int(name: str, value: int | None) -> int | None:
+    """Validate an optional positive integer parameter: None passes, the rest is
+    `_check_positive_int`."""
+    return None if value is None else _check_positive_int(name, value)

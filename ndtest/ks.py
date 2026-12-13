@@ -21,7 +21,7 @@ from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
 from ndtest.maxdist import ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
-from ndtest.permutation import _p_value, _relabellings
+from ndtest.permutation import _check_optional_positive_int, _p_value, _relabellings
 
 __all__ = ["ks2d2s", "ksnd2s"]
 
@@ -45,19 +45,6 @@ _KERNEL4_POINTS = 2**13
 _KERNEL4_STAT_POINTS = 2**10
 
 _METHODS = ("auto", "kernel", "matmul")
-
-
-def _check_positive_int(name: str, value: object) -> int:
-    """Validate a positive integer parameter (rejecting booleans)."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value <= 0:
-        raise ValueError(f"{name} must be a positive int, not {value!r}")
-    return int(value)
-
-
-def _check_optional_positive_int(name: str, value: int | None) -> int | None:
-    """Validate an optional positive integer parameter: None passes, the rest is
-    `_check_positive_int`."""
-    return None if value is None else _check_positive_int(name, value)
 
 
 def _resolve_method(method: str, dims: int, n: int, permutations: int | None) -> str:
