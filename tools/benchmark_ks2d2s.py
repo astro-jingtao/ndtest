@@ -7,8 +7,9 @@ evaluation of the statistic in one direction and one call of `ks2d2s` with its a
 p-value; in another number of dimensions one call of `ksnd2s` that returns the statistic
 alone. With `--permutations N` also one call with the permutation p-value of N relabellings,
 with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the same
-calls on a jax device (`--device cpu` or `--device gpu`). With `--generic` in two dimensions
-also the matrix-product route (`ksnd2s(..., method="matmul")`) on the same samples.
+calls on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
+route of `ksnd2s` (`auto`, `kernel`, `matmul`) is timed in any number of dimensions, alone
+and with the relabellings; `--generic` in two dimensions is `--method matmul`.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ import time
 import numpy as np
 
 from ndtest.ks import ks2d2s, ksnd2s, maxdist_wrapper
+
+_ROUTES = {"kernel": "Fortran kernel", "matmul": "matrix products"}
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -70,13 +73,37 @@ def relabelling_rows(
     return rows
 
 
+def route_rows(
+    args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray, method: str
+) -> list[tuple[str, Callable[[], object]]]:
+    """Return the rows of one route of `ksnd2s`: the statistic alone and, with
+    `--permutations`, every job count."""
+    label = "ksnd2s" if method == "auto" else f"ksnd2s, {_ROUTES[method]}"
+    rows = [(label, lambda: ksnd2s(x1, x2, permutations=0, method=method))]
+    if args.permutations > 0:
+        rows += relabelling_rows(
+            args,
+            label,
+            lambda permutations, n_jobs: ksnd2s(
+                x1,
+                x2,
+                permutations=permutations,
+                n_jobs=n_jobs,
+                backend=args.backend,
+                method=method,
+            ),
+        )
+    return rows
+
+
 def cpu_measurements(
     args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray
 ) -> list[tuple[str, Callable[[], object]]]:
     """Return the label and call of every CPU (numpy/Fortran) measurement."""
-    if args.dims == 2:
+    rows: list[tuple[str, Callable[[], object]]] = []
+    if args.dims == 2 and "auto" in args.method:
         coordinates = x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1]
-        rows = [
+        rows += [
             ("one direction", lambda: maxdist_wrapper(*coordinates)),
             ("ks2d2s", lambda: ks2d2s(*coordinates)),
         ]
@@ -91,24 +118,10 @@ def cpu_measurements(
                     backend=args.backend,
                 ),
             )
-        if args.generic:
-            perms = max(0, args.permutations)
-            rows.append(
-                (
-                    "ksnd2s, matrix products",
-                    lambda: ksnd2s(x1, x2, permutations=perms, method="matmul"),
-                )
-            )
-        return rows
-    rows = [("ksnd2s", lambda: ksnd2s(x1, x2, permutations=0))]
-    if args.permutations > 0:
-        rows += relabelling_rows(
-            args,
-            "ksnd2s",
-            lambda permutations, n_jobs: ksnd2s(
-                x1, x2, permutations=permutations, n_jobs=n_jobs, backend=args.backend
-            ),
-        )
+    for method in args.method:
+        # in two dimensions ks2d2s is the route that `auto` takes, timed above
+        if method != "auto" or args.dims != 2:
+            rows += route_rows(args, x1, x2, method)
     return rows
 
 
@@ -159,13 +172,27 @@ def parse_args() -> argparse.Namespace:
         help="jax platform to select when timing the jax backend",
     )
     parser.add_argument(
+        "--method",
+        nargs="+",
+        choices=("auto", "kernel", "matmul"),
+        default=["auto"],
+        help="routes of ksnd2s to time, in any number of dimensions: the statistic alone and, "
+        "with --permutations, every job count",
+    )
+    parser.add_argument(
         "--generic",
         action="store_true",
         help="in two dimensions, also the matrix products of ksnd2s without its special case",
     )
     args = parser.parse_args()
-    if args.generic and args.dims != 2:
-        parser.error("--generic needs --dims 2")
+    args.method = list(dict.fromkeys(args.method))
+    if args.generic:
+        if args.dims != 2:
+            parser.error("--generic needs --dims 2")
+        if "matmul" not in args.method:
+            args.method.append("matmul")
+    if "kernel" in args.method and args.dims not in (2, 3, 4):
+        parser.error("--method kernel needs two, three or four dimensions")
     if args.jax_only:
         args.jax = True
     return args
@@ -188,10 +215,12 @@ def main() -> None:
         rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
         if ksnd2s_jax is not None:
             rows += jax_measurements(args, x1, x2, ksnd2s_jax)
+        width = max((len(label) for label, _ in rows), default=36)
+        width = max(36, width)
         for label, func in rows:
             smallest, median = per_call_ms(func, args.repeats)
             print(
-                f"{label:36s} d={args.dims} n={n}: min {smallest:.2f} ms, median {median:.2f} ms",
+                f"{label:{width}s} d={args.dims} n={n}: min {smallest:.2f} ms, median {median:.2f} ms",
                 flush=True,
             )
 
