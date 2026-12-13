@@ -1,0 +1,215 @@
+# Performance
+
+This document holds the measured running times, route crossovers, block-sizing behaviour and peak device memory of the Kolmogorov–Smirnov and energy tests in `ndtest`. The usage is in the [README](../README.md); the statistical definitions, p-value properties and backend algorithms are in [ks_theory.md](ks_theory.md) and [energy_theory.md](energy_theory.md).
+
+Unless stated otherwise, CPU timings are measured on an Intel Xeon Gold 6248 CPU @ 2.50GHz with gfortran 8.5.0, Python 3.9 and numpy 2.0.2 (jax 0.4.30 for the jax CPU device), and GPU timings on a Tesla V100-PCIE-32GB with CUDA 12 and jax 0.4.30. Every reported time is the minimum of several batches after warm-up; the first call in a process to `ksnd2s_jax` or `energynd2s_jax` also pays JIT compilation (about 2 s at 1,000 points per sample on the Tesla V100). Each table names its protocol: one run on the CPU, or one job of 20 logical processors of that CPU for the jax backend on both devices.
+
+## 1. Kolmogorov–Smirnov test
+
+### Two dimensions: Fortran kernel and worker backends
+
+`tools/benchmark_ks2d2s.py` times one evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic p-value on two samples of standard normal points (the second with $y = x + \varepsilon$). The times below are the minimum of 7 batches:
+
+| Dimensions | Points per sample | One direction | `ks2d2s` with analytic p-value |
+|---|---|---|---|
+| 2 | 1,000 | 0.14 ms | 0.55 ms |
+| 2 | 5,000 | 0.73 ms | 1.8 ms |
+| 2 | 10,000 | 1.6 ms | 3.5 ms |
+| 2 | 20,000 | 3.6 ms | 7.8 ms |
+| 2 | 50,000 | 10 ms | 21 ms |
+| 2 | 100,000 | 22 ms | 45 ms |
+
+One direction sorts both samples by $x$, ranks the $y$ coordinates and runs the Fortran kernel, so its time grows as $(n_1 + n_2) \log(n_1 + n_2)$; `ks2d2s` evaluates both directions and averages them. By contrast, forcing the matrix-product route (`ksnd2s(..., method="matmul")`) at 10,000 points per sample takes 1.64 s for the statistic alone and 2.86 s for 100 relabellings, against 3.5 ms and 0.23 s for `ks2d2s`.
+
+A permutation p-value sorts and ranks the pooled sample once and evaluates the statistic once per direction for every relabelling: serially, 100 relabellings take about 0.23 s at 10,000 points per sample (0.47 s for 200 relabellings) and 1.4 s at 50,000 points per sample. `n_jobs` spreads the relabellings over workers and `backend` chooses the joblib backend (threads by default). First-call times in a process with `permutations=100`:
+
+| Dimensions | Points per sample | `n_jobs=2`, threads (default) | `n_jobs=4`, threads (default) | `n_jobs=2`, processes (`backend="loky"`) | `n_jobs=4`, processes |
+|---|---|---|---|---|---|
+| 2 | 10,000 | 0.12 s | 0.073 s | 0.80 s | 0.74 s |
+| 2 | 50,000 | 0.67 s | 0.35 s | 1.4 s | 1.2 s |
+
+The Fortran kernel and numpy sorting release the GIL, so threads run concurrently without spawning worker processes. Processes pay about 0.65 s of worker start-up on the first call; subsequent calls in the same process reuse the workers (0.45 s with `n_jobs=4` at 50,000 points per sample, against 0.34 s with four threads). Setting `backend=None` defers to an enclosing `joblib.parallel_backend` context.
+
+### Three and four dimensions: CPU and jax device
+
+Under `method="auto"`, `ksnd2s` selects between the sub-quadratic Fortran kernels and the quadratic matrix-product route by sample size: in three dimensions the $n \log^2 n$ kernel runs from 8,192 pooled points on and at every size when `permutations=0`; in four dimensions the $n \log^3 n$ kernel runs from 8,192 pooled points on and, with `permutations=0`, from 1,024 pooled points on. One dimension and five or more dimensions always use the matrix-product route. `method="kernel"` (two, three and four dimensions) and `method="matmul"` (any dimension) select either route explicitly.
+
+Measured `ksnd2s` times on the CPU (minima of 3 calls up to 10,000 points per sample; minima of 5 batches in a 20-core job at 50,000 points per sample):
+
+| Dimensions | Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` |
+|---|---|---|---|---|
+| 3 | 1,000 | 5.2 ms | 0.10 s | 63 ms |
+| 3 | 3,000 | 17 ms | 0.73 s | 0.41 s |
+| 3 | 10,000 | 71 ms | 2.3 s | 0.74 s |
+| 3 | 50,000 | 0.44 s | 14.6 s | 4.4 s |
+| 4 | 1,000 | 35 ms | 0.21 s | 0.13 s |
+| 4 | 3,000 | 0.11 s | 1.68 s | 0.91 s |
+| 4 | 10,000 | 0.45 s | 9.6 s | 2.84 s |
+| 4 | 50,000 | — | — | 20.4 s |
+
+The statistic alone runs the kernel in every row above; with 200 relabellings, the rows at 1,000 and 3,000 points per sample lie below 8,192 pooled points and run the matrix products, the faster route there when relabellings are asked, while the rows at 10,000 and 50,000 points per sample run the kernel. When `n_jobs > 1` runs on the matrix-product route, each worker thread calls BLAS, so oversubscribing BLAS threads hurts throughput: in a 20-core job at 3,000 points per sample in three dimensions with `n_jobs=4`, `OPENBLAS_NUM_THREADS=20` takes 0.85 s (median 2.37 s), whereas `OPENBLAS_NUM_THREADS=5` takes 0.43 s and `OPENBLAS_NUM_THREADS=1` takes 0.37 s.
+
+`ksnd2s_jax` runs the matrix-product route on a jax device, so its time grows with the square of the pooled sample size. Measured under the default `block_bytes=2**29` (512 MiB) and `max_block_rows=1024` (one job of 20 logical processors of the CPU, minima of 5 batches; the CPU device and a Tesla V100):
+
+| Dimensions | Points per sample | `ksnd2s_jax` on the CPU device, statistic alone | `ksnd2s_jax` on the CPU device, 200 relabellings | `ksnd2s_jax` on a Tesla V100, statistic alone | `ksnd2s_jax` on a Tesla V100, 200 relabellings |
+|---|---|---|---|---|---|
+| 2 | 1,000 | 5.7 ms | 25 ms | 1.8 ms | 5.7 ms |
+| 2 | 10,000 | 0.28 s | 0.80 s | 20 ms | 63 ms |
+| 3 | 1,000 | 9.9 ms | 37 ms | 2.0 ms | 7.5 ms |
+| 3 | 3,000 | 63 ms | 0.19 s | 7.8 ms | 20 ms |
+| 3 | 10,000 | 0.59 s | 1.70 s | 40 ms | 0.14 s |
+| 3 | 50,000 | 15.9 s | 56 s | 1.0 s | 3.20 s |
+| 4 | 1,000 | 25 ms | 70 ms | 2.8 ms | 9.1 ms |
+| 4 | 3,000 | 0.13 s | 0.38 s | 14 ms | 41 ms |
+| 4 | 10,000 | 1.22 s | 3.63 s | 97 ms | 0.32 s |
+| 4 | 50,000 | — | — | 2.5 s | 7.7 s |
+
+At 50,000 points per sample, the Tesla V100 returns 200 relabellings faster than the CPU kernel with four jobs in both three dimensions (3.20 s against 4.4 s) and four dimensions (7.7 s against 20.4 s); for the statistic alone in three dimensions the CPU kernel is faster, 0.44 s against 1.0 s. On the CPU device at 50,000 points per sample in three dimensions, raising the default budget from 256 MiB to 512 MiB cuts 200 relabellings from 91.0 s to 56 s and the statistic alone from 21.2 s to 15.9 s; at 3,000 points per sample the two budgets take the same time on both devices (59.7 against 58.7 ms and 216 against 213 ms on the CPU device in three dimensions, with 200 relabellings and without; 13.3 against 14.3 ms and 36.8 against 37.2 ms on the V100 in four).
+
+### Route crossovers and why `permutations=0` favours the kernel
+
+Three scaling effects separate the matrix-product route and the Fortran kernels as the number of splits $S = 1 + P$ grows from $S = 1$ (`permutations=0`) to $S = 201$ (`permutations=200`).
+
+1. **Fixed $O(2^d N^2)$ indicator construction in `matmul`.** Building the $2^d - 1$ comparison and product matrices costs $O(2^d N^2)$ work once per call, independent of $S$. At $S = 1$ that single split bears 100% of the build cost, which accounts for 81% to 92% of the entire `matmul` runtime across the sizes measured below; at $S = 201$ the same build is amortized over 201 splits.
+2. **Level-2 versus Level-3 BLAS throughput in `matmul`.** Multiplying each $(r, N)$ indicator matrix by the $(N, S + 1)$ label matrix streams the same $r \times N$ indicator entries from memory regardless of $S$. At $S = 1$ (`both` has 2 columns) each loaded float32 performs only 2 multiply-adds and the product is memory-bandwidth bound; at $S = 201$ (`both` has 202 columns) each loaded float32 is reused across 202 columns inside Level-3 BLAS `SGEMM`. Scaling from 1 split to 201 splits raises the multiplication time by only about $10\times$ (roughly $20\times$ higher throughput per split), and total `matmul` time by only $2.2\times$ to $2.8\times$.
+3. **Linear per-split cost in the kernel.** Inside `ksnd3eval` and `ksnd4eval`, the Fenwick trees hold scalar counts for one labelling at a time, so each split re-walks the $O(N \log^{d-1} N)$ plan from scratch. Total kernel time therefore grows as $T_{\mathrm{plan}}(N) + S \cdot T_{\mathrm{eval}}(N)$: dropping from $S = 201$ to $S = 1$ cuts kernel time by $17\times$ to $31\times$ while cutting `matmul` time by less than $3\times$, widening the kernel's relative lead by an order of magnitude at `permutations=0`.
+
+Measured single-job cost breakdown on the CPU (all times in milliseconds):
+
+| Dimensions | Pooled points $N$ | `matmul` $P = 0$ (build / GEMM / fold = total) | `matmul` $P = 200$ (build / GEMM / fold = total) | Kernel (plan + $1\times$ eval = $P = 0$) | Kernel ($P = 200$) |
+|---|---|---|---|---|---|
+| 3 | 2,000 | 41.9 / 3.2 / 0.7 = 45.8 | 34.9 / 36.4 / 27.9 = 99.2 | 5.1 + 0.84 = 6.0 | 173.9 |
+| 3 | 6,000 | 311 / 24.2 / 3.3 = 339 | 331 / 230 / 80.4 = 642 | 16.2 + 2.83 = 19.1 | 584 |
+| 4 | 2,000 | 76.8 / 9.8 / 1.4 = 87.9 | 61.6 / 97.6 / 50.1 = 209 | 38.7 + 2.95 = 41.7 | 632 |
+| 4 | 6,000 | 582 / 73.6 / 6.9 = 662 | 641 / 764 / 159 = 1,564 | 119 + 10.4 = 129 | 2,206 |
+| 4 | 20,000 | 6,100 / 1,337 / 54 = 7,491 | 7,453 / 12,980 / 575 = 21,008 | 409 + 44.9 = 454 | 9,427 |
+
+Because `permutations=0` removes the $201\times$ amortization of `matmul`, the crossover drops steeply when no relabellings are requested: in three dimensions the kernel wins at every size, and in four dimensions from about 800 pooled points on (routed at 1,024 under `method="auto"`, below which the 4-D plan build outweighs the tiny matrix product). With 200 relabellings, the two routes take the same time at about 6,000 pooled points with one job and 2,000 with four in three dimensions, and at about 8,200 pooled points with one job and 4,200 with four in four dimensions (routed at 8,192 in both dimensions); four jobs favour the kernel further because its threads evaluate independent splits against a read-only plan whereas the matrix products split the origins and contend on memory bandwidth.
+
+Direct four-dimensional comparison on the CPU (minima of two or three calls):
+
+| Dimensions | Pooled points | Relabellings | Jobs | Matrix products | Kernel |
+|---|---|---|---|---|---|
+| 4 | 1,000 | 0 | 1 | 32 ms | 19 ms |
+| 4 | 6,000 | 0 | 1 | 701 ms | 111 ms |
+| 4 | 20,000 | 0 | 1 | 8.07 s | 0.44 s |
+| 4 | 6,000 | 200 | 1 | 1.63 s | 2.22 s |
+| 4 | 6,000 | 200 | 4 | 0.82 s | 0.67 s |
+| 4 | 8,000 | 200 | 1 | 3.00 s | 3.06 s |
+| 4 | 20,000 | 200 | 1 | 22.2 s | 9.6 s |
+| 4 | 20,000 | 200 | 4 | 12.4 s | 2.84 s |
+| 4 | 100,000 | 200 | 4 | — | 20.4 s |
+
+The four-dimensional kernel plan occupies 23.7 MB at 20,000 pooled points and 140 MB at 100,000. Because the matrix products grow with the square of the pooled size from 12.4 s at 20,000 pooled points with four jobs, they would take about five minutes at 100,000 pooled points with four jobs, against 20.4 s for the kernel.
+
+### Block sizing and peak device memory
+
+In the matrix-product route, the pooled points are walked in origin blocks sized by three keyword-only limits: `block_bytes` (byte budget for the $2^d - 1$ float32 indicator matrices, $(2^d - 1) \cdot r \cdot N \cdot 4$ bytes for $r$ origin rows and $N = n_1 + n_2$ pooled points), `count_entries` (entry cap on the orthant-count tensor), and `max_block_rows` (hard upper bound on $r$). A block therefore holds few origins when the sample, the number of dimensions or the number of relabellings is large: the memory of a walk stays bounded and a walk of more blocks takes longer.
+
+- On the CPU (`ksnd2s`), `block_bytes=None` keeps a standing budget of 60 MiB per job up to four jobs (capped at about 240 MiB total beyond four jobs), `count_entries=None` caps each int64 count buffer at $2^{19}$ entries (scaling proportionally when `block_bytes` is passed explicitly), and `max_block_rows=None` applies no row cap. Every block reuses the same C-contiguous workspace buffers to avoid per-block allocation and page-fault overhead.
+- On a jax device (`ksnd2s_jax`), the defaults are `block_bytes=2**29` (512 MiB), `count_entries=None` (no count cap), and `max_block_rows=1024`.
+
+On a Tesla V100 (CUDA 12, jax 0.4.30), actual peak device memory (`device.memory_stats()["peak_bytes_in_use"]`) is governed by two regimes:
+
+- **Block-buffer regime (`_numerators`).** Inside each compiled block, XLA allocates the indicator matrices together with the boolean `below` tensor ($r N d$ bytes, about $11\%$ of the indicator budget in 3-D and $6.7\%$ in 4-D), the int32 `counts`/`orthant` tensors ($2^d r (S + 1) \cdot 4$ bytes, about $1\%$ at $N = 20{,}000, P = 200$ and $36\%$ at $N = 6{,}000, P = 2{,}000$), and 15–70 MiB of XLA/cuBLAS scratch. Where the budget and not the row cap sets the block, the runtime peak stays within $1.02\times$ to $1.21\times$ of a budget of 512 MiB or more and within $1.45\times$ of 256 MiB; at 64 and 128 MiB a constant of 70 to 90 MiB lies on top of the temporaries.
+- **Relabelling-sort floor (`_split_labels`).** Before `_numerators` runs, drawing `permutations` random splits sorts a $(P, N)$ array of 32-bit random keys on the device, peaking at about 44 bytes per $(P, N)$ entry on CUDA: 168 MiB at $N = 20{,}000, P = 200$, 839 MiB at $N = 100{,}000, P = 200$, and 504 MiB at $N = 6{,}000, P = 2{,}000$. Lowering `block_bytes` or `count_entries` below this floor does not reduce the call's peak device memory; it only shrinks the block height and slows the walk.
+
+Measured with `python tools/benchmark_ks2d2s.py --jax-only --device gpu --memory --repeats 5` on a Tesla V100-PCIE-32GB (jax 0.4.30, CUDA 12), in a job of 20 logical processors of the CPU above: every row is the minimum of 5 timed batches in a process of its own, and the peak is that of the calls alone:
+
+| Dimensions | Pooled points $N$ | Relabellings $P$ | `block_bytes` | `max_block_rows` | `count_entries` | Block rows | XLA temporaries | Peak device memory | Time |
+|---|---|---|---|---|---|---|---|---|---|
+| 3 | 20,000 | 200 | 64 MiB | 1024 | — | 119 | 86 MiB | 180 MiB | 172 ms |
+| 3 | 20,000 | 200 | 128 MiB | 1024 | — | 239 | 147 MiB | 168 MiB | 148 ms |
+| 3 | 20,000 | 200 | 256 MiB | 1024 | — | 479 | 276 MiB | 291 MiB | 151 ms |
+| 3 | 20,000 | 200 | 512 MiB | 1024 | — | 958 | 532 MiB | 547 MiB | 143 ms |
+| 3 | 20,000 | 200 | 1,024 MiB | 1024 | — | 1,024 | 567 MiB | 583 MiB | 137 ms |
+| 3 | 20,000 | 200 | 2,048 MiB | None | — | 3,834 | 2,070 MiB | 2,086 MiB | 143 ms |
+| 3 | 100,000 | 200 | 64 MiB | 1024 | — | 23 | 152 MiB | 839 MiB | 5.31 s |
+| 3 | 100,000 | 200 | 128 MiB | 1024 | — | 47 | 219 MiB | 839 MiB | 4.49 s |
+| 3 | 100,000 | 200 | 256 MiB | 1024 | — | 95 | 336 MiB | 839 MiB | 3.31 s |
+| 3 | 100,000 | 200 | 512 MiB | 1024 | — | 191 | 592 MiB | 839 MiB | 3.20 s |
+| 3 | 100,000 | 200 | 1,024 MiB | 1024 | — | 383 | 1,104 MiB | 1,182 MiB | 3.47 s |
+| 3 | 100,000 | 200 | 2,048 MiB | None | — | 766 | 2,127 MiB | 2,205 MiB | 3.16 s |
+| 4 | 6,000 | 200 | 64 MiB | 1024 | — | 186 | 75 MiB | 161 MiB | 35.2 ms |
+| 4 | 6,000 | 200 | 256 MiB | 1024 | — | 745 | 273 MiB | 366 MiB | 37.8 ms |
+| 4 | 6,000 | 200 | 512 MiB | 1024 | — | 1,024 | 372 MiB | 469 MiB | 34.5 ms |
+| 4 | 6,000 | 200 | 1,024 MiB | None | — | 2,982 | 1,035 MiB | 1,039 MiB | 42.6 ms |
+| 4 | 20,000 | 200 | 64 MiB | 1024 | — | 55 | 84 MiB | 179 MiB | 346 ms |
+| 4 | 20,000 | 200 | 256 MiB | 1024 | — | 223 | 288 MiB | 303 MiB | 322 ms |
+| 4 | 20,000 | 200 | 512 MiB | 1024 | — | 447 | 561 MiB | 577 MiB | 321 ms |
+| 4 | 20,000 | 200 | 1,024 MiB | 1024 | — | 894 | 1,107 MiB | 1,122 MiB | 305 ms |
+| 4 | 20,000 | 200 | 2,048 MiB | 1024 | — | 1,024 | 1,265 MiB | 1,281 MiB | 297 ms |
+| 4 | 20,000 | 200 | 2,048 MiB | None | — | 1,789 | 2,199 MiB | 2,215 MiB | 309 ms |
+| 4 | 20,000 | 200 | 4,096 MiB | None | — | 3,579 | 4,384 MiB | 4,400 MiB | 303 ms |
+| 4 | 20,000 | 0 | 256 MiB | 1024 | — | 223 | 281 MiB | 340 MiB | 141 ms |
+| 4 | 20,000 | 0 | 512 MiB | 1024 | — | 447 | 546 MiB | 546 MiB | 95.9 ms |
+| 4 | 100,000 | 200 | 64 MiB | 1024 | — | 11 | 158 MiB | 839 MiB | 20.83 s |
+| 4 | 100,000 | 200 | 128 MiB | 1024 | — | 22 | 218 MiB | 839 MiB | 11.55 s |
+| 4 | 100,000 | 200 | 256 MiB | 1024 | — | 44 | 349 MiB | 839 MiB | 9.97 s |
+| 4 | 100,000 | 200 | 512 MiB | 1024 | — | 89 | 622 MiB | 839 MiB | 7.72 s |
+| 4 | 100,000 | 200 | 1,024 MiB | 1024 | — | 178 | 1,164 MiB | 1,243 MiB | 7.46 s |
+| 4 | 100,000 | 200 | 2,048 MiB | 1024 | — | 357 | 2,256 MiB | 2,335 MiB | 8.03 s |
+| 4 | 6,000 | 2,000 | 256 MiB | 1024 | — | 745 | 347 MiB | 504 MiB | 224 ms |
+| 4 | 6,000 | 2,000 | 256 MiB | 1024 | 2^21 | 65 | 79 MiB | 504 MiB | 321 ms |
+| 4 | 6,000 | 2,000 | 256 MiB | 1024 | 2^19 | 16 | 61 MiB | 504 MiB | 583 ms |
+| 4 | 6,000 | 2,000 | 512 MiB | 1024 | — | 1,024 | 452 MiB | 504 MiB | 197 ms |
+
+The default `block_bytes=2**29` (512 MiB) with `max_block_rows=1024` is close to the fastest setting at every size measured. Against 256 MiB it cuts 4-D $N = 100{,}000, P = 200$ from 9.97 s to 7.72 s at the same 839 MiB peak, and 4-D $N = 20{,}000, P = 0$ from 141 ms to 95.9 ms at a peak that rises from 340 to 546 MiB; with 200 relabellings at $N \le 20{,}000$ it changes the time by less than a tenth (151 to 143 ms in 3-D at $N = 20{,}000$, 322 to 321 ms in 4-D, 37.8 to 34.5 ms in 4-D at $N = 6{,}000$) at a peak that rises from about 300 to about 550–580 MiB at $N = 20{,}000$ and from 366 to 469 MiB at $N = 6{,}000$. A budget of 1,024 MiB or more buys at most a further 8% (137 ms against 143 ms in 3-D at $N = 20{,}000$; 297 ms against 321 ms in 4-D) for up to twice the device memory, and in 3-D at $N = 100{,}000$ the capped 1,024 MiB block is slower (3.47 s against 3.20 s). Removing `max_block_rows=1024` adds device memory without speeding up the walk: at $N = 20{,}000$, 1,024 rows at 2,048 MiB take 297 ms at 1,281 MiB in 4-D against 309 ms at 2,215 MiB with the cap off, and in 3-D 3,834 rows at 2,048 MiB take 143 ms at 2,086 MiB against 137 ms for 1,024 rows at 1,024 MiB; in 4-D at $N = 6{,}000$ the capped 512 MiB block takes 34.5 ms and the uncapped 1,024 MiB block 42.6 ms. With many relabellings (4-D, $N = 6{,}000, P = 2{,}000$) the default takes 197 ms (1,024 rows, XLA temporaries 452 MiB, peak 504 MiB from the relabelling sort); at 256 MiB it takes 224 ms (745 rows, `counts` adding 91 MiB on top of the 256 MiB indicators, temporaries 347 MiB, peak still 504 MiB), and setting `count_entries=2**21` or `2**19` drops block rows to 65 or 16 and slows execution to 321 ms or 583 ms while the 504 MiB sort peak remains unchanged.
+
+## 2. Energy test
+
+### Whole-sample and chunked tests
+
+The whole-sample energy test builds the pooled pairwise distance matrix: 8 bytes per pair with numpy (800 MB at 5,000 points per sample) and 4 bytes per pair in float32 on a jax device. The chunked test builds no pooled distance matrix.
+
+In three dimensions on the CPU (minima of 5 calls of `tools/benchmark_energy.py`, jax 0.4.30):
+
+| Dimensions | Points per sample | `energy_distance` | `energynd2s`, 200 relabellings | `energynd2s_jax` (CPU), 200 relabellings | `energy_null` | `energynd2s_jax` (CPU), closed-form p-value |
+|---|---|---|---|---|---|---|
+| 3 | 1,000 | 15 ms | 49 ms | 19 ms | 0.13 s | 37 ms |
+| 3 | 2,000 | 82 ms | 0.17 s | 59 ms | 0.52 s | 0.20 s |
+| 3 | 5,000 | 0.52 s | 0.77 s | 0.23 s | 3.6 s | 1.9 s |
+
+With `batch_size=2000` (accumulating the pooled distance matrix in row blocks instead of materializing it whole), `energynd2s_jax` on the CPU takes 19 ms, 60 ms and 0.26 s for 200 relabellings at the three sizes above, and 39 ms, 0.20 s and 1.6 s for the closed-form three-moment p-value.
+
+On a Tesla V100 (minima of 5 batches in the 20-core job), whole-sample `energynd2s_jax` takes:
+
+| Dimensions | Points per sample | `energynd2s_jax` (V100), 200 relabellings | `energynd2s_jax` (V100), closed-form p-value |
+|---|---|---|---|
+| 3 | 1,000 | 4.5 ms | 2.5 ms |
+| 3 | 2,000 | 4.9 ms | 11 ms |
+| 3 | 5,000 | 9.5 ms | 0.16 s |
+
+For the chunked test with `chunk_size=500` and `chunk_iter=10` (the CPU columns as above; the V100 column from one job of 20 cores of that CPU, minima of 5 batches):
+
+| Dimensions | Points per sample | `energynd2s`, chunked, 200 relabellings | `energynd2s_jax` (CPU), chunked, 200 relabellings | `energynd2s_jax` (V100), chunked, 200 relabellings |
+|---|---|---|---|---|
+| 3 | 20,000 | 7.8 s | 1.6 s | 28 ms |
+| 3 | 100,000 | 9.7 s | 2.5 s | 85 ms |
+
+### The cost of the three laws
+
+Measured CPU times of `energy_null` on two samples of standard normal points in three dimensions, the second shifted by 0.1 in every coordinate (minima of 3 calls):
+
+| Dimensions | Points per sample | Rank-one law | Three-moment law | Quadratic law |
+|---|---|---|---|---|
+| 3 | 1,000 | 65 ms | 0.15 s | 0.60 s |
+| 3 | 2,000 | 0.29 s | 0.52 s | 2.2 s |
+| 3 | 5,000 | 1.8 s | 3.4 s | 23 s |
+
+The rank-one law needs the pooled distance matrix and three sums of it. The three-moment law adds one matrix product (80 ms, 0.23 s and 1.6 s at the three sizes). The quadratic law adds the eigendecomposition (0.35 s, 1.4 s and 20 s) and Imhof's inversion (0.12 s, 0.25 s and 0.81 s).
+
+### The quadratic law on a spectrum of few terms
+
+Imhof's inversion integrates the characteristic function period by period, and the period shortens as the statistic moves away from its mean. On a form with one coefficient one p-value takes 2.1 s at $z = 0.5$, 6.3 s at $z = 3$ and 18 s at $z = 9$, and with two coefficients 0.76 s at $z = 1$ and 2.2 s at $z = 4.5$. Real samples give spectra of thousands of terms, whose inversion takes less than a second; their time lies in the eigendecomposition.
+
+## 3. Reproducing the measurements
+
+Install the package (with `pip install ".[jax]"` for the jax rows) and run the scripts under `tools/`:
+
+- **Kolmogorov–Smirnov, two dimensions:** `python tools/benchmark_ks2d2s.py --n 1000 5000 10000 20000 50000 100000` (add `--generic` to compare against matrix products).
+- **Kolmogorov–Smirnov, workers:** `python tools/benchmark_ks2d2s.py --n 10000 50000 --permutations 100 --n-jobs 2 4` (add `--backend loky` for processes).
+- **Kolmogorov–Smirnov, three and four dimensions:** `python tools/benchmark_ks2d2s.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` (replace `--dims 3` with `--dims 4`; add `--device cpu` or `--device gpu`, `--jax-only`, or `--method kernel matmul` to compare the Fortran kernel against matrix products side by side).
+- **Kolmogorov–Smirnov, block budgets and peak device memory:** `python tools/benchmark_ks2d2s.py --dims 4 --n 10000 50000 --permutations 200 --jax-only --device gpu --block-bytes 256 512 1024 --memory --repeats 5` (add `--max-block-rows none` or `--count-entries N`; omit `--jax-only` and pass `--method matmul` to sweep CPU block budgets).
+- **Energy test, whole samples:** `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` (add `--device cpu` or `--device gpu`, `--jax-only`, `--law rank_one` / `three_moment` / `quadratic`, or `--batch-size 2000`).
+- **Energy test, chunked mode:** `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5`.

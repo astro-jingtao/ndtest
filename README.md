@@ -23,7 +23,7 @@ x2, y2 = rng.normal(size=(2, 1000))
 D, p = ks2d2s(x1, y1, x2, y2)
 ```
 
-It takes the coordinates of the two samples and returns the statistic `D`, computed in double precision, and the two-tailed p-value `p`. The coordinates are one-dimensional array-likes of equal length within each sample, and the two samples may have different sizes. `permutations=N` selects the permutation p-value with `N` relabellings. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs) and `backend` the joblib backend that runs them, threads by default (see Performance). All four are keyword arguments.
+It takes the coordinates of the two samples and returns the statistic `D`, computed in double precision, and the two-tailed p-value `p`. The coordinates are one-dimensional array-likes of equal length within each sample, and the two samples may have different sizes. `permutations=N` selects the permutation p-value with `N` relabellings. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs) and `backend` the joblib backend that runs them, threads by default (see [Performance](docs/performance.md)). All four are keyword arguments.
 
 `ksnd2s` runs the test in any number of dimensions:
 
@@ -37,7 +37,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = ksnd2s(x1, x2, permutations=200, rng=0)
 ```
 
-Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `ksnd2s` calls the Fortran kernel by default and returns what `ks2d2s` returns. `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`: with the kernels of three and four dimensions the jobs share the ranked plan and take the relabellings, and where the matrix products compute the statistic `n_jobs` splits the points into contiguous ranges over the jobs. In three dimensions a pooled sample of 8,192 points or more, and any call with `permutations=0`, takes a kernel as well; in four dimensions a pooled sample of 8,192 points or more, and with `permutations=0` one of 1,024 points or more, takes a kernel; `method` (`"auto"`, `"kernel"` or `"matmul"`) lets a caller choose the route explicitly (`"kernel"` is available in two, three and four dimensions). For the matrix-product route, `block_bytes`, `count_entries` and `max_block_rows` adjust the memory and row limits of each origin block without changing the defaults. In five or more dimensions the time grows with the square of the size of the pooled sample (see Performance), and `ksnd2s_jax` is the faster choice for large samples there.
+Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `ksnd2s` calls the Fortran kernel by default and returns what `ks2d2s` returns. `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`: with the kernels of three and four dimensions the jobs share the ranked plan and take the relabellings, and where the matrix products compute the statistic `n_jobs` splits the points into contiguous ranges over the jobs. Under `method="auto"`, three and four dimensions switch between the sub-quadratic Fortran kernels and matrix products by sample size; `method` (`"auto"`, `"kernel"` or `"matmul"`) lets a caller choose the route explicitly (`"kernel"` is available in two, three and four dimensions), and `block_bytes`, `count_entries` and `max_block_rows` adjust the memory and row limits of each origin block on the matrix-product route. In five or more dimensions the time grows with the square of the size of the pooled sample, and `ksnd2s_jax` is the faster choice for large samples there (see [docs/performance.md](docs/performance.md)).
 
 `ksnd2s_jax` computes the test of `ksnd2s` on a jax device:
 
@@ -51,7 +51,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-`permutations` is the one of `ksnd2s`. `seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU tests, whose `rng` is a seed or a generator of numpy. `block_bytes` (default `512 MiB`), `count_entries` and `max_block_rows` (default `1024`) adjust the device block limits. The statistic is the same. The counts are exact while `n1 * n2` stays below `2^31`. In two dimensions, 200 relabellings take about 5 ms with 1,000 points per sample and about 63 ms with 10,000 on a Tesla V100, and about 23 ms and 0.65 s on a CPU, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value and 47 ms and 0.45 s with the same relabellings on that CPU (see Performance).
+`permutations` is the one of `ksnd2s`. `seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU tests, whose `rng` is a seed or a generator of numpy. `block_bytes` (default `512 MiB`), `count_entries` and `max_block_rows` (default `1024`) adjust the device block limits. The statistic is the same, and the counts are exact while `n1 * n2` stays below `2^31`. CPU and GPU timings and peak device memory are in [docs/performance.md](docs/performance.md).
 
 jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
 
@@ -92,30 +92,7 @@ statistic, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
 
 It takes the options of `energynd2s` but `rng`, which `seed` replaces: the relabellings are those of `jax.random`. `batch_size` makes it accumulate the pooled distance matrix in row blocks instead of holding it whole on the device; the chunked mode builds none of it, and the quadratic law needs all of it. `energy_distance_jax` is the statistic on the device.
 
-The test on the whole samples holds the pooled distance matrix, 8 bytes per pair of points with numpy and 4 on the device: 800 MB at 5,000 points per sample. The chunked test holds none of it. In three dimensions, on the CPU described under Performance with jax 0.4.30, the minima of 5 calls of `tools/benchmark_energy.py` are, for the tests on the whole samples:
-
-| Dimensions | Points per sample | `energy_distance` | `energynd2s`, 200 relabellings | `energynd2s_jax` on the CPU, 200 relabellings | `energy_null` | `energynd2s_jax` on the CPU, closed-form p-value |
-|------------|-------------------|-------------------|--------------------------------|-----------------------------------------------|---------------|-------------------------------------------------|
-| 3          | 1,000             | 15 ms             | 49 ms                          | 19 ms                                         | 0.13 s        | 37 ms                                           |
-| 3          | 2,000             | 82 ms             | 0.17 s                         | 59 ms                                         | 0.52 s        | 0.20 s                                          |
-| 3          | 5,000             | 0.52 s            | 0.77 s                         | 0.23 s                                        | 3.6 s         | 1.9 s                                           |
-
-and for the chunked test with `chunk_size=500` and `chunk_iter=10`:
-
-| Dimensions | Points per sample | `energynd2s`, chunked, 200 relabellings | `energynd2s_jax` on the CPU, chunked, 200 relabellings | `energynd2s_jax` on a Tesla V100, chunked, 200 relabellings |
-|------------|-------------------|-----------------------------------------|--------------------------------------------------------|-------------------------------------------------------------|
-| 3          | 20,000            | 7.8 s                                   | 1.6 s                                                  | 28 ms                                                       |
-| 3          | 100,000           | 9.7 s                                   | 2.5 s                                                  | 85 ms                                                       |
-
-On a Tesla V100, in the job of 20 cores of that CPU described under Performance, `energynd2s_jax` takes the minima of 5 batches of a run, in the chunked test in the last column above and on the whole samples here:
-
-| Dimensions | Points per sample | 200 relabellings | Closed-form p-value |
-|------------|-------------------|------------------|---------------------|
-| 3          | 1,000             | 4.5 ms           | 2.5 ms              |
-| 3          | 2,000             | 4.9 ms           | 11 ms               |
-| 3          | 5,000             | 9.5 ms           | 0.16 s              |
-
-With `batch_size=2000` the device on the CPU takes 19 ms, 60 ms and 0.26 s for the 200 relabellings at the three sizes of the table of the whole samples, and 39 ms, 0.20 s and 1.6 s for the closed-form p-value. To measure on your machine, install the package and run `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` for the whole-sample tables (add `--device cpu` or `--device gpu`, `--jax-only`, `--law`, or `--batch-size 2000`), and `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5` for the chunked table.
+The whole-sample test holds the pooled distance matrix (8 bytes per pair with numpy, 4 bytes per pair in float32 on a jax device), while the chunked test holds none of it. CPU and GPU timings for the whole-sample, chunked, blocked (`batch_size`) and closed-form modes are in [docs/performance.md](docs/performance.md#2-energy-test).
 
 ## Kolmogorov–Smirnov test or energy test
 
@@ -135,8 +112,9 @@ The definitions of the two statistics and their p-values are in [docs/ks_theory.
 
 ## Documentation
 
-- [The Kolmogorov–Smirnov test in several dimensions](docs/ks_theory.md): the definition of the statistic, what it detects, its analytic and permutation p-values, and how the backends compute.
-- [The energy test: theory](docs/energy_theory.md): the energy distance, the permutation test with its two-tailed mode, and the closed-form null with the measured calibration and cost of its three laws.
+- [The Kolmogorov–Smirnov test in several dimensions](docs/ks_theory.md): the definition of the statistic, what it detects, its analytic and permutation p-values, and the algorithms behind the backends.
+- [The energy test: theory](docs/energy_theory.md): the energy distance, the permutation test with its two-tailed mode, and the closed-form null with the measured calibration of its three laws.
+- [Performance](docs/performance.md): CPU and GPU timings, route crossovers, block-budget and peak VRAM measurements, energy-test timings, and commands to reproduce them.
 
 ## Installation
 
@@ -157,59 +135,17 @@ On Windows a [MinGW-w64](https://www.mingw-w64.org/) toolchain provides both the
 
 ## Performance
 
-`tools/benchmark_ks2d2s.py` times one evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic p-value, in two dimensions, on two samples of standard normal points each (the second one with y = x + noise). The times below are the minimum of 7 batches of one run, measured on an Intel Xeon Gold 6248 CPU @ 2.50GHz with gfortran 8.5.0, Python 3.9 and numpy 2.0.2.
+In two, three and four dimensions `ks2d2s` and `ksnd2s` run sub-quadratic Fortran kernels (n log n, n log² n and n log³ n) that release the GIL, so the relabellings of `n_jobs` threads run at the same time and start no worker processes; outside those dimensions (and below the 3-D/4-D crossover with relabellings, or on a jax device) the Kolmogorov–Smirnov test compares every pair of pooled points once, in origin blocks of a fixed memory budget. The energy test computes the pooled distance matrix once, or estimates the statistic on sub-samples in chunked mode. Representative times on an Intel Xeon Gold 6248 CPU and a Tesla V100:
 
-| Dimensions | Points per sample | One direction | `ks2d2s` with analytic p-value |
-|------------|-------------------|---------------|-------------------------------|
-| 2          | 1,000             | 0.14 ms       | 0.55 ms                       |
-| 2          | 5,000             | 0.73 ms       | 1.8 ms                        |
-| 2          | 10,000            | 1.6 ms        | 3.5 ms                        |
-| 2          | 20,000            | 3.6 ms        | 7.8 ms                        |
-| 2          | 50,000            | 10 ms         | 21 ms                         |
-| 2          | 100,000           | 22 ms         | 45 ms                         |
-
-One direction sorts both samples by x, ranks the y coordinates and runs the Fortran kernel, so its running time grows with (n1 + n2) log(n1 + n2). `ks2d2s` evaluates the statistic once per direction and averages the two.
-
-A permutation p-value sorts and ranks the pooled sample once and evaluates the statistic once per direction for every relabelling: with `permutations=100` and 10,000 points per sample, the 200 evaluations take about 0.23 s serially, and 50,000 points per sample take 1.4 s. `n_jobs` spreads the relabellings over workers; `backend` chooses what joblib runs them in, threads by default, and the times below are those of the first call in a process with `permutations=100`, in two dimensions:
-
-| Dimensions | Points per sample | `n_jobs=2`, threads (default) | `n_jobs=4`, threads (default) | `n_jobs=2`, processes (`backend="loky"`) | `n_jobs=4`, processes |
-|------------|-------------------|-------------------------------|-------------------------------|------------------------------------------|-----------------------|
-| 2          | 10,000            | 0.12 s                        | 0.073 s                       | 0.80 s                                   | 0.74 s                |
-| 2          | 50,000            | 0.67 s                        | 0.35 s                        | 1.4 s                                    | 1.2 s                 |
-
-The Fortran kernel and the numpy sorting release the GIL, so the threads run at the same time and start no worker processes. Processes pay about 0.65 s of worker start-up on the first call; a process that calls `ks2d2s` again reuses the workers, and 50,000 points then take 0.45 s with `n_jobs=4`, against 0.34 s with four threads. `backend` takes every backend joblib knows, and `None` leaves the choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
-
-Outside two dimensions, `ksnd2s` compares every pair of pooled points once and takes the counts of the observed split and of every relabelling as matrix products of the 0/1 comparison matrices with the labels; `ksnd2s_jax` does the same on the device. The time of both grows with the square of the size of the pooled sample. In three dimensions, from 8,192 pooled points on and whenever `permutations=0`, `ksnd2s` takes a kernel instead, whose time grows with n log² n: the pooled sample is ranked once, and the count of every orthant of an origin comes from three sweeps and a divide and conquer that every relabelling shares; below 8,192 pooled points the matrix products are the faster route when relabellings are asked. In three dimensions, on standard normal points, `ksnd2s` takes on the CPU above:
-
-| Dimensions | Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` |
-|------------|-------------------|---------------------------|----------------------------|----------------------------------------|
-| 3          | 1,000             | 5.2 ms                    | 0.10 s                     | 63 ms                                  |
-| 3          | 3,000             | 17 ms                     | 0.73 s                     | 0.41 s                                 |
-| 3          | 10,000            | 71 ms                     | 2.3 s                      | 0.74 s                                 |
-| 3          | 50,000            | 0.44 s                    | 14.6 s                     | 4.4 s                                  |
-
-The statistic alone runs the kernel at every size; with relabellings, the first two rows lie below 8,192 pooled points, where `ksnd2s` runs the matrix products, and in the last two the kernel runs. `ksnd2s_jax` takes on a jax device:
-
-| Dimensions | Points per sample | On the CPU, statistic alone | On the CPU, 200 relabellings | On a Tesla V100, statistic alone | On a Tesla V100, 200 relabellings |
-|------------|-------------------|-----------------------------|------------------------------|-----------------------------------|------------------------------------|
-| 3          | 1,000             | 8.9 ms                      | 38 ms                        | 1.7 ms                            | 6.7 ms                             |
-| 3          | 3,000             | 59 ms                       | 0.17 s                       | 7.5 ms                            | 19 ms                              |
-| 3          | 10,000            | 0.65 s                      | 1.7 s                        | 40 ms                             | 0.15 s                             |
-| 3          | 50,000            | 22 s                        | 99 s                         | 1.0 s                             | 3.3 s                              |
-
-The rows up to 10,000 points per sample of both tables are the minima of 3 calls on the CPU above, with jax 0.4.30 on the device; the row of 50,000 points and the columns of the V100 are the minima of 5 batches of one job of 20 cores of that CPU and a Tesla V100 (jax 0.4.30 for CUDA 12). On the device the time grows with the square of the size of the pooled sample. At 50,000 points per sample, the largest size measured, the V100 returns the permutation p-value of 200 relabellings in less time than the CPU with four jobs, 3.3 s against 4.4 s, and the statistic alone in more, 1.0 s against 0.44 s. The first call in a process also compiles the kernel for the device: about 2 s more for `ksnd2s_jax` and for `energynd2s_jax` at 1,000 points per sample on the V100.
-
-In four dimensions `ksnd2s` takes a kernel of n log³ n from 8,192 pooled points on, and with `permutations=0` from 1,024 pooled points on; below those sizes the matrix products run. On the CPU above, in four dimensions:
-
-| Dimensions | Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` |
+| Test | Dimensions | Points per sample | CPU (numpy / Fortran) | Tesla V100 (`_jax`) |
 |---|---|---|---|---|
-| 4 | 1,000 | 35 ms | 0.21 s | 0.13 s |
-| 4 | 3,000 | 0.11 s | 1.68 s | 0.91 s |
-| 4 | 10,000 | 0.45 s | 9.6 s | 2.84 s |
+| Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms analytic) | 63 ms |
+| Kolmogorov–Smirnov | 3 | 10,000 | 2.3 s (0.74 s, `n_jobs=4`) | 0.14 s |
+| Kolmogorov–Smirnov | 4 | 10,000 | 9.6 s (2.84 s, `n_jobs=4`) | 0.32 s |
+| Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 9.5 ms |
+| Energy (chunked, `chunk_size=500`) | 3 | 100,000 | 9.7 s | 85 ms |
 
-The statistic alone runs the kernel at every one of these sizes; with relabellings, the first two rows lie below 8,192 pooled points, where `ksnd2s` runs the matrix products, and in the last row the kernel runs. The rows are the minima of 3 calls. At 50,000 points per sample the kernel returns the permutation p-value of 200 relabellings with four jobs in 20.4 s, with a plan of 140 MB. On a Tesla V100 with the default 256 MiB block budget, `ksnd2s_jax` in four dimensions takes 2.7 ms / 8.6 ms at 1,000 points per sample, 14 ms / 37 ms at 3,000, and 0.14 s / 0.32 s at 10,000 (statistic alone / 200 relabellings), and 10.0 s for 200 relabellings at 50,000 (7.7 s with `block_bytes=512 * 2**20`; see [docs/ks_theory.md](docs/ks_theory.md#gpu-block-sizing-and-peak-device-memory) for the GPU block-budget and peak VRAM measurements).
-
-To measure on your machine, install the package and run `python tools/benchmark_ks2d2s.py --n 1000 5000 10000 20000 50000 100000` for the two-dimensional table, `python tools/benchmark_ks2d2s.py --n 10000 50000 --permutations 100 --n-jobs 2 4` for the worker table (add `--backend loky` for processes), `python tools/benchmark_ks2d2s.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` for the three-dimensional tables (add `--device cpu` or `--device gpu`, `--jax-only`, `--method kernel matmul` to compare the Fortran kernel against matrix products side by side, or `--generic` in two dimensions), or `python tools/benchmark_ks2d2s.py --dims 4 --n 1000 3000 10000 --permutations 200 --n-jobs 4 --repeats 3` for the four-dimensional table.
+Full timing tables across sample sizes, worker backends, 3-D/4-D route crossovers, GPU block budgets and peak VRAM, closed-form law costs, and the commands for `tools/benchmark_ks2d2s.py` and `tools/benchmark_energy.py` are in [docs/performance.md](docs/performance.md).
 
 ## Development
 

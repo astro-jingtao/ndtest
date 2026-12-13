@@ -1,6 +1,6 @@
 # The energy test: theory
 
-ndtest compares two samples of points in any number of dimensions through their energy distance. This document states the statistic, the permutation test built on it, the closed-form approximation of the null, and what is measured about each. The usage is in the [README](../README.md). The Kolmogorov–Smirnov test of the package is described in [ks_theory.md](ks_theory.md).
+ndtest compares two samples of points in any number of dimensions through their energy distance. This document states the statistic, the permutation test built on it, the closed-form approximation of the null, and what is measured about each. The usage is in the [README](../README.md); timings and memory behaviour are in [performance.md](performance.md). The Kolmogorov–Smirnov test of the package is described in [ks_theory.md](ks_theory.md).
 
 ## 1. The energy distance
 
@@ -93,7 +93,7 @@ with independent standard normals $Z_j$: unit variance, so that $z$ compares wit
 - **`law="three_moment"` (the default).** $Q$ as a scaled $\chi^2_d$ with $d = 8 / \mathrm{skew}^2$, which matches the mean, the variance and the skewness. $S_3 = \operatorname{tr} A^3$ is one matrix product.
 - **`law="quadratic"`.** The distribution of $Q$ over all eigenvalues, by Imhof's (1961) inversion of its characteristic function. It needs the eigendecomposition of $A$. Where the inversion would integrate more than $2 \times 10^7$ panel-and-term pairs, the three-moment p-value stands in and `quadratic_exact` is False.
 
-### Calibration and cost
+### Calibration
 
 The table compares each law with the null itself. Every pooled sample is split 400 + 400 points unless stated, both samples drawn from the same distribution; the reference is the fraction of $10^6$ random relabellings whose standardized statistic reaches a threshold, at three levels. A cell gives the ratio of the law's p-value to that fraction at $10^{-2}$, $10^{-3}$ and $10^{-4}$: above 1 conservative, below 1 anti-conservative. At $10^{-4}$ about 100 relabellings reach the threshold, so the ratios there have a standard error of 10 percent.
 
@@ -131,22 +131,14 @@ The permutation null puts 1.2% to 11.4% of its splits below the three-moment bou
 
 The figure contrasts the three analytical densities against the empirical histogram of 500,000 random relabellings on two 400 + 400 pooled samples (top row: linear density clipped at 1.35; bottom row: logarithmic density down to $3 \times 10^{-4}$; thin vertical lines mark the left support boundaries $-1/\sqrt{2} \approx -0.71$ for `rank_one` and $-\sqrt{d_{\mathrm{eff}}/2}$ for `three_moment`; generated with `python tools/plot_energy_lower_tail.py`). On the 2-D ridge ($d_{\mathrm{eff}} = 1.29 < 2$, left), both `rank_one` ($d = 1$) and `three_moment` ($d < 2$) have $\chi^2_d$ densities that diverge as $(z - z_0)^{d/2 - 1}$ at their left boundaries while 11.9% of relabellings fall strictly left of $-0.80$ in the zero-density region. On the 2-D isotropic Gaussian ($d_{\mathrm{eff}} = 2.46 > 2$, right), `three_moment` vanishes cleanly to 0 at $-1.11$ rather than diverging, yet still assigns zero probability to the 3.5% of relabellings below $-1.11$. In both regimes the exact quadratic-form density tracks the permutation histogram smoothly into the deep lower tail toward $-\sum_j \mu_j$.
 
-The times below are those of `energy_null` on two samples of standard normal points in three dimensions, the second shifted by 0.1 in every coordinate, on the CPU described in the [README](../README.md#performance) with Python 3.9 and numpy 2.0.2: the smallest of three calls.
-
-| Dimensions | Points per sample | Rank-one law | Three-moment law | Quadratic law |
-|---|---|---|---|---|
-| 3 | 1,000 | 65 ms | 0.15 s | 0.60 s |
-| 3 | 2,000 | 0.29 s | 0.52 s | 2.2 s |
-| 3 | 5,000 | 1.8 s | 3.4 s | 23 s |
-
-The rank-one law needs the pooled distance matrix and three sums of it. The three-moment law adds one matrix product, 80 ms, 0.23 s and 1.6 s at the three sizes. The quadratic law adds the eigendecomposition, 0.35 s, 1.4 s and 20 s, and the inversion, 0.12 s, 0.25 s and 0.81 s.
+The time of each law is measured in [performance.md](performance.md#the-cost-of-the-three-laws).
 
 ## 4. Limits
 
 1. **The laws are approximations with a measured range.** The mean and the standard deviation of `energy_null` are exact; the shape is the Gaussian quadratic form, exact only as the samples grow. The table of Section 3 states the range on the samples measured, at 30 + 30 and 400 + 400 points, and nothing is measured below $10^{-4}$. A p-value from a law is read with its row of the table in mind; a decision at a level that the permutation test can reach is confirmed with a number of relabellings in `energynd2s`.
 2. **The power of the test depends on the feature weights.** The distance weighs each feature by its spread, so `scale` decides which alternatives the test sees, and no scale is best against every alternative. In the test suite, on three pairs of samples of 400 points whose first feature carries a hundred times the spread of the second, a shift of 0.5 in the second feature leaves the median p-value above 0.05 without `scale`, and `scale=[0.01, 1]` gives the smallest p-value in every pair. The Kolmogorov–Smirnov test ranks every coordinate on its own and needs no scale; the [README](../README.md#kolmogorovsmirnov-test-or-energy-test) compares the two tests on this design.
 3. **The device computes in float32.** `energynd2s_jax` and `energy_distance_jax` keep the dtype of a floating input and take jax's default float otherwise; without the 64-bit mode of jax a float64 input becomes float32, with it float64 stays float64. Each squared distance is the sum of the squared differences of the coordinates, and every sum is rounded in the working dtype; the matrix products of the masks with the distance matrix run at the full precision of the dtype. On three pairs of samples the statistic agreed with the numpy one to $1 \times 10^{-4}$ relative, at 1,000 and 4,000 points per sample. `energynd2s_jax` takes an integer `seed` and draws its relabellings with `jax.random`, where `energynd2s` takes `rng` as `numpy.random.default_rng` does; the p-values of the two are those of different relabellings. The device gives the closed-form p-value in the same float32: the device sums the centered matrix and the host forms the mean, the standard deviation and the p-value in float64. With `batch_size` the quadratic law is refused, because it needs the whole matrix, and the three-moment law builds every slab of the matrix once more per slab, for the products of two slabs that the trace of its cube needs. The chunked mode of the device takes no `batch_size`, since it builds no pooled distance matrix.
-4. **The quadratic law is slow on a spectrum of one or two terms.** The inversion integrates the characteristic function period by period, and the period shortens as the statistic moves away from its mean: on a form with one coefficient one p-value takes 2.1 s at $z = 0.5$, 6.3 s at $z = 3$ and 18 s at $z = 9$, and with two coefficients 0.76 s at $z = 1$ and 2.2 s at $z = 4.5$. Real samples give spectra of thousands of terms, whose inversion takes less than a second; their time lies in the eigendecomposition.
+4. **The quadratic law is slow on a spectrum of one or two terms.** The inversion integrates the characteristic function period by period, and the period shortens as the statistic moves away from its mean. Real samples give spectra of thousands of terms, whose inversion takes less than a second; their time lies in the eigendecomposition. The times on spectra of one and two terms are in [performance.md](performance.md#the-quadratic-law-on-a-spectrum-of-few-terms).
 5. **The measurements are narrower than the claims they support.** The laws are calibrated on the ten pooled samples of the table and on none other. The power that `scale` decides is measured on one design, that of limit 2. The false-positive rate of the overfit flag is held by one test of 100 pairs of samples, which bounds the number of flags between 0 and 12 at a level of 0.05.
 
 ## 5. References
