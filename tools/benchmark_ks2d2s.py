@@ -18,6 +18,7 @@ import argparse
 from collections.abc import Callable
 import os
 import statistics
+import sys
 import time
 
 import numpy as np
@@ -204,10 +205,15 @@ def main() -> None:
     ksnd2s_jax = None
     if args.jax:
         if args.device is not None:
-            os.environ["JAX_PLATFORMS"] = args.device
+            # "gpu" leaves the choice of the GPU backend to jax: a named list of platforms
+            # must all initialize, and a CUDA-only install has no ROCm plugin
+            os.environ["JAX_PLATFORMS"] = "" if args.device == "gpu" else args.device
         from ndtest import ks_jax  # noqa: PLC0415 - jax is an optional dependency
 
-        print(f"jax devices: {ks_jax.jax.devices()}", flush=True)
+        devices = ks_jax.jax.devices()
+        if args.device == "gpu" and devices[0].platform == "cpu":
+            sys.exit(f"--device gpu needs a GPU device; the devices of jax are {devices}")
+        print(f"jax devices: {devices}", flush=True)
         ksnd2s_jax = ks_jax.ksnd2s_jax
 
     for n in args.n:
