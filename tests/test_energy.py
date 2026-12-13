@@ -11,6 +11,8 @@ from scipy.stats import chi2, spearmanr
 import ndtest.energy
 from ndtest.energy import (
     _assemble_pvalue,
+    _chunk_energy_distance,
+    _chunk_within_scales,
     _masked_energy_stats,
     _qf_cdf,
     _qf_sf,
@@ -775,9 +777,67 @@ class TestEnergyTestChunked:
 
     def test_chunk_options_must_be_positive_ints(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
-        for size, count in ((0, 2), (20, 0), (-1, 2), (2.5, 2), (20, "3")):
+        for size, count in ((0, 2), (20, 0), (-1, 2), (2.5, 2), (20, "3"), (True, 2)):
             with pytest.raises(ValueError, match="positive ints"):
                 energynd2s(x1, x2, permutations=5, chunk_size=size, chunk_iter=count)
+
+    @pytest.mark.parametrize(("nx", "ny", "c"), [(6, 5, 3), (4, 6, 5)])
+    def test_chunk_unbiased_expectation_equals_whole_sample_v_statistic(
+        self, energy_samples, nx, ny, c
+    ):
+        # Enumerating every without-replacement sub-sample pair confirms exact unbiasedness
+        # for the whole-sample V-statistic, including when chunk_size clamps one sample only
+        x1, x2 = energy_samples(n_x=nx, n_y=ny, shift=0.3)
+        scale_xx, scale_yy = _chunk_within_scales(nx, ny, c, True)
+        cx, cy = min(nx, c), min(ny, c)
+        estimates = [
+            _chunk_energy_distance(x1[list(a)], x2[list(b)], scale_xx, scale_yy)
+            for a in itertools.combinations(range(nx), cx)
+            for b in itertools.combinations(range(ny), cy)
+        ]
+        assert np.mean(estimates) == pytest.approx(energy_distance(x1, x2), rel=1e-12, abs=1e-12)
+
+    def test_chunk_unbiased_removes_bias_and_keeps_power(self, energy_samples):
+        # Identical samples have whole-sample V-statistic 0: biased chunks stay strictly
+        # positive whereas unbiased chunks average around 0
+        x1, _ = energy_samples(n_x=60, n_y=60)
+        rng_b = np.random.default_rng(12)
+        rng_u = np.random.default_rng(12)
+        biased, _ = energynd2s(
+            x1, x1, permutations=0, rng=rng_b, chunk_size=15, chunk_iter=400, chunk_unbiased=False
+        )
+        unbiased, _ = energynd2s(
+            x1, x1, permutations=0, rng=rng_u, chunk_size=15, chunk_iter=400, chunk_unbiased=True
+        )
+        assert biased > 0.08
+        assert abs(unbiased) < 0.03
+        # chunk_size covering both samples reproduces the exact whole-sample V-statistic
+        x_a, x_b = energy_samples(shift=0.3)
+        stat_cover, _ = energynd2s(
+            x_a, x_b, permutations=0, rng=0, chunk_size=500, chunk_iter=1, chunk_unbiased=True
+        )
+        assert stat_cover == pytest.approx(energy_distance(x_a, x_b), rel=1e-12)
+        # retains discriminating power under a shift
+        xs1, xs2 = energy_samples(n_x=250, n_y=250, shift=1.0)
+        _, p_shift = energynd2s(
+            xs1, xs2, permutations=100, rng=0, chunk_size=80, chunk_iter=10, chunk_unbiased=True
+        )
+        assert p_shift < 0.05
+
+    def test_chunk_unbiased_validation(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        with pytest.raises(ValueError, match="requires chunk_size and chunk_iter"):
+            energynd2s(x1, x2, permutations=5, chunk_unbiased=True)
+        with pytest.raises(ValueError, match="whole samples"):
+            energynd2s(x1, x2, permutations=None, chunk_unbiased=True)
+        with pytest.raises(ValueError, match="chunk_size >= 2"):
+            energynd2s(x1, x2, permutations=5, chunk_size=1, chunk_iter=2, chunk_unbiased=True)
+        with pytest.raises(ValueError, match="at least 2 points"):
+            energynd2s(x1[:1], x2, permutations=5, chunk_size=5, chunk_iter=2, chunk_unbiased=True)
+        with pytest.raises(ValueError, match="at least 2 points"):
+            energynd2s(x1, x2[:1], permutations=5, chunk_size=5, chunk_iter=2, chunk_unbiased=True)
+        with pytest.raises(TypeError, match="bool"):
+            energynd2s(x1, x2, permutations=5, chunk_size=5, chunk_iter=2, chunk_unbiased=1)
 
 
 class TestEnergyTestClosedForm:

@@ -518,6 +518,65 @@ class TestEnergyTestChunkedJax:
             )
         with pytest.raises(ValueError, match="together"):
             energynd2s_jax(x1, x2, permutations=20, seed=0, chunk_size=20)
-        for size, count in ((0, 2), (20, 0), (2.5, 2)):
+        for size, count in ((0, 2), (20, 0), (2.5, 2), (True, 2)):
             with pytest.raises(ValueError, match="positive ints"):
                 energynd2s_jax(x1, x2, permutations=20, seed=0, chunk_size=size, chunk_iter=count)
+        with pytest.raises(ValueError, match="requires chunk_size and chunk_iter"):
+            energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_unbiased=True)
+        with pytest.raises(ValueError, match="whole samples"):
+            energynd2s_jax(x1, x2, permutations=None, chunk_unbiased=True)
+        with pytest.raises(ValueError, match="chunk_size >= 2"):
+            energynd2s_jax(
+                x1, x2, permutations=5, seed=0, chunk_size=1, chunk_iter=2, chunk_unbiased=True
+            )
+        with pytest.raises(ValueError, match="at least 2 points"):
+            energynd2s_jax(
+                x1[:1], x2, permutations=5, seed=0, chunk_size=5, chunk_iter=2, chunk_unbiased=True
+            )
+        with pytest.raises(TypeError, match="bool"):
+            energynd2s_jax(
+                x1, x2, permutations=5, seed=0, chunk_size=5, chunk_iter=2, chunk_unbiased=1
+            )
+
+    def test_chunk_unbiased_removes_bias_and_covers_whole_sample(self, energy_samples):
+        x1, x2 = energy_samples(shift=0.3)
+        whole = energynd2s_jax(x1, x2, permutations=20, seed=0)
+        cover = energynd2s_jax(
+            x1, x2, permutations=20, seed=0, chunk_size=500, chunk_iter=1, chunk_unbiased=True
+        )
+        assert cover[0] == pytest.approx(whole[0], rel=RTOL_JAX, abs=1e-4)
+        assert cover[1] == whole[1]
+        # On identical samples, biased chunks stay positive while unbiased chunks center near 0
+        x_id, _ = energy_samples(n_x=60, n_y=60)
+        biased = [
+            energynd2s_jax(
+                x_id,
+                x_id,
+                permutations=0,
+                seed=s,
+                chunk_size=15,
+                chunk_iter=40,
+                chunk_unbiased=False,
+            )[0]
+            for s in range(15)
+        ]
+        unbiased = [
+            energynd2s_jax(
+                x_id,
+                x_id,
+                permutations=0,
+                seed=s,
+                chunk_size=15,
+                chunk_iter=40,
+                chunk_unbiased=True,
+            )[0]
+            for s in range(15)
+        ]
+        assert np.mean(biased) > 0.08
+        assert abs(np.mean(unbiased)) < 0.03
+        # retains power under shift
+        xs1, xs2 = energy_samples(n_x=250, n_y=250, shift=1.0)
+        _, p_shift = energynd2s_jax(
+            xs1, xs2, permutations=100, seed=0, chunk_size=80, chunk_iter=10, chunk_unbiased=True
+        )
+        assert p_shift < 0.05

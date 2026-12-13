@@ -155,6 +155,35 @@ def _energy_test_full(
     return test_stat, int(np.sum(permuted >= test_stat)), int(np.sum(permuted <= test_stat))
 
 
+def _chunk_within_scales(
+    nx: int, ny: int, chunk_size: int, chunk_unbiased: bool
+) -> tuple[float, float]:
+    """Multipliers on the sub-sample within-sample mean distances in chunked estimation.
+
+    Without correction (`chunk_unbiased=False`), both multipliers are 1 (the V-statistic on
+    each sub-sample, which carries a positive O(1 / chunk_size) bias from the sub-sample
+    self-pairs). With `chunk_unbiased=True`, each within-sample mean drops its sub-sample
+    self-pairs and restores the whole sample's self-pair share `(N - 1) / N`, making the
+    chunked estimate unbiased for the whole-sample V-statistic energy distance.
+    """
+    if not chunk_unbiased:
+        return 1.0, 1.0
+    c_x = min(nx, chunk_size)
+    c_y = min(ny, chunk_size)
+    return (nx - 1) / nx * c_x / (c_x - 1), (ny - 1) / ny * c_y / (c_y - 1)
+
+
+def _chunk_energy_distance(a: np.ndarray, b: np.ndarray, scale_xx: float, scale_yy: float) -> float:
+    """Sub-sample energy distance with within-sample mean multipliers `scale_xx` and `scale_yy`."""
+    na, nb = len(a), len(b)
+    z = np.concatenate((a, b), axis=0)
+    d = cdist(z, z)
+    e_xx = d[:na, :na].sum() / na**2
+    e_yy = d[na:, na:].sum() / nb**2
+    e_xy = d[:na, na:].sum() / (na * nb)
+    return float(2 * e_xy - scale_xx * e_xx - scale_yy * e_yy)
+
+
 def _energy_test_chunked(
     x1: np.ndarray,
     x2: np.ndarray,
@@ -164,23 +193,26 @@ def _energy_test_chunked(
     *,
     chunk_size: int,
     chunk_iter: int,
+    chunk_unbiased: bool = False,
 ) -> tuple[float, int, int]:
     """Chunked permutation loop: every statistic is estimated on sub-samples.
 
-    The chunked arithmetic of ``pted.utils.pted_chunk_numpy`` (pted 1.4.1):
-    each estimate averages ``chunk_iter`` energy distances of random
-    ``chunk_size`` sub-samples, and each permutation shuffles the pooled
-    sample before re-estimating.
+    Each estimate averages ``chunk_iter`` energy distances of random ``chunk_size``
+    sub-samples drawn without replacement, and each permutation shuffles the pooled sample
+    before re-estimating. When ``chunk_unbiased=True``, within-sample means exclude
+    sub-sample self-pairs and scale by ``(N - 1) / N`` so the expectation equals the
+    whole-sample V-statistic energy distance.
     """
     nx = len(x1)
     n_all = z.shape[0]
+    scale_xx, scale_yy = _chunk_within_scales(nx, n_all - nx, chunk_size, chunk_unbiased)
 
     def chunk_estimate(a: np.ndarray, b: np.ndarray) -> float:
         est = 0.0
         for _ in range(chunk_iter):
             idx_a = rng.choice(len(a), size=min(len(a), chunk_size), replace=False)
             idx_b = rng.choice(len(b), size=min(len(b), chunk_size), replace=False)
-            est += energy_distance(a[idx_a], b[idx_b])
+            est += _chunk_energy_distance(a[idx_a], b[idx_b], scale_xx, scale_yy)
         return est / chunk_iter
 
     test_stat = chunk_estimate(x1, x2)
@@ -464,11 +496,21 @@ def _law_p_value(
 
 
 def _check_chunk_options(
-    chunk_size: int | None, chunk_iter: int | None
+    chunk_size: int | None,
+    chunk_iter: int | None,
+    *,
+    chunk_unbiased: bool = False,
+    nx: int | None = None,
+    ny: int | None = None,
 ) -> tuple[int | None, int | None]:
     """The chunk options of the tests as python ints: both None for the statistic on the
-    whole samples, or both given and positive."""
+    whole samples, or both given and positive; `chunk_unbiased=True` requires chunked mode
+    with `chunk_size >= 2` and both samples of size at least 2."""
+    if not isinstance(chunk_unbiased, bool):
+        raise TypeError(f"chunk_unbiased must be a bool, not {chunk_unbiased!r}")
     if chunk_size is None and chunk_iter is None:
+        if chunk_unbiased:
+            raise ValueError("chunk_unbiased=True requires chunk_size and chunk_iter")
         return None, None
     if chunk_size is None or chunk_iter is None:
         raise ValueError(
@@ -476,12 +518,19 @@ def _check_chunk_options(
             "estimation, or both left as None"
         )
     for value in (chunk_size, chunk_iter):
-        if not isinstance(value, (int, np.integer)) or value <= 0:
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value <= 0:
             raise ValueError(
                 f"chunk_size and chunk_iter must be positive ints, "
                 f"not {chunk_size!r} and {chunk_iter!r}"
             )
-    return int(chunk_size), int(chunk_iter)
+    size_i, iter_i = int(chunk_size), int(chunk_iter)
+    if chunk_unbiased and (
+        size_i < 2 or (nx is not None and nx < 2) or (ny is not None and ny < 2)
+    ):
+        raise ValueError(
+            "chunk_unbiased=True requires chunk_size >= 2 and both samples to have at least 2 points"
+        )
+    return size_i, iter_i
 
 
 def _law_of_test(
@@ -658,6 +707,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     scale: ArrayLike | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
+    chunk_unbiased: bool = False,
     two_tailed: bool = False,
     alpha: float = 0.05,
     law: str | None = None,
@@ -703,10 +753,17 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         the observed one and that of every relabelling, is the average of ``chunk_iter``
         energy distances, each between two random sub-samples of ``chunk_size`` points,
         drawn without replacement, one from each sample; a sub-sample is the whole sample
-        when ``chunk_size`` exceeds its size. The estimate is biased upwards by about
-        ``(E|x - x'| + E|y - y'|) / chunk_size``, which ``chunk_iter`` does not reduce; the
-        test stays exact because every statistic is estimated the same way. None computes
-        the statistics on the whole samples.
+        when ``chunk_size`` exceeds its size. By default (``chunk_unbiased=False``) the
+        estimate is biased upwards by about ``(E|x - x'| + E|y - y'|) / chunk_size``,
+        which ``chunk_iter`` does not reduce; the test stays exact because every statistic
+        is estimated the same way. None computes the statistics on the whole samples.
+    chunk_unbiased : bool, default=False
+        When True in chunked mode, exclude sub-sample self-pairs from the within-sample
+        means and scale back by the whole samples' self-pair shares ``(N - 1) / N`` and
+        ``(M - 1) / M``, so the chunked estimate is unbiased for the whole-sample
+        V-statistic energy distance (individual draws can then be slightly negative).
+        Requires ``chunk_size >= 2`` and both samples to have at least 2 points; refused
+        outside chunked mode.
     two_tailed : bool, default=False
         Return two-tailed p-value and lower-tail ``overfit`` flag. With
         ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
@@ -746,7 +803,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         permutations,
         law,
         two_tailed=two_tailed,
-        chunked=chunk_size is not None or chunk_iter is not None,
+        chunked=chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased),
     )
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
@@ -760,7 +817,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         )
     if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
-    chunk_size, chunk_iter = _check_chunk_options(chunk_size, chunk_iter)
+    chunk_size, chunk_iter = _check_chunk_options(
+        chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=len(x1), ny=len(x2)
+    )
     if law is not None:
         null, p_lower = _energy_null_core(x1, x2, scale=scale, law=law)
         if two_tailed:
@@ -779,7 +838,14 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         test_stat, count_ge, count_le = _energy_test_full(x1, x2, z, permutations, rng)
     else:
         test_stat, count_ge, count_le = _energy_test_chunked(
-            x1, x2, z, permutations, rng, chunk_size=chunk_size, chunk_iter=chunk_iter
+            x1,
+            x2,
+            z,
+            permutations,
+            rng,
+            chunk_size=chunk_size,
+            chunk_iter=chunk_iter,
+            chunk_unbiased=chunk_unbiased,
         )
 
     return _assemble_pvalue(

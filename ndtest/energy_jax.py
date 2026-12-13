@@ -18,6 +18,7 @@ from numpy.typing import ArrayLike
 from ndtest.energy import (
     _assemble_pvalue,
     _check_chunk_options,
+    _chunk_within_scales,
     _closed_form_two_tailed,
     _law_of_test,
     _law_p_value,
@@ -324,7 +325,7 @@ def _energy_null_jax(
 _CHUNK_BLOCK_POINTS = 2**24
 
 
-@partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter"))
+@partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter", "chunk_unbiased"))
 def _energy_test_chunked_jax_kernel(
     z: jax.Array,
     orders: jax.Array,
@@ -333,6 +334,7 @@ def _energy_test_chunked_jax_kernel(
     nx: int,
     chunk_size: int,
     chunk_iter: int,
+    chunk_unbiased: bool = False,
 ) -> jax.Array:
     """The chunked statistics of the splits whose orders of the pooled sample ``z`` are the
     rows of ``orders``, one jitted call that is compiled once per sample shape and chunk
@@ -345,6 +347,13 @@ def _energy_test_chunked_jax_kernel(
     replacement."""
     ny = z.shape[0] - nx
     c_a, c_b = min(chunk_size, nx), min(chunk_size, ny)
+    scale_xx, scale_yy = _chunk_within_scales(nx, ny, chunk_size, chunk_unbiased)
+
+    def chunk_distance(a: jax.Array, b: jax.Array) -> jax.Array:
+        d_xx = _jax_cdist(a, a)
+        d_yy = _jax_cdist(b, b)
+        d_xy = _jax_cdist(a, b)
+        return 2.0 * jnp.mean(d_xy) - scale_xx * jnp.mean(d_xx) - scale_yy * jnp.mean(d_yy)
 
     def estimate(order: jax.Array, key: jax.Array) -> jax.Array:
         key_a, key_b = jax.random.split(key)
@@ -352,13 +361,20 @@ def _energy_test_chunked_jax_kernel(
         starts_b = jax.random.randint(key_b, (chunk_iter,), 0, ny)
         pos_a = (starts_a[:, None] + jnp.arange(c_a)[None, :]) % nx
         pos_b = nx + (starts_b[:, None] + jnp.arange(c_b)[None, :]) % ny
-        return jnp.mean(jax.vmap(energy_distance_jax)(z[order[pos_a]], z[order[pos_b]]))
+        return jnp.mean(jax.vmap(chunk_distance)(z[order[pos_a]], z[order[pos_b]]))
 
     return jax.lax.map(lambda args: estimate(*args), (orders, keys))
 
 
 def _energy_test_chunked_jax(
-    z: jax.Array, permutations: int, seed: int, *, nx: int, chunk_size: int, chunk_iter: int
+    z: jax.Array,
+    permutations: int,
+    seed: int,
+    *,
+    nx: int,
+    chunk_size: int,
+    chunk_iter: int,
+    chunk_unbiased: bool = False,
 ) -> tuple[jax.Array, int, int]:
     """Observed statistic and the two tail counts of the chunked test on the device.
 
@@ -384,6 +400,7 @@ def _energy_test_chunked_jax(
         nx=nx,
         chunk_size=chunk_size,
         chunk_iter=chunk_iter,
+        chunk_unbiased=chunk_unbiased,
     )
     test_stat = kernel(z, observed[None], key_observed_starts[None])[0]
     count_ge = count_le = 0
@@ -401,13 +418,22 @@ def _energy_test_chunked_jax(
 
 
 def _check_layout(
-    batch_size: int | None, chunk_size: int | None, chunk_iter: int | None, law: str | None
+    batch_size: int | None,
+    chunk_size: int | None,
+    chunk_iter: int | None,
+    law: str | None,
+    *,
+    chunk_unbiased: bool = False,
+    nx: int | None = None,
+    ny: int | None = None,
 ) -> tuple[int | None, int | None, int | None]:
     """`batch_size` and the chunk options as python ints or None, checked against each
     other and against the law: the chunked test builds no pooled distance matrix, so it
     takes no `batch_size`, and the quadratic law needs the whole matrix, so it takes none
     either."""
-    chunk_size, chunk_iter = _check_chunk_options(chunk_size, chunk_iter)
+    chunk_size, chunk_iter = _check_chunk_options(
+        chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=nx, ny=ny
+    )
     batch_size = _check_batch_size(batch_size)
     if chunk_size is not None and batch_size is not None:
         raise ValueError(
@@ -434,6 +460,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     batch_size: int | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
+    chunk_unbiased: bool = False,
     law: str | None = None,
 ) -> tuple[float, float] | tuple[float, float, bool]:
     """Two-sample test on the energy distance, on a jax device.
@@ -477,6 +504,12 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         ``chunk_iter`` energy distances, each between random sub-samples of ``chunk_size``
         points of the two samples, drawn without replacement. No pooled distance matrix
         is built.
+    chunk_unbiased : bool, default=False
+        When True in chunked mode, exclude sub-sample self-pairs and scale back by the
+        whole samples' self-pair shares so the estimate is unbiased for the whole-sample
+        V-statistic energy distance, as in :func:`ndtest.energy.energynd2s`. Requires
+        ``chunk_size >= 2`` and both samples to have at least 2 points; refused outside
+        chunked mode.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
         None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
@@ -510,7 +543,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         permutations,
         law,
         two_tailed=two_tailed,
-        chunked=chunk_size is not None or chunk_iter is not None,
+        chunked=chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased),
     )
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
@@ -524,7 +557,15 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         )
     if not (np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))):
         raise ValueError("Input contains NaN or Inf")
-    batch_size, chunk_size, chunk_iter = _check_layout(batch_size, chunk_size, chunk_iter, law)
+    batch_size, chunk_size, chunk_iter = _check_layout(
+        batch_size,
+        chunk_size,
+        chunk_iter,
+        law,
+        chunk_unbiased=chunk_unbiased,
+        nx=x1.shape[0],
+        ny=x2.shape[0],
+    )
     scale = _resolve_scale(scale, np.asarray(x1), np.asarray(x2))
     if scale is not None:
         scale = jnp.asarray(scale, dtype=x1.dtype)
@@ -542,6 +583,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             nx=x1.shape[0],
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
+            chunk_unbiased=chunk_unbiased,
         )
     else:
         masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)
