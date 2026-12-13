@@ -1,5 +1,6 @@
 """Tests of the energy test with numpy."""
 
+import inspect
 import itertools
 import warnings
 
@@ -10,10 +11,15 @@ from scipy.stats import chi2, spearmanr
 
 import ndtest.energy
 from ndtest.energy import (
+    _INVERSION_BYTES,
+    _PERM_BLOCK_BYTES,
+    _QF_WORK,
     _assemble_pvalue,
     _chunk_energy_distance,
     _chunk_within_scales,
+    _inversion_chunk_panels,
     _masked_energy_stats,
+    _perm_block_size,
     _qf_cdf,
     _qf_sf,
     _rank_one_cdf,
@@ -143,11 +149,12 @@ class TestEnergyTest:
             energy_distance(x1, x2), rel=1e-12
         )
 
-    def test_permutation_block_size_does_not_change_the_result(self, monkeypatch, energy_samples):
+    def test_permutation_block_size_does_not_change_the_result(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=400, shift=0.3)
         res_one_block = energynd2s(x1, x2, permutations=500, rng=np.random.default_rng(5))
-        monkeypatch.setattr(ndtest.energy, "_PERM_BLOCK_BYTES", 2**16)
-        res_many_blocks = energynd2s(x1, x2, permutations=500, rng=np.random.default_rng(5))
+        res_many_blocks = energynd2s(
+            x1, x2, permutations=500, rng=np.random.default_rng(5), block_bytes=2**16
+        )
         assert res_many_blocks[0] == pytest.approx(res_one_block[0], rel=1e-12)
         assert res_many_blocks[1] == res_one_block[1]
 
@@ -162,7 +169,7 @@ class TestEnergyTestTwoTailed:
         monkeypatch.setattr(
             ndtest.energy,
             "_permuted_energy_stats",
-            lambda d, nx, permutations, rng: np.asarray(permuted, dtype=float),
+            lambda d, nx, permutations, rng, **_kwargs: np.asarray(permuted, dtype=float),
         )
 
     def test_counts_to_pvalue_and_flag(self, monkeypatch, energy_samples):
@@ -288,14 +295,18 @@ class TestAttainablePValues:
         res_one = permutation_resolution(permutations=P)
         res_two = permutation_resolution(permutations=P, two_tailed=True)
         # observed above every permuted statistic: the smallest p-value
-        monkeypatch.setattr(ndtest.energy, "_permuted_energy_stats", lambda *args: np.full(P, -1.0))
+        monkeypatch.setattr(
+            ndtest.energy, "_permuted_energy_stats", lambda *args, **_kwargs: np.full(P, -1.0)
+        )
         assert energynd2s(x1, x2, permutations=P)[1] == pytest.approx(res_one.p_min)
         with pytest.warns(UserWarning, match="cannot raise the overfit flag"):
             p_two = energynd2s(x1, x2, permutations=P, two_tailed=True)[1]
         assert p_two == pytest.approx(res_two.p_min)
         # one permuted statistic at or above the observed: one-tailed p moves
         # by its step, two-tailed by twice the tail count = its step
-        monkeypatch.setattr(ndtest.energy, "_permuted_energy_stats", lambda *args: np.r_[-1.0, 5.0])
+        monkeypatch.setattr(
+            ndtest.energy, "_permuted_energy_stats", lambda *args, **_kwargs: np.r_[-1.0, 5.0]
+        )
         assert energynd2s(x1, x2, permutations=2)[1] == pytest.approx(
             permutation_resolution(permutations=2).p_min
             + permutation_resolution(permutations=2).step
@@ -545,11 +556,10 @@ class TestEnergyNull:
             assert _qf_sf(z, mu)[0] == pytest.approx(mc, rel=4 * 1 / np.sqrt(4e6 * mc))
         # beyond the work budget the three-moment law stands in, and says so
         skew = np.sqrt(8) * np.sum(mu**3) / np.sum(mu**2) ** 1.5
-        monkeypatch.setattr(ndtest.energy, "_QF_WORK", 1)
-        p, exact = _qf_sf(2.0, mu)
+        p, exact = _qf_sf(2.0, mu, work_cap=1)
         assert p == pytest.approx(float(_three_moment_sf(2.0, skew)))
         assert exact is False
-        p_lo, exact_lo = _qf_cdf(2.0, mu)
+        p_lo, exact_lo = _qf_cdf(2.0, mu, work_cap=1)
         assert p_lo == pytest.approx(float(_three_moment_cdf(2.0, skew)))
         assert exact_lo is False
 
@@ -585,11 +595,12 @@ class TestEnergyNull:
         assert near.p == near.p_quadratic
         assert near.p_quadratic != near.p_three_moment
 
-    def test_two_samples_far_apart_beyond_the_work_cap(self, monkeypatch):
+    def test_two_samples_far_apart_beyond_the_work_cap(self):
         # the cap binding: p_quadratic is the three-moment p and the result marks it
-        monkeypatch.setattr(ndtest.energy, "_QF_WORK", 1)
         rng = np.random.default_rng(17)
-        far = energy_null(self._ridge(400, 0.1, rng), self._ridge(400, 0.5, rng), law="quadratic")
+        far = energy_null(
+            self._ridge(400, 0.1, rng), self._ridge(400, 0.5, rng), law="quadratic", work_cap=1
+        )
         assert far.quadratic_exact is False
         # the stand-in is the three-moment p to the two float32 routes'
         # agreement (the spectrum's skew against the matmul's)
@@ -893,7 +904,7 @@ class TestEnergyTestClosedForm:
         monkeypatch.setattr(
             ndtest.energy,
             "_permuted_energy_stats",
-            lambda *args: pytest.fail("the closed-form p-value drew a relabelling"),
+            lambda *args, **_kwargs: pytest.fail("the closed-form p-value drew a relabelling"),
         )
         _, p = energynd2s(x1, x2, permutations=None)
         assert 0 <= p <= 1
@@ -968,3 +979,121 @@ class TestEnergyTestClosedForm:
         x1, x2 = energy_samples(n_x=2, n_y=1)
         with pytest.raises(ValueError, match="4 pooled"):
             energynd2s(x1, x2, permutations=None)
+
+
+class TestBudgets:
+    """Budget options (`block_bytes`, `work_cap`, `inversion_bytes`) of the CPU energy API."""
+
+    def test_defaults_are_declared_in_signatures(self):
+        null_params = inspect.signature(energy_null).parameters
+        assert null_params["work_cap"].default == _QF_WORK == 20_000_000
+        assert null_params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+        test_params = inspect.signature(energynd2s).parameters
+        assert test_params["block_bytes"].default == _PERM_BLOCK_BYTES == 2**28
+        assert test_params["work_cap"].default == _QF_WORK == 20_000_000
+        assert test_params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+
+    def test_block_sizing_helpers(self):
+        assert _perm_block_size(1000) == _PERM_BLOCK_BYTES // (3 * 8 * 1000)
+        assert _perm_block_size(1000, block_bytes=1) == 1
+        assert _inversion_chunk_panels(500) == _INVERSION_BYTES // (8 * 16 * 500)
+        assert _inversion_chunk_panels(500, inversion_bytes=1) == 1
+
+    def test_block_bytes_changes_relabelling_blocks_without_changing_results(
+        self, monkeypatch, energy_samples
+    ):
+        block_sizes = []
+        orig = ndtest.energy._masked_energy_stats
+
+        def spy(d, nx, masks):
+            block_sizes.append(masks.shape[0])
+            return orig(d, nx, masks)
+
+        monkeypatch.setattr(ndtest.energy, "_masked_energy_stats", spy)
+        x1, x2 = energy_samples(n_x=100, n_y=100, shift=0.3)
+        expected = energynd2s(x1, x2, permutations=50, rng=7)
+        # 3 * 8 * 200 = 4800 bytes per relabelling -> 24_000 bytes gives blocks of 5
+        got = energynd2s(x1, x2, permutations=50, rng=7, block_bytes=24_000)
+        assert got[0] == pytest.approx(expected[0], rel=1e-12)
+        assert got[1] == expected[1]
+        assert block_sizes[0] == 50
+        assert block_sizes[1:] == [5] * 10
+
+    def test_inversion_bytes_and_work_cap_control_quadratic_inversion(
+        self, monkeypatch, energy_samples
+    ):
+        seen_chunks = []
+        orig = ndtest.energy._inversion_chunk_panels
+
+        def spy(n_terms, inversion_bytes=_INVERSION_BYTES):
+            panels = orig(n_terms, inversion_bytes)
+            seen_chunks.append(panels)
+            return panels
+
+        monkeypatch.setattr(ndtest.energy, "_inversion_chunk_panels", spy)
+        x1, x2 = energy_samples(n_x=80, n_y=80, shift=0.3)
+        default_null = energy_null(x1, x2, law="quadratic")
+        small_chunk_null = energy_null(x1, x2, law="quadratic", inversion_bytes=4096)
+        assert default_null.quadratic_exact is True
+        assert small_chunk_null.quadratic_exact is True
+        assert small_chunk_null.p == pytest.approx(default_null.p, rel=1e-12)
+        assert seen_chunks[0] > seen_chunks[1] == 1
+
+        # energynd2s passes both budgets through in one- and two-tailed closed-form quadratic mode
+        p_default = energynd2s(x1, x2, permutations=None, law="quadratic")
+        p_small = energynd2s(x1, x2, permutations=None, law="quadratic", inversion_bytes=4096)
+        assert p_small[1] == pytest.approx(p_default[1], rel=1e-12)
+        p_fallback = energynd2s(x1, x2, permutations=None, law="quadratic", work_cap=1)
+        p_tm = energynd2s(x1, x2, permutations=None, law="three_moment")
+        assert p_fallback[1] == pytest.approx(p_tm[1], rel=1e-4)
+        # work_cap=None removes the cap even when a finite cap would have fallen back
+        uncapped = energy_null(x1, x2, law="quadratic", work_cap=None)
+        assert uncapped.quadratic_exact is True
+        assert uncapped.p == pytest.approx(default_null.p, rel=1e-12)
+        two_tailed_uncapped = energynd2s(
+            x1, x2, permutations=None, two_tailed=True, law="quadratic", work_cap=None
+        )
+        two_tailed_default = energynd2s(x1, x2, permutations=None, two_tailed=True, law="quadratic")
+        assert two_tailed_uncapped[1] == pytest.approx(two_tailed_default[1], rel=1e-12)
+        assert two_tailed_uncapped[2] is two_tailed_default[2]
+
+    def test_validation_and_mode_refusals(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (None, 0, -4, True, False, 1.5, "64"):
+            with pytest.raises(ValueError, match="block_bytes"):
+                energynd2s(x1, x2, permutations=5, rng=0, block_bytes=bad)
+            with pytest.raises(ValueError, match="inversion_bytes"):
+                energy_null(x1, x2, law="quadratic", inversion_bytes=bad)
+            with pytest.raises(ValueError, match="inversion_bytes"):
+                energynd2s(x1, x2, permutations=None, law="quadratic", inversion_bytes=bad)
+        for bad in (0, -4, True, False, 1.5, "64"):
+            with pytest.raises(ValueError, match="work_cap"):
+                energy_null(x1, x2, law="quadratic", work_cap=bad)
+            with pytest.raises(ValueError, match="work_cap"):
+                energynd2s(x1, x2, permutations=None, law="quadratic", work_cap=bad)
+        # block_bytes refused outside whole-sample permutation mode
+        with pytest.raises(ValueError, match="whole-sample permutation test only"):
+            energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2, block_bytes=4096)
+        for law in ("rank_one", "three_moment", "quadratic"):
+            with pytest.raises(ValueError, match="whole-sample permutation test only"):
+                energynd2s(x1, x2, permutations=None, law=law, block_bytes=4096)
+        # work_cap (including None) and inversion_bytes refused outside law='quadratic'
+        for bad_cap in (100, None):
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energynd2s(x1, x2, permutations=5, rng=0, work_cap=bad_cap)
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energynd2s(
+                    x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2, work_cap=bad_cap
+                )
+            for law in ("rank_one", "three_moment"):
+                with pytest.raises(ValueError, match="law='quadratic' only"):
+                    energy_null(x1, x2, law=law, work_cap=bad_cap)
+                with pytest.raises(ValueError, match="law='quadratic' only"):
+                    energynd2s(x1, x2, permutations=None, law=law, work_cap=bad_cap)
+        with pytest.raises(ValueError, match="law='quadratic' only"):
+            energynd2s(x1, x2, permutations=5, rng=0, inversion_bytes=4096)
+        for law in ("rank_one", "three_moment"):
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energy_null(x1, x2, law=law, inversion_bytes=4096)
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energynd2s(x1, x2, permutations=None, law=law, inversion_bytes=4096)

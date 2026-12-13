@@ -24,6 +24,8 @@ from scipy.spatial.distance import cdist
 from scipy.stats import chi2
 
 from ndtest.permutation import (
+    _check_optional_positive_int,
+    _check_positive_int,
     _p_value,
     _relabellings,
     _two_tailed_p_value,
@@ -52,7 +54,9 @@ DEFAULT_NULL_LAW = "three_moment"
 
 _GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 # The product of the panels and the terms that one quadratic-form p-value may integrate
-_QF_WORK = 2e7
+_QF_WORK = 20_000_000
+# Byte budget for one chunk's (panels, nodes, terms) float64 tensor during Imhof's inversion
+_INVERSION_BYTES = 160_000_000
 
 
 def energy_distance(x1: ArrayLike, x2: ArrayLike) -> float:
@@ -108,18 +112,28 @@ def _masked_energy_stats(d: np.ndarray, nx: int, masks: np.ndarray) -> np.ndarra
     return _energy_from_block_sums(s_xx, s_yy, s_xy, nx, n_all - nx)
 
 
+def _perm_block_size(n_all: int, block_bytes: int = _PERM_BLOCK_BYTES) -> int:
+    """Number of relabellings per block in :func:`_permuted_energy_stats`."""
+    return max(1, block_bytes // (3 * 8 * n_all))
+
+
 def _permuted_energy_stats(
-    d: np.ndarray, nx: int, permutations: int, rng: np.random.Generator
+    d: np.ndarray,
+    nx: int,
+    permutations: int,
+    rng: np.random.Generator,
+    *,
+    block_bytes: int = _PERM_BLOCK_BYTES,
 ) -> np.ndarray:
     """Energy distances of ``permutations`` random splits of the pooled sample.
 
     Each split is a random relabelling of the pooled sample into samples of
     the sizes ``nx`` and ``n_all - nx``; the relabellings are evaluated a
-    block at a time so the ``(block, n_all)`` masks and their ``masks @ d``
-    product stay within ``_PERM_BLOCK_BYTES``.
+    block at a time so the ``(block, n_all)`` indices, masks and ``masks @ d``
+    product stay within ``block_bytes``.
     """
     n_all = d.shape[0]
-    block = max(1, _PERM_BLOCK_BYTES // (3 * 8 * n_all))
+    block = _perm_block_size(n_all, block_bytes)
     stats = np.empty(permutations)
     for start in range(0, permutations, block):
         size = min(block, permutations - start)
@@ -135,6 +149,8 @@ def _energy_test_full(
     z: np.ndarray,
     permutations: int,
     rng: np.random.Generator,
+    *,
+    block_bytes: int = _PERM_BLOCK_BYTES,
 ) -> tuple[np.float64, int, int]:
     """Full-sample permutation test on the precomputed pooled distance matrix.
 
@@ -151,7 +167,7 @@ def _energy_test_full(
     s_xy = d[:nx, nx:].sum()
     test_stat = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
 
-    permuted = _permuted_energy_stats(d, nx, permutations, rng)
+    permuted = _permuted_energy_stats(d, nx, permutations, rng, block_bytes=block_bytes)
     return test_stat, int(np.sum(permuted >= test_stat)), int(np.sum(permuted <= test_stat))
 
 
@@ -403,12 +419,23 @@ def _qf_mu(spectrum: ArrayLike, sq_sum: float) -> np.ndarray:
     return np.sort(mu[mu > 0] / math.sqrt(2.0 * sq_sum))[::-1]
 
 
-def _qf_tail_probs(z: float, mu: np.ndarray) -> tuple[float, float, bool]:
+def _inversion_chunk_panels(n_terms: int, inversion_bytes: int = _INVERSION_BYTES) -> int:
+    """Number of quadrature panels per chunk in :func:`_qf_tail_probs`."""
+    return max(1, inversion_bytes // (8 * _GL_NODES.size * n_terms))
+
+
+def _qf_tail_probs(
+    z: float,
+    mu: np.ndarray,
+    *,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
+) -> tuple[float, float, bool]:
     """Upper and lower tail probabilities ``(P(Q > z), P(Q <= z), exact)`` for
     ``Q = sum_j mu_j (Z_j^2 - 1)`` (``sum mu_j^2 = 1/2``) via one Imhof
     characteristic-function inversion (16-node Gauss-Legendre per oscillation
     period). Falls back to the three-moment law with ``exact=False`` when
-    ``n_panels * len(mu) > _QF_WORK``."""
+    ``work_cap`` is not None and ``n_panels * len(mu) > work_cap``."""
     mu = np.asarray(mu, dtype=np.float64)
     mu = np.sort(mu[mu > 0])[::-1]
     s = float(mu.sum())
@@ -426,17 +453,17 @@ def _qf_tail_probs(z: float, mu: np.ndarray) -> tuple[float, float, bool]:
         else:
             lo = mid
     n_panels = math.ceil(hi * 1.2 / panel)
-    if n_panels * mu.size > _QF_WORK:
+    if work_cap is not None and n_panels * mu.size > work_cap:
         s2, s3 = float(np.sum(mu**2)), float(np.sum(mu**3))
         skew = math.sqrt(8.0) * s3 / s2**1.5
         return float(_three_moment_sf(z, skew)), float(_three_moment_cdf(z, skew)), False
     edges = np.arange(n_panels + 1) * panel
     mid = 0.5 * (edges[1:] + edges[:-1])
     # the GL nodes of every panel, (n_panels, 16); panels are evaluated in
-    # chunks so that one chunk's (panels, nodes, terms) tensor stays bounded
+    # chunks so that one chunk's (panels, nodes, terms) tensor stays within inversion_bytes
     t = mid[:, None] + 0.5 * panel * _GL_NODES[None, :]
     total = 0.0
-    per_chunk = max(1, int(2e7 // (_GL_NODES.size * mu.size)))
+    per_chunk = _inversion_chunk_panels(mu.size, inversion_bytes)
     weights = 0.5 * panel * _GL_WEIGHTS
     for c in range(0, n_panels, per_chunk):
         tt = t[c : c + per_chunk]
@@ -449,15 +476,27 @@ def _qf_tail_probs(z: float, mu: np.ndarray) -> tuple[float, float, bool]:
     return min(max(0.5 + integral, 0.0), 1.0), min(max(0.5 - integral, 0.0), 1.0), True
 
 
-def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
+def _qf_sf(
+    z: float,
+    mu: np.ndarray,
+    *,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
+) -> tuple[float, bool]:
     """Survival probability ``P(Q > z)`` via :func:`_qf_tail_probs`, returning ``(p, exact)``."""
-    p_upper, _, exact = _qf_tail_probs(z, mu)
+    p_upper, _, exact = _qf_tail_probs(z, mu, work_cap=work_cap, inversion_bytes=inversion_bytes)
     return p_upper, exact
 
 
-def _qf_cdf(z: float, mu: np.ndarray) -> tuple[float, bool]:
+def _qf_cdf(
+    z: float,
+    mu: np.ndarray,
+    *,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
+) -> tuple[float, bool]:
     """Lower-tail probability ``P(Q <= z)`` via :func:`_qf_tail_probs`, returning ``(p, exact)``."""
-    _, p_lower, exact = _qf_tail_probs(z, mu)
+    _, p_lower, exact = _qf_tail_probs(z, mu, work_cap=work_cap, inversion_bytes=inversion_bytes)
     return p_lower, exact
 
 
@@ -480,6 +519,8 @@ def _law_p_value(
     sq_sum: float | None = None,
     trace_cube: float | None = None,
     spectrum: np.ndarray | None = None,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
 ) -> float:
     """The p-value of one law at the standardized statistic `z`, in [0, 1]: `"rank_one"`
     needs `z` alone, `"three_moment"` the second and third power sums of the eigenvalues of
@@ -489,7 +530,9 @@ def _law_p_value(
     elif law == "three_moment":
         p = float(_three_moment_sf(z, _law_skew(trace_cube, sq_sum)))
     elif law == "quadratic":
-        p = _qf_sf(z, _qf_mu(spectrum, sq_sum))[0]
+        p = _qf_sf(z, _qf_mu(spectrum, sq_sum), work_cap=work_cap, inversion_bytes=inversion_bytes)[
+            0
+        ]
     else:
         raise ValueError(f"law must be one of {NULL_LAWS}, not {law!r}")
     return min(max(p, 0.0), 1.0)
@@ -531,6 +574,38 @@ def _check_chunk_options(
             "chunk_unbiased=True requires chunk_size >= 2 and both samples to have at least 2 points"
         )
     return size_i, iter_i
+
+
+def _check_block_bytes(
+    block_bytes: int,
+    *,
+    default: int,
+    active: bool,
+    inactive_message: str,
+) -> int:
+    """Validate `block_bytes` and refuse non-default values when its loop does not run."""
+    block_bytes = _check_positive_int("block_bytes", block_bytes)
+    if not active and block_bytes != default:
+        raise ValueError(inactive_message)
+    return block_bytes
+
+
+def _check_quadratic_budgets(
+    work_cap: int | None,
+    inversion_bytes: int,
+    *,
+    law: str | None,
+) -> tuple[int | None, int]:
+    """Validate `work_cap` and `inversion_bytes` and refuse non-default values outside
+    `law='quadratic'`."""
+    work_cap = _check_optional_positive_int("work_cap", work_cap)
+    inversion_bytes = _check_positive_int("inversion_bytes", inversion_bytes)
+    if law != "quadratic":
+        if work_cap != _QF_WORK:
+            raise ValueError("work_cap applies to law='quadratic' only")
+        if inversion_bytes != _INVERSION_BYTES:
+            raise ValueError("inversion_bytes applies to law='quadratic' only")
+    return work_cap, inversion_bytes
 
 
 def _law_of_test(
@@ -591,11 +666,18 @@ class EnergyNull(NamedTuple):
 
 
 def _energy_null_core(
-    x1: ArrayLike, x2: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
+    x1: ArrayLike,
+    x2: ArrayLike,
+    *,
+    scale: ArrayLike | None = None,
+    law: str = DEFAULT_NULL_LAW,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
 ) -> tuple[EnergyNull, float | None]:
     """Compute :class:`EnergyNull` together with the quadratic lower-tail probability when
     ``law == 'quadratic'`` (None for the other laws)."""
     _check_law(law)
+    work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     x1 = np.asarray(x1, dtype=float)
     x2 = np.asarray(x2, dtype=float)
     if x1.ndim < 2 or x2.ndim < 2:
@@ -653,7 +735,9 @@ def _energy_null_core(
     if law == "three_moment":
         return EnergyNull(p=out["p_three_moment"], **out), None
     spectrum = np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
-    p_quadratic, p_lower, quadratic_exact = _qf_tail_probs(z, _qf_mu(spectrum, s2))
+    p_quadratic, p_lower, quadratic_exact = _qf_tail_probs(
+        z, _qf_mu(spectrum, s2), work_cap=work_cap, inversion_bytes=inversion_bytes
+    )
     out.update(
         p_quadratic=p_quadratic,
         quadratic_exact=quadratic_exact,
@@ -663,7 +747,13 @@ def _energy_null_core(
 
 
 def energy_null(
-    x1: ArrayLike, x2: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
+    x1: ArrayLike,
+    x2: ArrayLike,
+    *,
+    scale: ArrayLike | None = None,
+    law: str = DEFAULT_NULL_LAW,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
 ) -> EnergyNull:
     """Closed-form permutation null of the energy distance between ``x1`` and ``x2``.
 
@@ -671,9 +761,9 @@ def energy_null(
     double-centred pooled distance matrix, plus a floor-free p-value under the
     chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
     ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
-    (Imhof inversion over all eigenvalues; falls back to three-moment past the
-    work cap with ``quadratic_exact=False``). ``docs/energy_theory.md``, section 3,
-    gives the details.
+    (Imhof inversion over all eigenvalues; falls back to three-moment past
+    ``work_cap`` with ``quadratic_exact=False``). ``docs/energy_theory.md``,
+    section 3, gives the details.
 
     Parameters
     ----------
@@ -683,6 +773,16 @@ def energy_null(
         Per-feature multipliers or ``'unit_variance'``, as in :func:`energynd2s`.
     law : {'three_moment', 'rank_one', 'quadratic'}, default='three_moment'
         Spectral law whose p-value is placed in ``p``.
+    work_cap : int or None, default=20_000_000
+        Maximum ``n_panels * n_positive_eigenvalues`` product integrated by
+        Imhof's inversion under ``law='quadratic'`` before falling back to the
+        three-moment law (``quadratic_exact=False``). None removes the cap.
+        Non-default values are refused outside ``law='quadratic'``.
+    inversion_bytes : int, default=160_000_000
+        Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor
+        during Imhof's inversion under ``law='quadratic'`` (20,000,000 float64
+        entries by default). Non-default values are refused outside
+        ``law='quadratic'``.
 
     Returns
     -------
@@ -692,10 +792,14 @@ def energy_null(
     Raises
     ------
     ValueError
-        For invalid ``law``, mismatched shapes, non-finite/empty input, fewer
-        than 4 pooled points, or zero pooled spread.
+        For invalid ``law``, ``work_cap``, or ``inversion_bytes`` (including
+        non-default budget values outside ``law='quadratic'``), mismatched
+        shapes, non-finite/empty input, fewer than 4 pooled points, or zero
+        pooled spread.
     """
-    return _energy_null_core(x1, x2, scale=scale, law=law)[0]
+    return _energy_null_core(
+        x1, x2, scale=scale, law=law, work_cap=work_cap, inversion_bytes=inversion_bytes
+    )[0]
 
 
 def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
@@ -711,6 +815,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     two_tailed: bool = False,
     alpha: float = 0.05,
     law: str | None = None,
+    block_bytes: int = _PERM_BLOCK_BYTES,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
 ) -> tuple[float, float] | tuple[float, float, bool]:
     """Two-sample test on the energy distance.
 
@@ -775,6 +882,20 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
         None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
         accepted. With a number of relabellings it must be left None.
+    block_bytes : int, default=2**28
+        Byte budget for one block of relabellings in the whole-sample permutation test
+        (three ``(block, N + M)`` 8-byte arrays: indices, masks and ``masks @ d``; default
+        256 MiB). Non-default values are refused in chunked mode and with
+        ``permutations=None``.
+    work_cap : int or None, default=20_000_000
+        Maximum ``n_panels * n_positive_eigenvalues`` product integrated by Imhof's
+        inversion under ``permutations=None`` and ``law='quadratic'`` before falling back
+        to the three-moment law. None removes the cap. Non-default values are refused
+        outside ``law='quadratic'``.
+    inversion_bytes : int, default=160_000_000
+        Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor during
+        Imhof's inversion under ``permutations=None`` and ``law='quadratic'``. Non-default
+        values are refused outside ``law='quadratic'``.
 
     Returns
     -------
@@ -791,20 +912,28 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
-        empty or holds a value that is not finite, ``scale`` or the chunk options are
-        invalid, ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options
-        name no test: ``law`` with a number of relabellings, ``permutations=None`` with
-        the chunk options, or ``permutations=None`` with ``two_tailed=True`` and a law
-        other than ``'quadratic'``.
+        empty or holds a value that is not finite, ``scale``, the chunk options, or the
+        budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid,
+        ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
+        test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
+        options, ``permutations=None`` with ``two_tailed=True`` and a law other than
+        ``'quadratic'``, a non-default ``block_bytes`` outside the whole-sample permutation
+        test, or a non-default ``work_cap`` / ``inversion_bytes`` outside
+        ``law='quadratic'``.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
-    law = _law_of_test(
-        permutations,
-        law,
-        two_tailed=two_tailed,
-        chunked=chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased),
+    chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
+    law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
+    block_bytes = _check_block_bytes(
+        block_bytes,
+        default=_PERM_BLOCK_BYTES,
+        active=law is None and not chunked,
+        inactive_message=(
+            "block_bytes applies to the whole-sample permutation test only in energynd2s"
+        ),
     )
+    work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
     x1 = np.asarray(x1, dtype=float)
@@ -821,7 +950,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=len(x1), ny=len(x2)
     )
     if law is not None:
-        null, p_lower = _energy_null_core(x1, x2, scale=scale, law=law)
+        null, p_lower = _energy_null_core(
+            x1, x2, scale=scale, law=law, work_cap=work_cap, inversion_bytes=inversion_bytes
+        )
         if two_tailed:
             return _closed_form_two_tailed(null.stat, null.p, p_lower, alpha)
         return null.stat, null.p
@@ -835,7 +966,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     z = np.concatenate((x1, x2), axis=0)
 
     if chunk_size is None:
-        test_stat, count_ge, count_le = _energy_test_full(x1, x2, z, permutations, rng)
+        test_stat, count_ge, count_le = _energy_test_full(
+            x1, x2, z, permutations, rng, block_bytes=block_bytes
+        )
     else:
         test_stat, count_ge, count_le = _energy_test_chunked(
             x1,
