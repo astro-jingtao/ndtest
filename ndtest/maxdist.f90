@@ -323,3 +323,312 @@ subroutine ksnd3eval(op, ze, pe, nlev, nn, spt, sop, sy, sz, ypt, yop, yz, zpt, 
     num(1) = num1
     num(2) = num2
 end subroutine
+
+! Corner counts of one split of a pooled sample of four dimensions, at every point of the pooled sample as an origin.
+! `corners(i, m)` holds the number of sample-1 points with rank <= origin i along every dimension in bitmask `m` (1..15,
+! bits 0..3 for x, y, z, w). Four sweeps along a rank give all 1-D and 2-D corners; three packed divide-and-conquer streams
+! give the four 3-D corners (`xy` shares one stream for `c012` and `c013`); one nested divide-and-conquer stream gives `c0123`.
+! In a packed stream, `-p` inserts point `p` (when `lab(p) == 1`), `+p` queries point `p`, and `0` clears the Fenwick tree(s).
+subroutine ksnd4count(pxy, zxy, wxy, nxy, pxz, wxz, nxz, pyz, wyz, nyz, p4, w4, n4, &
+                      xpt, xop, xy, xz, xw, ypt, yop, yz, yw, zpt, zop, zw, wpt, wop, &
+                      nn, lab, n, my, mz, mw, corners)
+    !f2py threadsafe
+    implicit none
+    integer, intent(in) :: nxy, nxz, nyz, n4, nn, n, my, mz, mw
+    integer, intent(in) :: pxy(nxy), zxy(nxy), wxy(nxy)
+    integer, intent(in) :: pxz(nxz), wxz(nxz)
+    integer, intent(in) :: pyz(nyz), wyz(nyz)
+    integer, intent(in) :: p4(n4), w4(n4)
+    integer, intent(in) :: xpt(nn), xop(nn), xy(nn), xz(nn), xw(nn)
+    integer, intent(in) :: ypt(nn), yop(nn), yz(nn), yw(nn)
+    integer, intent(in) :: zpt(nn), zop(nn), zw(nn)
+    integer, intent(in) :: wpt(nn), wop(nn)
+    integer, intent(in) :: lab(n)
+    integer, intent(out) :: corners(n, 15)
+    integer, allocatable :: tree_y(:), tree_z(:), tree_w(:), touched_z(:), touched_w(:)
+    integer :: j, p, cnt
+
+    allocate (tree_y(my), tree_z(mz), tree_w(mw))
+    allocate (touched_z(n * (2 + bit_size(mz) - leadz(mz))))
+    allocate (touched_w(n * (2 + bit_size(mw) - leadz(mw))))
+
+    ! sweep along x: c0 (1), c01 (3), c02 (5), c03 (9)
+    tree_y = 0
+    tree_z = 0
+    tree_w = 0
+    cnt = 0
+    do j = 1, nn
+        p = xpt(j)
+        if (xop(j) == 0) then
+            if (lab(p) == 1) then
+                cnt = cnt + 1
+                call add(tree_y, my, xy(j), 1)
+                call add(tree_z, mz, xz(j), 1)
+                call add(tree_w, mw, xw(j), 1)
+            end if
+        else
+            corners(p, 1) = cnt
+            corners(p, 3) = total(tree_y, xy(j))
+            corners(p, 5) = total(tree_z, xz(j))
+            corners(p, 9) = total(tree_w, xw(j))
+        end if
+    end do
+
+    ! sweep along y: c1 (2), c12 (6), c13 (10)
+    tree_z = 0
+    tree_w = 0
+    cnt = 0
+    do j = 1, nn
+        p = ypt(j)
+        if (yop(j) == 0) then
+            if (lab(p) == 1) then
+                cnt = cnt + 1
+                call add(tree_z, mz, yz(j), 1)
+                call add(tree_w, mw, yw(j), 1)
+            end if
+        else
+            corners(p, 2) = cnt
+            corners(p, 6) = total(tree_z, yz(j))
+            corners(p, 10) = total(tree_w, yw(j))
+        end if
+    end do
+
+    ! sweep along z: c2 (4), c23 (12)
+    tree_w = 0
+    cnt = 0
+    do j = 1, nn
+        p = zpt(j)
+        if (zop(j) == 0) then
+            if (lab(p) == 1) then
+                cnt = cnt + 1
+                call add(tree_w, mw, zw(j), 1)
+            end if
+        else
+            corners(p, 4) = cnt
+            corners(p, 12) = total(tree_w, zw(j))
+        end if
+    end do
+
+    ! sweep along w: c3 (8)
+    cnt = 0
+    do j = 1, nn
+        p = wpt(j)
+        if (wop(j) == 0) then
+            if (lab(p) == 1) cnt = cnt + 1
+        else
+            corners(p, 8) = cnt
+        end if
+    end do
+
+    ! 3-D corners: c012 (7) and c013 (11) share the (x, y) divide-and-conquer stream
+    call cdq_stream2(pxy, zxy, wxy, nxy, lab, n, mz, mw, tree_z, tree_w, &
+                     touched_z, touched_w, corners(:, 7), corners(:, 11))
+    ! c023 (13) and c123 (14)
+    call cdq_stream(pxz, wxz, nxz, lab, n, mw, tree_w, touched_w, corners(:, 13))
+    call cdq_stream(pyz, wyz, nyz, lab, n, mw, tree_w, touched_w, corners(:, 14))
+    ! 4-D corner: c0123 (15)
+    call cdq_stream(p4, w4, n4, lab, n, mw, tree_w, touched_w, corners(:, 15))
+
+contains
+
+    subroutine add(tree, m, i, v)
+        implicit none
+        integer, intent(in) :: m, i, v
+        integer, intent(inout) :: tree(m)
+        integer :: k
+        k = i
+        do while (k <= m)
+            tree(k) = tree(k) + v
+            k = k + iand(k, -k)
+        end do
+    end subroutine
+
+    function total(tree, i)
+        implicit none
+        integer, intent(in) :: i
+        integer, intent(in) :: tree(*)
+        integer :: total, k
+        total = 0
+        k = i
+        do while (k > 0)
+            total = total + tree(k)
+            k = k - iand(k, -k)
+        end do
+    end function
+
+    subroutine cdq_stream(pe, re, nops, lab_arr, n_pts, mr, tree, touched, out)
+        implicit none
+        integer, intent(in) :: nops, n_pts, mr
+        integer, intent(in) :: pe(nops), re(nops), lab_arr(n_pts)
+        integer, intent(inout) :: tree(mr), touched(*)
+        integer, intent(out) :: out(n_pts)
+        integer :: jj, pp, ii, ss, top
+
+        out = 0
+        tree = 0
+        top = 0
+        do jj = 1, nops
+            pp = pe(jj)
+            if (pp < 0) then
+                if (lab_arr(-pp) == 1) then
+                    ii = re(jj)
+                    do while (ii <= mr)
+                        tree(ii) = tree(ii) + 1
+                        top = top + 1
+                        touched(top) = ii
+                        ii = ii + iand(ii, -ii)
+                    end do
+                end if
+            else if (pp > 0) then
+                ii = re(jj)
+                ss = 0
+                do while (ii > 0)
+                    ss = ss + tree(ii)
+                    ii = ii - iand(ii, -ii)
+                end do
+                out(pp) = out(pp) + ss
+            else
+                do while (top > 0)
+                    tree(touched(top)) = 0
+                    top = top - 1
+                end do
+            end if
+        end do
+        do while (top > 0)
+            tree(touched(top)) = 0
+            top = top - 1
+        end do
+    end subroutine
+
+    subroutine cdq_stream2(pe, ze, we, nops, lab_arr, n_pts, m_z, m_w, &
+                           tr_z, tr_w, tch_z, tch_w, out_z, out_w)
+        implicit none
+        integer, intent(in) :: nops, n_pts, m_z, m_w
+        integer, intent(in) :: pe(nops), ze(nops), we(nops), lab_arr(n_pts)
+        integer, intent(inout) :: tr_z(m_z), tr_w(m_w), tch_z(*), tch_w(*)
+        integer, intent(out) :: out_z(n_pts), out_w(n_pts)
+        integer :: jj, pp, ii, ss, top_z, top_w
+
+        out_z = 0
+        out_w = 0
+        tr_z = 0
+        tr_w = 0
+        top_z = 0
+        top_w = 0
+        do jj = 1, nops
+            pp = pe(jj)
+            if (pp < 0) then
+                if (lab_arr(-pp) == 1) then
+                    ii = ze(jj)
+                    do while (ii <= m_z)
+                        tr_z(ii) = tr_z(ii) + 1
+                        top_z = top_z + 1
+                        tch_z(top_z) = ii
+                        ii = ii + iand(ii, -ii)
+                    end do
+                    ii = we(jj)
+                    do while (ii <= m_w)
+                        tr_w(ii) = tr_w(ii) + 1
+                        top_w = top_w + 1
+                        tch_w(top_w) = ii
+                        ii = ii + iand(ii, -ii)
+                    end do
+                end if
+            else if (pp > 0) then
+                ii = ze(jj)
+                ss = 0
+                do while (ii > 0)
+                    ss = ss + tr_z(ii)
+                    ii = ii - iand(ii, -ii)
+                end do
+                out_z(pp) = out_z(pp) + ss
+                ii = we(jj)
+                ss = 0
+                do while (ii > 0)
+                    ss = ss + tr_w(ii)
+                    ii = ii - iand(ii, -ii)
+                end do
+                out_w(pp) = out_w(pp) + ss
+            else
+                do while (top_z > 0)
+                    tr_z(tch_z(top_z)) = 0
+                    top_z = top_z - 1
+                end do
+                do while (top_w > 0)
+                    tr_w(tch_w(top_w)) = 0
+                    top_w = top_w - 1
+                end do
+            end if
+        end do
+        do while (top_z > 0)
+            tr_z(tch_z(top_z)) = 0
+            top_z = top_z - 1
+        end do
+        do while (top_w > 0)
+            tr_w(tch_w(top_w)) = 0
+            top_w = top_w - 1
+        end do
+    end subroutine
+
+end subroutine
+
+! The statistic of one split of a pooled sample of four dimensions: two whole numbers over n1 n2, the maxima of the terms of
+! the points of each sample as origins.
+subroutine ksnd4eval(pxy, zxy, wxy, nxy, pxz, wxz, nxz, pyz, wyz, nyz, p4, w4, n4, &
+                     xpt, xop, xy, xz, xw, ypt, yop, yz, yw, zpt, zop, zw, wpt, wop, &
+                     nn, lab, n, n1, my, mz, mw, totals, num)
+    !f2py threadsafe
+    implicit none
+    integer, parameter :: i8 = selected_int_kind(18)
+    integer, intent(in) :: nxy, nxz, nyz, n4, nn, n, n1, my, mz, mw
+    integer, intent(in) :: pxy(nxy), zxy(nxy), wxy(nxy)
+    integer, intent(in) :: pxz(nxz), wxz(nxz)
+    integer, intent(in) :: pyz(nyz), wyz(nyz)
+    integer, intent(in) :: p4(n4), w4(n4)
+    integer, intent(in) :: xpt(nn), xop(nn), xy(nn), xz(nn), xw(nn)
+    integer, intent(in) :: ypt(nn), yop(nn), yz(nn), yw(nn)
+    integer, intent(in) :: zpt(nn), zop(nn), zw(nn)
+    integer, intent(in) :: wpt(nn), wop(nn)
+    integer, intent(in) :: lab(n)
+    integer, intent(in) :: totals(n, 15)
+    integer(i8), intent(out) :: num(2)
+    integer, allocatable :: corners(:, :)
+    integer :: first(0:15), second(0:15)
+    integer :: i, bit, step, s, n2
+    integer(i8) :: best, num1, num2
+
+    n2 = n - n1
+    allocate (corners(n, 15))
+    call ksnd4count(pxy, zxy, wxy, nxy, pxz, wxz, nxz, pyz, wyz, nyz, p4, w4, n4, &
+                    xpt, xop, xy, xz, xw, ypt, yop, yz, yw, zpt, zop, zw, wpt, wop, &
+                    nn, lab, n, my, mz, mw, corners)
+
+    num1 = 0
+    num2 = 0
+    do i = 1, n
+        first(0) = n1
+        second(0) = n2
+        first(1:15) = corners(i, 1:15)
+        second(1:15) = totals(i, 1:15) - first(1:15)
+        do bit = 0, 3
+            step = ishft(1, bit)
+            do s = 0, 15
+                if (iand(s, step) == 0) then
+                    first(s) = first(s) - first(s + step)
+                    second(s) = second(s) - second(s + step)
+                end if
+            end do
+        end do
+        best = 0
+        do s = 0, 15
+            best = max(best, abs(int(first(s), kind=i8) * n2 - int(second(s), kind=i8) * n1))
+        end do
+        if (lab(i) == 1) then
+            num1 = max(num1, best)
+        else
+            num2 = max(num2, best)
+        end if
+    end do
+    num(1) = num1
+    num(2) = num2
+end subroutine

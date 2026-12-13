@@ -14,8 +14,11 @@ from ndtest.ks import (
     _INDICATOR_ENTRIES,
     _block_rows,
     _eval3,
+    _eval4,
     _kernel3_numerators,
+    _kernel4_numerators,
     _plan3,
+    _plan4,
     _product_numerators,
     _ranks,
     _relabeled_numerator,
@@ -583,7 +586,7 @@ class TestKernel3Routing:
         assert calls == [10_000]
         assert 0 <= statistic <= 1
         assert 1 / 4 <= p <= 1
-        # two dimensions and four take the matrix products at every size
+        # two dimensions and four do not take the 3-D kernel
         ksnd2s(np.zeros((10_000, 2)), np.zeros((10_000, 2)) + 1.0, permutations=3, rng=0)
         ksnd2s(np.zeros((10_000, 4)), np.zeros((10_000, 4)) + 1.0, permutations=3, rng=0)
         assert calls == [10_000]
@@ -609,6 +612,130 @@ class TestKernel3Routing:
         got = ksnd2s(x1, x2, permutations=0)
         assert calls == [90]
         assert got == ksnd2s(x1, x2, permutations=0, method="matmul")
+
+
+class TestKernel4:
+    """The kernel of four dimensions against the matrix products: the same whole numbers on
+    every split, tied and untied."""
+
+    @pytest.mark.parametrize("tie", [False, True])
+    @pytest.mark.parametrize(("n1", "n2"), [(30, 40), (200, 150)])
+    def test_gives_the_numerators_of_the_matrix_products(self, tie, n1, n2):
+        rng = np.random.default_rng(50)
+        if tie:
+            x1 = rng.integers(0, 4, size=(n1, 4)).astype(float)
+            x2 = rng.integers(0, 4, size=(n2, 4)).astype(float) + 0.5
+        else:
+            x1, x2 = rng.normal(size=(n1, 4)), rng.normal(size=(n2, 4)) + 0.2
+        labels = _split_labels(n1, n2, 25, 5)
+        ranks = _ranks(x1, x2)
+        expected = np.asarray(_product_numerators(ranks, labels.T, n1, n_jobs=1, backend=None))
+        got = _kernel4_numerators(_plan4(ranks), labels, n1, n_jobs=1, backend=None)
+        assert np.array_equal(got, expected)
+
+    @pytest.mark.parametrize(
+        "kind",
+        ["identical tied", "all equal", "three coordinates tied", "a line", "single points"],
+    )
+    def test_agrees_on_degenerate_and_tied_samples(self, kind):
+        rng = np.random.default_rng(51)
+        n1, n2 = 50, 70
+        if kind == "single points":
+            x1 = np.array([[1.0, 2.0, 3.0, 4.0]])
+            x2 = np.array([[1.0, 1.0, 3.0, 5.0]])
+            n1, n2 = 1, 1
+        elif kind == "all equal":
+            x1, x2 = np.zeros((n1, 4)), np.zeros((n2, 4))
+        elif kind == "identical tied":
+            x1 = np.round(rng.normal(size=(n1, 4)))
+            x2 = np.concatenate([x1, x1[: n2 - n1]])
+        elif kind == "three coordinates tied":
+            x1 = np.column_stack([rng.integers(0, 3, (n1, 3)).astype(float), rng.normal(size=n1)])
+            x2 = np.column_stack([rng.integers(0, 3, (n2, 3)).astype(float), rng.normal(size=n2)])
+        else:
+            t1, t2 = rng.normal(size=n1), rng.normal(size=n2) + 0.3
+            x1 = np.column_stack([t1, 2 * t1, -t1, t1 + 1])
+            x2 = np.column_stack([t2, 2 * t2, -t2, t2 + 1])
+        labels = _split_labels(n1, n2, 20, 6)
+        ranks = _ranks(x1, x2)
+        expected = np.asarray(_product_numerators(ranks, labels.T, n1, n_jobs=1, backend=None))
+        got = _kernel4_numerators(_plan4(ranks), labels, n1, n_jobs=1, backend=None)
+        assert np.array_equal(got, expected)
+
+    def test_identical_tied_samples_give_zero(self):
+        rng = np.random.default_rng(52)
+        x = rng.integers(0, 5, size=(60, 4)).astype(float)
+        statistic, p = ksnd2s(x, x, permutations=20, rng=0, method="kernel")
+        assert statistic == 0.0
+        assert p == 1.0
+
+
+class TestKernel4Routing:
+    """Four-dimensional routing in `ksnd2s`: threshold, `permutations=0`, and thread safety."""
+
+    @staticmethod
+    def samples(rng, tie) -> tuple[np.ndarray, np.ndarray]:
+        if tie:
+            x1 = rng.integers(0, 4, size=(50, 4)).astype(float)
+            x2 = rng.integers(0, 4, size=(70, 4)).astype(float)
+        else:
+            x1, x2 = rng.normal(size=(50, 4)), rng.normal(size=(70, 4)) + 0.2
+        return x1, x2
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_returns_what_the_matrix_products_return(self, monkeypatch, tie):
+        x1, x2 = self.samples(np.random.default_rng(53), tie)
+        expected = ksnd2s(x1, x2, permutations=30, rng=3, method="matmul")
+        assert expected[1] < 1.0
+        monkeypatch.setattr(ndtest.ks, "_KERNEL4_POINTS", 2)
+        assert ksnd2s(x1, x2, permutations=30, rng=3) == expected
+        assert ksnd2s(x1, x2, permutations=30, rng=3, n_jobs=2) == expected
+        assert ksnd2s(x1, x2, permutations=0)[0] == expected[0]
+
+    def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self):
+        rng = np.random.default_rng(54)
+        x1 = rng.integers(0, 4, size=(50, 4)).astype(float)
+        x2 = rng.integers(0, 4, size=(70, 4)).astype(float) + 0.5
+        statistic, _ = ksnd2s(x1, x2, permutations=5, rng=0, method="kernel")
+        for _ in range(5):
+            a = x1[rng.permutation(50)], x2[rng.permutation(70)]
+            assert ksnd2s(*a, permutations=5, rng=0, method="kernel")[0] == statistic
+
+    def test_thresholds_decide_the_route_for_permutations_and_statistic_alone(self, monkeypatch):
+        calls = []
+        original = ndtest.ks._plan4
+
+        def spy(ranks):
+            calls.append(len(ranks))
+            return original(ranks)
+
+        monkeypatch.setattr(ndtest.ks, "_plan4", spy)
+        rng = np.random.default_rng(55)
+        tiny = rng.normal(size=(40, 4)), rng.normal(size=(50, 4))
+        medium = rng.normal(size=(600, 4)), rng.normal(size=(600, 4))
+        # below _KERNEL4_STAT_POINTS: matmul for both permutations=0 and permutations>0
+        ksnd2s(*tiny, permutations=0)
+        ksnd2s(*tiny, permutations=3, rng=0)
+        assert calls == []
+        # between _KERNEL4_STAT_POINTS and _KERNEL4_POINTS: kernel for p=0, matmul for p>0
+        got0 = ksnd2s(*medium, permutations=0)
+        assert calls == [1200]
+        assert got0 == ksnd2s(*medium, permutations=0, method="matmul")
+        ksnd2s(*medium, permutations=3, rng=0)
+        assert calls == [1200]
+        # at or above _KERNEL4_POINTS: kernel for permutations>0 as well
+        monkeypatch.setattr(ndtest.ks, "_KERNEL4_POINTS", 1000)
+        ksnd2s(*medium, permutations=3, rng=0)
+        assert calls == [1200, 1200]
+        # 5-D never calls _plan4
+        ksnd2s(np.zeros((20, 5)), np.ones((20, 5)), permutations=0)
+        assert calls == [1200, 1200]
+
+    def test_zero_jobs_are_refused(self):
+        rng = np.random.default_rng(56)
+        x1, x2 = rng.normal(size=(30, 4)), rng.normal(size=(30, 4))
+        with pytest.raises(ValueError, match="non-zero"):
+            ksnd2s(x1, x2, permutations=5, rng=0, n_jobs=0, method="kernel")
 
 
 class TestMethod:
@@ -674,11 +801,36 @@ class TestMethod:
         assert res_m0[0] == res_k[0]
         assert plan_calls == [90]
 
-    @pytest.mark.parametrize("dims", [1, 4])
-    def test_kernel_is_refused_outside_two_and_three_dimensions(self, dims):
+    def test_four_dimensions_kernel_and_matmul_override_auto(self, monkeypatch):
+        plan_calls = []
+        matmul_calls = []
+        orig_plan = ndtest.ks._plan4
+        orig_matmul = ndtest.ks._product_numerators
+
+        def spy_plan(ranks):
+            plan_calls.append(len(ranks))
+            return orig_plan(ranks)
+
+        def spy_matmul(*args, **kwargs):
+            matmul_calls.append(len(args[0]))
+            return orig_matmul(*args, **kwargs)
+
+        monkeypatch.setattr(ndtest.ks, "_plan4", spy_plan)
+        monkeypatch.setattr(ndtest.ks, "_product_numerators", spy_matmul)
+        rng = np.random.default_rng(45)
+        small = rng.normal(size=(40, 4)), rng.normal(size=(50, 4)) + 0.2
+        res_k = ksnd2s(*small, permutations=20, rng=3, method="kernel")
+        assert plan_calls == [90]
+        assert matmul_calls == []
+        res_m = ksnd2s(*small, permutations=20, rng=3, method="matmul")
+        assert matmul_calls == [90]
+        assert res_k == res_m
+
+    @pytest.mark.parametrize("dims", [1, 5])
+    def test_kernel_is_refused_outside_two_three_and_four_dimensions(self, dims):
         rng = np.random.default_rng(41)
         x1, x2 = rng.normal(size=(20, dims)), rng.normal(size=(20, dims))
-        with pytest.raises(ValueError, match="two and three dimensions only"):
+        with pytest.raises(ValueError, match="two, three and four dimensions only"):
             ksnd2s(x1, x2, permutations=5, rng=0, method="kernel")
         assert ksnd2s(x1, x2, permutations=5, rng=0, method="matmul") == ksnd2s(
             x1, x2, permutations=5, rng=0, method="auto"
@@ -895,6 +1047,29 @@ class TestGIL:
         time.sleep(0.05)
         start[0] = time.perf_counter()
         _eval3(plan, lab, n)
+        end = time.perf_counter()
+        watcher.join()
+        assert first_run[0] - start[0] < (end - start[0]) / 4
+
+    def test_the_kernel_of_four_dimensions_releases_the_gil_during_its_call(self):
+        rng = np.random.default_rng(0)
+        n = 15_000
+        plan = _plan4(_ranks(rng.normal(size=(n, 4)), rng.normal(size=(n, 4))))
+        lab = _split_labels(n, n, 0, None)[0].astype(np.int32)
+        _eval4(plan, lab, n)
+        start = [None]
+        first_run = [None]
+
+        def note_first_run():
+            while first_run[0] is None:
+                if start[0] is not None:
+                    first_run[0] = time.perf_counter()
+
+        watcher = threading.Thread(target=note_first_run)
+        watcher.start()
+        time.sleep(0.05)
+        start[0] = time.perf_counter()
+        _eval4(plan, lab, n)
         end = time.perf_counter()
         watcher.join()
         assert first_run[0] - start[0] < (end - start[0]) / 4

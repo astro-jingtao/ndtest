@@ -20,7 +20,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
-from ndtest.maxdist import ksnd3count, ksnd3eval, maxdist
+from ndtest.maxdist import ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
 from ndtest.permutation import _p_value, _relabellings
 
 __all__ = ["ks2d2s", "ksnd2s"]
@@ -34,11 +34,15 @@ __all__ = ["ks2d2s", "ksnd2s"]
 _INDICATOR_ENTRIES = 15 * 2**20
 _COUNT_ENTRIES = 2**19
 
-# In three dimensions a pooled sample of at least this many points goes to the kernel of
-# `maxdist.f90`, whose time grows with n log^2 n; below, the matrix products are faster when
-# relabellings are asked, whereas `permutations=0` takes the kernel at every size. Matrix
-# products are the only route outside two and three dimensions.
+# In three and four dimensions a pooled sample at or above these sizes goes to the Fortran
+# kernels of `maxdist.f90` (`n log^2 n` in 3-D, `n log^3 n` in 4-D); below, the matrix
+# products are faster when relabellings are asked. With `permutations=0`, 3-D takes the kernel
+# at every size and 4-D from `_KERNEL4_STAT_POINTS` on (below that size the 4-D plan build
+# outweighs the small matrix product). Matrix products are the only route outside 2-D, 3-D
+# and 4-D.
 _KERNEL3_POINTS = 2**13
+_KERNEL4_POINTS = 2**13
+_KERNEL4_STAT_POINTS = 2**10
 
 _METHODS = ("auto", "kernel", "matmul")
 
@@ -57,9 +61,9 @@ def _resolve_method(method: str, dims: int, n: int, permutations: int | None) ->
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
     if method == "kernel":
-        if dims not in (2, 3):
+        if dims not in (2, 3, 4):
             raise ValueError(
-                f"method='kernel' is available in two and three dimensions only, not {dims}; "
+                f"method='kernel' is available in two, three and four dimensions only, not {dims}; "
                 "use method='auto' or method='matmul'"
             )
         return "kernel"
@@ -68,6 +72,8 @@ def _resolve_method(method: str, dims: int, n: int, permutations: int | None) ->
     if dims == 2:
         return "kernel"
     if dims == 3 and (n >= _KERNEL3_POINTS or permutations == 0):
+        return "kernel"
+    if dims == 4 and (n >= _KERNEL4_POINTS or (permutations == 0 and n >= _KERNEL4_STAT_POINTS)):
         return "kernel"
     return "matmul"
 
@@ -189,11 +195,11 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
 
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
     both samples in each orthant are compared: the statistic of :func:`ks2d2s` in d
-    dimensions. Two dimensions have a linearithmic Fortran kernel, and three dimensions a
-    Fortran kernel whose time grows with n log^2 n; everywhere else, and in three dimensions
-    below 8,192 pooled points when relabellings are asked, every pooled point is compared with
-    every other once and the counts of every split are matrix products of the 0/1 comparison
-    matrices with the labels.
+    dimensions. Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and
+    four (`n log^3 n`) dimensions; everywhere else, and in three or four dimensions below their
+    crossover size when relabellings are asked, every pooled point is compared with every other
+    once and the counts of every split are matrix products of the 0/1 comparison matrices with
+    the labels.
 
     Parameters
     ----------
@@ -216,10 +222,12 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         The joblib backend that runs the jobs when `n_jobs` is not 1, as in :func:`ks2d2s`.
     method : {'auto', 'kernel', 'matmul'}, optional
         Route that computes the statistic. `"auto"` (the default) uses the Fortran kernel in
-        two dimensions, the three-dimensional Fortran kernel in three dimensions when the
-        pooled sample holds at least 8,192 points or `permutations` is 0, and matrix products
-        everywhere else. `"kernel"` forces the Fortran kernel (available in two and three
-        dimensions only). `"matmul"` forces the matrix products in any number of dimensions.
+        two dimensions, in three dimensions when the pooled sample holds at least 8,192 points
+        or `permutations` is 0, in four dimensions when the pooled sample holds at least 8,192
+        points (or at least 1,024 points with `permutations=0`), and matrix products
+        everywhere else. `"kernel"` forces the Fortran kernel (available in two, three and
+        four dimensions only). `"matmul"` forces the matrix products in any number of
+        dimensions.
     block_bytes : int or None, optional
         Total byte budget across all jobs for the float32 indicator matrices of the
         matrix-product route. None keeps the default (`60 MiB` per job up to 4 jobs, capped
@@ -247,10 +255,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     All routes return the same statistic: the points are compared through their ranks, and
     the statistic is the whole number over `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax`
     returns on a jax device. Sub-quadratic Fortran kernels are implemented for two dimensions
-    (`n log n`) and three dimensions (`n log^2 n`); other dimensions use the matrix-product
-    route, whose time grows with the square of the size of the pooled sample. The origins are
-    walked in blocks, so the memory of the matrix-product route is that of one block per job
-    whatever the sample.
+    (`n log n`), three dimensions (`n log^2 n`) and four dimensions (`n log^3 n`); other
+    dimensions use the matrix-product route, whose time grows with the square of the size of
+    the pooled sample. The origins are walked in blocks, so the memory of the matrix-product
+    route is that of one block per job whatever the sample.
 
     Raises
     ------
@@ -258,7 +266,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
         empty or holds a value that is not finite, `permutations` is None for a number of
         dimensions other than two, `n_jobs` is 0, `method` is not one of `'auto'`,
-        `'kernel'`, `'matmul'`, `method='kernel'` is requested outside two and three
+        `'kernel'`, `'matmul'`, `method='kernel'` is requested outside two, three and four
         dimensions, or any of `block_bytes`, `count_entries`, `max_block_rows` is not a
         positive integer (or is passed together with `method='kernel'`).
 
@@ -300,7 +308,14 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     labels = _split_labels(n1, n2, permutations, rng)
     ranks = _ranks(x1, x2)
     if route == "kernel":
-        numerators = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend)
+        if dims == 3:
+            numerators = _kernel3_numerators(
+                _plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend
+            )
+        else:
+            numerators = _kernel4_numerators(
+                _plan4(ranks), labels, n1, n_jobs=n_jobs, backend=backend
+            )
     else:
         numerators = np.asarray(
             _product_numerators(
@@ -781,4 +796,265 @@ def _kernel3_numerators(
         return np.asarray([_eval3(plan, labels[row], n1) for row in rows], dtype=np.int64).T
     with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
         parts = parallel(delayed(_eval3)(plan, labels[row], n1) for row in range(len(labels)))
+    return np.asarray(parts, dtype=np.int64).T
+
+
+class _Plan4(NamedTuple):
+    """The comparisons of a pooled sample of four dimensions, laid out for `maxdist.ksnd4eval`.
+
+    `xy_stream`, `xz_stream`, `yz_stream` and `stream4` are packed divide-and-conquer event
+    streams (`-p` insert, `+p` query, `0` clear tree) with their Fenwick rank arrays; the four
+    `*_order` tuples hold the linear sweeps along x, y, z and w; `totals` holds the 15 corner
+    counts of the whole pooled sample in Fortran column order."""
+
+    xy_stream: tuple[np.ndarray, np.ndarray, np.ndarray]
+    xz_stream: tuple[np.ndarray, np.ndarray]
+    yz_stream: tuple[np.ndarray, np.ndarray]
+    stream4: tuple[np.ndarray, np.ndarray]
+    x_order: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    y_order: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    z_order: tuple[np.ndarray, np.ndarray, np.ndarray]
+    w_order: tuple[np.ndarray, np.ndarray]
+    my: int
+    mz: int
+    mw: int
+    totals: np.ndarray
+
+
+def _filter_active_blocks(
+    block_id: np.ndarray, role: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Keep only blocks (given as a non-decreasing `block_id` array) that hold both at least
+    one insert (`role == 0`) and at least one query (`role == 1`).
+
+    Returns `(keep_mask, compact_block_id, block_counts)` for the surviving events, or None
+    when no block survives."""
+    if len(block_id) == 0:
+        return None
+    is_new = np.empty(len(block_id), dtype=bool)
+    is_new[0] = True
+    is_new[1:] = block_id[1:] != block_id[:-1]
+    ib = np.cumsum(is_new) - 1
+    n_ib = int(ib[-1]) + 1
+    has_ins = np.bincount(ib, weights=(role == 0), minlength=n_ib) > 0
+    has_qry = np.bincount(ib, weights=(role == 1), minlength=n_ib) > 0
+    keep_blk = has_ins & has_qry
+    if not np.any(keep_blk):
+        return None
+    keep = keep_blk[ib]
+    counts = np.bincount(ib[keep], minlength=n_ib)[keep_blk]
+    ib_k = np.repeat(np.arange(len(counts), dtype=np.int64), counts)
+    return keep, ib_k, counts
+
+
+def _pack_cdq_blocks(
+    block_id: np.ndarray,
+    sort_rank: np.ndarray,
+    role: np.ndarray,
+    point_1based: np.ndarray,
+    *extra_ranks: np.ndarray,
+) -> tuple[np.ndarray, ...] | None:
+    """Pack active divide-and-conquer blocks into signed-point streams ending each block with 0."""
+    filtered = _filter_active_blocks(block_id, role)
+    if filtered is None:
+        return None
+    keep, ib_k, counts = filtered
+    rk = sort_rank[keep]
+    ro = role[keep]
+    pt = point_1based[keep]
+    stride = 2 * int(rk.max()) + 2
+    order = np.argsort(ib_k * stride + 2 * rk + ro, kind="stable")
+    total_len = len(order) + len(counts)
+    slot = np.arange(len(order)) + ib_k
+    p_out = np.zeros(total_len, dtype=np.int32)
+    p_out[slot] = np.where(ro[order] == 0, -pt[order], pt[order])
+    extras = []
+    for arr in extra_ranks:
+        ex = np.zeros(total_len, dtype=np.int32)
+        ex[slot] = arr[keep][order]
+        extras.append(ex)
+    return (p_out, *extras)
+
+
+def _concat_streams(chunks: list[tuple[np.ndarray, ...]], width: int) -> tuple[np.ndarray, ...]:
+    """Concatenate packed stream chunks, or return 1-element zero sentinels when empty."""
+    if not chunks:
+        return tuple(np.zeros(1, dtype=np.int32) for _ in range(width))
+    return tuple(np.concatenate([c[i] for c in chunks]) for i in range(width))
+
+
+def _cdq3_stream(
+    sweep_pt: np.ndarray,
+    sweep_kind: np.ndarray,
+    merge_rank: np.ndarray,
+    *tree_ranks: np.ndarray,
+) -> tuple[np.ndarray, ...]:
+    """Build one packed 3-D divide-and-conquer stream from a coordinate sweep."""
+    nn = len(sweep_pt)
+    levels = (nn - 1).bit_length()
+    pos = np.arange(nn, dtype=np.int64)
+    pt1 = (sweep_pt + 1).astype(np.int32)
+    m_sweep = merge_rank[sweep_pt]
+    t_sweeps = [r[sweep_pt] for r in tree_ranks]
+    chunks: list[tuple[np.ndarray, ...]] = []
+    for level in range(1, levels + 1):
+        left = ((pos >> (level - 1)) & 1) == 0
+        active = (left & (sweep_kind == 0)) | (~left & (sweep_kind == 1))
+        packed = _pack_cdq_blocks(
+            (pos >> level)[active],
+            m_sweep[active],
+            sweep_kind[active],
+            pt1[active],
+            *(t[active] for t in t_sweeps),
+        )
+        if packed is not None:
+            chunks.append(packed)
+    return _concat_streams(chunks, 1 + len(tree_ranks))
+
+
+def _cdq4_stream(
+    sweep_pt: np.ndarray,
+    sweep_kind: np.ndarray,
+    y: np.ndarray,
+    z: np.ndarray,
+    w: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build the packed nested two-level divide-and-conquer stream for the 4-D corner."""
+    nn = len(sweep_pt)
+    levels = (nn - 1).bit_length()
+    pos = np.arange(nn, dtype=np.int64)
+    pt1 = (sweep_pt + 1).astype(np.int32)
+    y_s, z_s, w_s = y[sweep_pt], z[sweep_pt], w[sweep_pt]
+    stride_y = 2 * int(y.max()) + 2
+    chunks: list[tuple[np.ndarray, ...]] = []
+    for k1 in range(1, levels + 1):
+        left1 = ((pos >> (k1 - 1)) & 1) == 0
+        act1 = (left1 & (sweep_kind == 0)) | (~left1 & (sweep_kind == 1))
+        ro1_raw = sweep_kind[act1]
+        filtered = _filter_active_blocks((pos >> k1)[act1], ro1_raw)
+        if filtered is None:
+            continue
+        keep1, ob_id, ob_counts = filtered
+        y1 = y_s[act1][keep1]
+        z1 = z_s[act1][keep1]
+        w1 = w_s[act1][keep1]
+        pt1_k = pt1[act1][keep1]
+        ro1 = ro1_raw[keep1]
+        order1 = np.argsort(ob_id * stride_y + 2 * y1 + ro1, kind="stable")
+        z1, w1, pt1_k, ro1 = z1[order1], w1[order1], pt1_k[order1], ro1[order1]
+        starts = np.empty(len(ob_counts), dtype=np.int64)
+        starts[0] = 0
+        starts[1:] = np.cumsum(ob_counts[:-1])
+        inner_pos = np.arange(len(ob_id), dtype=np.int64) - np.repeat(starts, ob_counts)
+        max_len = int(ob_counts.max())
+        nlev2 = (max_len - 1).bit_length()
+        for k2 in range(1, nlev2 + 1):
+            left2 = ((inner_pos >> (k2 - 1)) & 1) == 0
+            act2 = (left2 & (ro1 == 0)) | (~left2 & (ro1 == 1))
+            if not np.any(act2):
+                continue
+            stride_ib = (max_len >> k2) + 1
+            ib_key = ob_id[act2] * stride_ib + (inner_pos[act2] >> k2)
+            packed = _pack_cdq_blocks(ib_key, z1[act2], ro1[act2], pt1_k[act2], w1[act2])
+            if packed is not None:
+                chunks.append(packed)
+    p4, w4 = _concat_streams(chunks, 2)
+    return p4, w4
+
+
+def _plan4(ranks: np.ndarray) -> _Plan4:
+    """Sort the pooled sample once for every relabelling, in four dimensions."""
+    n = len(ranks)
+    x, y, z, w = (ranks[:, dim].astype(np.int64) + 1 for dim in range(4))
+    point = np.concatenate([np.arange(n), np.arange(n)])
+    kind = np.concatenate([np.zeros(n, dtype=np.int64), np.ones(n, dtype=np.int64)])
+
+    def events(order: np.ndarray, *second: np.ndarray) -> tuple[np.ndarray, ...]:
+        points = point[order]
+        return (
+            (points + 1).astype(np.int32),
+            kind[order].astype(np.int32),
+            *(value[points].astype(np.int32) for value in second),
+        )
+
+    sweep_x = np.argsort(2 * x[point] + kind, kind="stable")
+    sweep_y = np.argsort(2 * y[point] + kind, kind="stable")
+    sweep_z = np.argsort(2 * z[point] + kind, kind="stable")
+    sweep_w = np.argsort(2 * w[point] + kind, kind="stable")
+    x_order = events(sweep_x, y, z, w)
+    y_order = events(sweep_y, z, w)
+    z_order = events(sweep_z, w)
+    w_order = events(sweep_w)
+
+    pt_x, kind_x = point[sweep_x], kind[sweep_x]
+    pt_y, kind_y = point[sweep_y], kind[sweep_y]
+    xy_stream = _cdq3_stream(pt_x, kind_x, y, z, w)
+    xz_stream = _cdq3_stream(pt_x, kind_x, z, w)
+    yz_stream = _cdq3_stream(pt_y, kind_y, z, w)
+    stream4 = _cdq4_stream(pt_x, kind_x, y, z, w)
+
+    my, mz, mw = int(y.max()), int(z.max()), int(w.max())
+    totals = ksnd4count(
+        *xy_stream,
+        *xz_stream,
+        *yz_stream,
+        *stream4,
+        *x_order,
+        *y_order,
+        *z_order,
+        *w_order,
+        np.ones(n, dtype=np.int32),
+        my,
+        mz,
+        mw,
+    )
+    return _Plan4(
+        xy_stream,
+        xz_stream,
+        yz_stream,
+        stream4,
+        x_order,
+        y_order,
+        z_order,
+        w_order,
+        my,
+        mz,
+        mw,
+        np.asfortranarray(totals),
+    )
+
+
+def _eval4(plan: _Plan4, lab: np.ndarray, n1: int) -> tuple[int, int]:
+    """The statistic of one 4-D split as two whole numbers over n1 n2."""
+    numerators = ksnd4eval(
+        *plan.xy_stream,
+        *plan.xz_stream,
+        *plan.yz_stream,
+        *plan.stream4,
+        *plan.x_order,
+        *plan.y_order,
+        *plan.z_order,
+        *plan.w_order,
+        lab,
+        n1,
+        plan.my,
+        plan.mz,
+        plan.mw,
+        plan.totals,
+    )
+    return int(numerators[0]), int(numerators[1])
+
+
+def _kernel4_numerators(
+    plan: _Plan4, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
+) -> np.ndarray:
+    """The statistic of every 4-D split in `labels` as two whole numbers over n1 n2."""
+    if n_jobs == 0:
+        raise ValueError("n_jobs must be a non-zero integer")
+    labels = np.asarray(labels, dtype=np.int32)
+    if n_jobs == 1:
+        rows = range(len(labels))
+        return np.asarray([_eval4(plan, labels[row], n1) for row in rows], dtype=np.int64).T
+    with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
+        parts = parallel(delayed(_eval4)(plan, labels[row], n1) for row in range(len(labels)))
     return np.asarray(parts, dtype=np.int64).T
