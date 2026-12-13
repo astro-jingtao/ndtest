@@ -6,7 +6,10 @@ are drawn; the second one is shifted by 0.1 along every coordinate. The script t
 `energy_null` with `--law`; with `--chunk` the chunked test on sub-samples of `--chunk` points
 (`--chunk-iter` draws) instead of the three. With `--jax` (or `--jax-only`) it also times the
 jax backend on `--device`: the same calls, and with the test on the whole samples its
-closed-form p-value, each also with `--batch-size` when it is given.
+closed-form p-value, each also with every size in `--batch-size` when it is given. With
+`--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
+whole-sample mode and for `energynd2s_jax` in chunked mode; `--work-cap` and
+`--inversion-bytes` adjust the quadratic-law Imhof inversion when `--law quadratic` is timed.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ import time
 import numpy as np
 
 from ndtest.energy import NULL_LAWS, energy_distance, energy_null, energynd2s
+
+_UNGIVEN = object()
 
 
 def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -49,6 +54,20 @@ def per_call_ms(
     return min(times), statistics.median(times)
 
 
+def quadratic_budgets(args: argparse.Namespace) -> tuple[dict[str, int | None], str]:
+    """Return the quadratic-law budget kwargs and label suffix requested on the CLI."""
+    kwargs: dict[str, int | None] = {}
+    parts = []
+    if args.work_cap is not _UNGIVEN:
+        kwargs["work_cap"] = args.work_cap
+        cap = "none" if args.work_cap is None else str(args.work_cap)
+        parts.append(f"work_cap={cap}")
+    if args.inversion_bytes is not None:
+        kwargs["inversion_bytes"] = args.inversion_bytes * 2**20
+        parts.append(f"inversion_bytes={args.inversion_bytes} MiB")
+    return kwargs, (f" {' '.join(parts)}" if parts else "")
+
+
 def cpu_measurements(
     args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray
 ) -> list[tuple[str, Callable[[], object]]]:
@@ -66,17 +85,26 @@ def cpu_measurements(
                 ),
             )
         ]
-    return [
-        ("energy_distance", lambda: energy_distance(x1, x2)),
-        (
-            f"energynd2s permutations={args.permutations}",
-            lambda: energynd2s(x1, x2, permutations=args.permutations),
-        ),
-        (
-            f"energy_null law={args.law}",
-            lambda: energy_null(x1, x2, law=args.law),
-        ),
+    rows: list[tuple[str, Callable[[], object]]] = [
+        ("energy_distance", lambda: energy_distance(x1, x2))
     ]
+    for mib in args.block_bytes or [None]:
+        kwargs = {} if mib is None else {"block_bytes": mib * 2**20}
+        suffix = "" if mib is None else f" block_bytes={mib} MiB"
+        rows.append(
+            (
+                f"energynd2s permutations={args.permutations}{suffix}",
+                lambda kw=kwargs: energynd2s(x1, x2, permutations=args.permutations, **kw),
+            )
+        )
+    qf_kwargs, qf_suffix = quadratic_budgets(args)
+    rows.append(
+        (
+            f"energy_null law={args.law}{qf_suffix}",
+            lambda: energy_null(x1, x2, law=args.law, **qf_kwargs),
+        )
+    )
+    return rows
 
 
 def jax_measurements(
@@ -87,21 +115,28 @@ def jax_measurements(
 ) -> list[tuple[str, Callable[[], object]]]:
     """Return the label and call of every jax-device measurement."""
     if args.chunk > 0:
-        return [
-            (
-                f"energynd2s_jax chunk={args.chunk}",
-                lambda: energynd2s_jax(
-                    x1,
-                    x2,
-                    permutations=args.permutations,
-                    seed=0,
-                    chunk_size=args.chunk,
-                    chunk_iter=args.chunk_iter,
-                ),
+        rows: list[tuple[str, Callable[[], object]]] = []
+        for mib in args.block_bytes or [None]:
+            kwargs = {} if mib is None else {"block_bytes": mib * 2**20}
+            suffix = "" if mib is None else f" block_bytes={mib} MiB"
+            rows.append(
+                (
+                    f"energynd2s_jax chunk={args.chunk}{suffix}",
+                    lambda kw=kwargs: energynd2s_jax(
+                        x1,
+                        x2,
+                        permutations=args.permutations,
+                        seed=0,
+                        chunk_size=args.chunk,
+                        chunk_iter=args.chunk_iter,
+                        **kw,
+                    ),
+                )
             )
-        ]
-    rows: list[tuple[str, Callable[[], object]]] = []
-    blocked = [None] if args.batch_size == 0 else [None, args.batch_size]
+        return rows
+    rows = []
+    qf_kwargs, qf_suffix = quadratic_budgets(args)
+    blocked = [None] if not args.batch_size else [None, *args.batch_size]
     for batch_size in blocked:
         suffix = "" if batch_size is None else f" batch_size={batch_size}"
         rows.append(
@@ -115,13 +150,51 @@ def jax_measurements(
         if batch_size is None or args.law != "quadratic":
             rows.append(
                 (
-                    f"energynd2s_jax closed-form ({args.law}){suffix}",
+                    f"energynd2s_jax closed-form ({args.law}){suffix}{qf_suffix}",
                     lambda size=batch_size: energynd2s_jax(
-                        x1, x2, permutations=None, law=args.law, batch_size=size
+                        x1, x2, permutations=None, law=args.law, batch_size=size, **qf_kwargs
                     ),
                 )
             )
     return rows
+
+
+def positive_int(text: str) -> int:
+    """Return the positive integer in `text`."""
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
+def int_or_none(text: str) -> int | None:
+    """Return the positive integer in `text`, or None for `none`."""
+    return None if text.lower() == "none" else positive_int(text)
+
+
+def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject incompatible CLI budget and mode combinations."""
+    if args.batch_size is not None and (not args.jax or args.chunk > 0):
+        parser.error(
+            "--batch-size applies to whole-sample energynd2s_jax: add --jax without --chunk"
+        )
+    if args.block_bytes is not None:
+        if args.chunk > 0 and not args.jax:
+            parser.error(
+                "--block-bytes in chunked mode applies to energynd2s_jax only: add --jax or "
+                "--jax-only"
+            )
+        if args.chunk == 0 and args.jax_only:
+            parser.error(
+                "--block-bytes in whole-sample mode applies to energynd2s (CPU) only; use "
+                "--batch-size for energynd2s_jax"
+            )
+    if (args.work_cap is not _UNGIVEN or args.inversion_bytes is not None) and (
+        args.chunk > 0 or args.law != "quadratic"
+    ):
+        parser.error(
+            "--work-cap and --inversion-bytes apply to closed-form --law quadratic without --chunk"
+        )
 
 
 def parse_args() -> argparse.Namespace:
@@ -143,7 +216,35 @@ def parse_args() -> argparse.Namespace:
         help="closed-form null law to time",
     )
     parser.add_argument(
-        "--batch-size", type=int, default=0, help="with --jax, also the row blocks of the device"
+        "--batch-size",
+        type=positive_int,
+        nargs="+",
+        default=None,
+        metavar="N",
+        help="with --jax, row-block sizes of the pooled distance matrix",
+    )
+    parser.add_argument(
+        "--block-bytes",
+        type=positive_int,
+        nargs="+",
+        default=None,
+        metavar="MIB",
+        help="relabelling block budgets in MiB, each a row of its own (CPU whole-sample or jax "
+        "chunked mode)",
+    )
+    parser.add_argument(
+        "--work-cap",
+        type=int_or_none,
+        default=_UNGIVEN,
+        metavar="N|none",
+        help="work cap for Imhof inversion under --law quadratic; none removes the cap",
+    )
+    parser.add_argument(
+        "--inversion-bytes",
+        type=positive_int,
+        default=None,
+        metavar="MIB",
+        help="chunk byte budget in MiB for Imhof inversion under --law quadratic",
     )
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
     parser.add_argument("--jax-only", action="store_true", help="time the jax backend only")
@@ -156,6 +257,7 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.jax_only:
         args.jax = True
+    _validate_args(parser, args)
     return args
 
 
@@ -181,10 +283,11 @@ def main() -> None:
         rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
         if energynd2s_jax is not None:
             rows += jax_measurements(args, x1, x2, energynd2s_jax)
+        width = max(48, max((len(label) for label, _ in rows), default=0))
         for label, func in rows:
             smallest, median = per_call_ms(func, args.repeats)
             print(
-                f"{label:48s} d={args.dims} n={n}: min {smallest:.2f} ms, median {median:.2f} ms",
+                f"{label:{width}s} d={args.dims} n={n}: min {smallest:.2f} ms, median {median:.2f} ms",
                 flush=True,
             )
 
