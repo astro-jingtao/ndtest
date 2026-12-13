@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 
@@ -226,20 +227,26 @@ def device_memory(ks_jax: ModuleType) -> Callable[[], str]:
     calls: list[tuple] = []
     kernel = ks_jax._numerators
 
-    def recording(*arguments: object) -> object:
-        calls.append(arguments)
-        return kernel(*arguments)
+    def recording(ranks: Any, labels: Any, n1: int, block: int) -> object:
+        # the shapes only: an array kept here would count in the peak of every later call
+        if not calls:
+            calls.append((ranks.shape, ranks.dtype, labels.shape, labels.dtype, n1, block))
+        return kernel(ranks, labels, n1, block)
 
     def report() -> str:
-        ranks, labels, n1, block = calls[0]
-        executable = kernel.lower(ranks, labels, n1, block).compile()
-        temporaries = executable.memory_analysis().temp_size_in_bytes / 2**20
+        ranks_shape, ranks_type, labels_shape, labels_type, n1, block = calls[0]
+        # the peak is read before the arrays of the analysis exist
         stats = ks_jax.jax.devices()[0].memory_stats()
         peak = (
             "not reported by the device"
             if stats is None
             else f"{stats['peak_bytes_in_use'] / 2**20:.0f} MiB"
         )
+        zeros = ks_jax.jnp.zeros
+        executable = kernel.lower(
+            zeros(ranks_shape, ranks_type), zeros(labels_shape, labels_type), n1, block
+        ).compile()
+        temporaries = executable.memory_analysis().temp_size_in_bytes / 2**20
         return (
             f"block of {block} rows, XLA temporaries {temporaries:.0f} MiB, "
             f"peak device memory {peak}"
