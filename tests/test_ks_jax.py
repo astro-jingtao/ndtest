@@ -7,7 +7,7 @@ jax = pytest.importorskip("jax")
 
 from ndtest.ks import _product_numerators, _ranks, ks2d2s, ksnd2s
 import ndtest.ks_jax
-from ndtest.ks_jax import ksnd2s_jax
+from ndtest.ks_jax import _BLOCK_ENTRIES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
 from ndtest.permutation_jax import _permutation_rows
 
 
@@ -207,3 +207,53 @@ class TestInputs:
             [[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]], permutations=5, seed=0
         )
         assert 0 <= statistic <= 1
+
+
+class TestBlockBudget:
+    """Block sizing options (`block_bytes`, `count_entries`, `max_block_rows`) on a jax device."""
+
+    def test_defaults_match_standing_constants_and_overrides_change_block_size(self):
+        assert _jax_block_rows(20_000, 3, 201) == min(
+            _MAX_BLOCK_ROWS, _BLOCK_ENTRIES // (20_000 * 7)
+        )
+        # in 2D n=20_000 the default hits the 1024 row cap; max_block_rows=None removes it
+        assert _jax_block_rows(20_000, 2, 201) == 1024
+        uncapped = _jax_block_rows(20_000, 2, 201, max_block_rows=None)
+        assert uncapped == _BLOCK_ENTRIES // (20_000 * 3)
+        assert uncapped > 1024
+        # raising block_bytes raises block height in 3D n=20_000
+        assert _jax_block_rows(20_000, 3, 201, block_bytes=512 * 2**20) == 2 * _jax_block_rows(
+            20_000, 3, 201
+        )
+        # count_entries limits the count tensor directly
+        assert _jax_block_rows(20_000, 3, 201, count_entries=2**16) == 2**16 // (8 * 202)
+        assert _jax_block_rows(20_000, 3, 201, block_bytes=1) == 1
+
+    def test_options_preserve_exact_results_while_changing_block_rows(self, monkeypatch):
+        seen_blocks = []
+        orig = ndtest.ks_jax._numerators
+
+        def spy(ranks, labels, n1, block):
+            seen_blocks.append(block)
+            return orig(ranks, labels, n1, block)
+
+        monkeypatch.setattr(ndtest.ks_jax, "_numerators", spy)
+        rng = np.random.default_rng(15)
+        x1, x2 = sample(rng, 80, 3), sample(rng, 100, 3, center=0.2)
+        expected = ksnd2s_jax(x1, x2, permutations=30, seed=0)
+        assert ksnd2s_jax(x1, x2, permutations=30, seed=0, block_bytes=4096) == expected
+        assert ksnd2s_jax(x1, x2, permutations=30, seed=0, count_entries=2048) == expected
+        assert ksnd2s_jax(x1, x2, permutations=30, seed=0, max_block_rows=19) == expected
+        assert ksnd2s_jax(x1, x2, permutations=30, seed=0, max_block_rows=None) == expected
+        assert seen_blocks[1] < seen_blocks[0]
+        assert seen_blocks[2] < seen_blocks[0]
+        assert seen_blocks[3] == 19
+        assert seen_blocks[4] == 180
+
+    def test_validation(self):
+        rng = np.random.default_rng(16)
+        x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
+        for key in ("block_bytes", "count_entries", "max_block_rows"):
+            for bad in (0, -4, True, 1.5, "64"):
+                with pytest.raises(ValueError, match=key):
+                    ksnd2s_jax(x1, x2, permutations=5, seed=0, **{key: bad})

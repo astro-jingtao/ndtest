@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike
 
-from ndtest.ks import _analytic_p_value, _as_samples, _ranks
+from ndtest.ks import _analytic_p_value, _as_samples, _check_positive_int, _ranks
 from ndtest.permutation import _fresh_seed, _p_value
 from ndtest.permutation_jax import _permutation_rows
 
@@ -20,10 +20,39 @@ __all__ = ["ksnd2s_jax"]
 # matrix products narrow, which costs time on a CPU: at 10,000 points per sample in two
 # dimensions, 52 rows take five times the time of 838.
 _BLOCK_ENTRIES = 2**26
+_MAX_BLOCK_ROWS = 1024
+
+
+def _jax_block_rows(
+    n: int,
+    dims: int,
+    columns: int,
+    *,
+    block_bytes: int | None = None,
+    count_entries: int | None = None,
+    max_block_rows: int | None = _MAX_BLOCK_ROWS,
+) -> int:
+    """The number of origins of one device block in :func:`ksnd2s_jax`."""
+    orthants = 2**dims
+    entries = _BLOCK_ENTRIES if block_bytes is None else max(1, block_bytes // 4)
+    limit = entries // (n * (orthants - 1))
+    if count_entries is not None:
+        limit = min(limit, count_entries // (orthants * (columns + 1)))
+    rows = min(max(1, limit), n)
+    if max_block_rows is not None:
+        rows = min(rows, max_block_rows)
+    return rows
 
 
 def ksnd2s_jax(
-    x1: ArrayLike, x2: ArrayLike, *, permutations: int | None = None, seed: int | None = None
+    x1: ArrayLike,
+    x2: ArrayLike,
+    *,
+    permutations: int | None = None,
+    seed: int | None = None,
+    block_bytes: int | None = None,
+    count_entries: int | None = None,
+    max_block_rows: int | None = _MAX_BLOCK_ROWS,
 ) -> tuple[np.floating, np.floating]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions, on a jax device.
 
@@ -46,6 +75,16 @@ def ksnd2s_jax(
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
         are the ranks of random keys that `jax.random` draws for it, so the same seed does
         not give the relabellings of the CPU tests. None draws a fresh seed.
+    block_bytes : int or None, optional
+        Byte budget for the float32 indicator matrices of one device block. None keeps the
+        default (`256 MiB`, `2^26` float32 entries).
+    count_entries : int or None, optional
+        Maximum number of entries in the int32 orthant-count tensor of one device block.
+        None applies no count-entry cap beyond `block_bytes` and `max_block_rows`.
+    max_block_rows : int or None, optional
+        Hard upper bound on the number of origins per device block. Defaults to `1024`; None
+        removes the row cap so `block_bytes`, `count_entries` and the pooled size decide the
+        block height alone.
 
     Returns
     -------
@@ -66,9 +105,13 @@ def ksnd2s_jax(
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
-        empty or holds a value that is not finite, or `permutations` is None for a number
-        of dimensions other than two.
+        empty or holds a value that is not finite, `permutations` is None for a number
+        of dimensions other than two, or any of `block_bytes`, `count_entries`,
+        `max_block_rows` is not a positive integer.
     """
+    block_bytes = _check_positive_int("block_bytes", block_bytes)
+    count_entries = _check_positive_int("count_entries", count_entries)
+    max_block_rows = _check_positive_int("max_block_rows", max_block_rows)
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
     if permutations is None and x1.shape[1] != 2:
@@ -78,7 +121,15 @@ def ksnd2s_jax(
         )
     labels = jnp.asarray(_split_labels(n1, n1 + n2, permutations, seed).T, dtype=jnp.float32)
     ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
-    numerators = np.asarray(_numerators(ranks, labels, n1), dtype=np.int64)
+    block = _jax_block_rows(
+        n1 + n2,
+        x1.shape[1],
+        labels.shape[1],
+        block_bytes=block_bytes,
+        count_entries=count_entries,
+        max_block_rows=max_block_rows,
+    )
+    numerators = np.asarray(_numerators(ranks, labels, n1, block), dtype=np.int64)
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     if permutations is None:
@@ -107,8 +158,8 @@ def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
     return jax.lax.dot_general(a, b, (((1,), (0,)), ((), ())), precision="highest")
 
 
-@partial(jax.jit, static_argnames=("n1",))
-def _numerators(ranks: jax.Array, labels: jax.Array, n1: int) -> jax.Array:
+@partial(jax.jit, static_argnames=("n1", "block"))
+def _numerators(ranks: jax.Array, labels: jax.Array, n1: int, block: int) -> jax.Array:
     """For every column of `labels`, the statistic of that split as a whole number over
     n1 * n2, in the two maxima that `avgmaxdist` averages: an array of shape (2, columns).
 
@@ -120,7 +171,6 @@ def _numerators(ranks: jax.Array, labels: jax.Array, n1: int) -> jax.Array:
     n, dims = ranks.shape
     columns = labels.shape[1]
     n2 = n - n1
-    block = min(1024, max(1, _BLOCK_ENTRIES // (n * (2**dims - 1))), n)
     # the last column of the product counts the points of both samples in a region
     both = jnp.concatenate([labels, jnp.ones((n, 1), labels.dtype)], axis=1)
     constant = jnp.concatenate(

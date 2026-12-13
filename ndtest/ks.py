@@ -43,6 +43,15 @@ _KERNEL3_POINTS = 2**13
 _METHODS = ("auto", "kernel", "matmul")
 
 
+def _check_positive_int(name: str, value: int | None) -> int | None:
+    """Validate an optional positive integer parameter (rejecting booleans)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value <= 0:
+        raise ValueError(f"{name} must be a positive int or None, not {value!r}")
+    return int(value)
+
+
 def _resolve_method(method: str, dims: int, n: int, permutations: int | None) -> str:
     """Resolve `method` to `"kernel"` or `"matmul"` for `dims` dimensions and `n` pooled points."""
     if method not in _METHODS:
@@ -163,7 +172,7 @@ def ks2d2s(
     return D, p
 
 
-def ksnd2s(
+def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
     x1: ArrayLike,
     x2: ArrayLike,
     *,
@@ -172,6 +181,9 @@ def ksnd2s(
     rng: np.random.Generator | int | None = None,
     backend: str | None = "threading",
     method: str = "auto",
+    block_bytes: int | None = None,
+    count_entries: int | None = None,
+    max_block_rows: int | None = None,
 ) -> tuple[np.floating, np.floating]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions.
 
@@ -208,6 +220,20 @@ def ksnd2s(
         pooled sample holds at least 8,192 points or `permutations` is 0, and matrix products
         everywhere else. `"kernel"` forces the Fortran kernel (available in two and three
         dimensions only). `"matmul"` forces the matrix products in any number of dimensions.
+    block_bytes : int or None, optional
+        Total byte budget across all jobs for the float32 indicator matrices of the
+        matrix-product route. None keeps the default (`60 MiB` per job up to 4 jobs, capped
+        around `240 MiB` across more jobs). When given without `count_entries`, the count-array
+        entry limit scales proportionally with the per-job indicator budget. Refused with
+        `method='kernel'`.
+    count_entries : int or None, optional
+        Maximum number of entries in each int64 count buffer (`corner` and `terms`) of one
+        block in the matrix-product route. None keeps the default (`2^19`, or scaled with
+        `block_bytes` when `block_bytes` is given). Refused with `method='kernel'`.
+    max_block_rows : int or None, optional
+        Hard upper bound on the number of origins per block in the matrix-product route. None
+        applies no row cap beyond `block_bytes` and `count_entries`. Refused with
+        `method='kernel'`.
 
     Returns
     -------
@@ -232,8 +258,9 @@ def ksnd2s(
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
         empty or holds a value that is not finite, `permutations` is None for a number of
         dimensions other than two, `n_jobs` is 0, `method` is not one of `'auto'`,
-        `'kernel'`, `'matmul'`, or `method='kernel'` is requested outside two and three
-        dimensions.
+        `'kernel'`, `'matmul'`, `method='kernel'` is requested outside two and three
+        dimensions, or any of `block_bytes`, `count_entries`, `max_block_rows` is not a
+        positive integer (or is passed together with `method='kernel'`).
 
     References
     ----------
@@ -242,6 +269,16 @@ def ksnd2s(
     """
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
+    block_bytes = _check_positive_int("block_bytes", block_bytes)
+    count_entries = _check_positive_int("count_entries", count_entries)
+    max_block_rows = _check_positive_int("max_block_rows", max_block_rows)
+    if method == "kernel" and (
+        block_bytes is not None or count_entries is not None or max_block_rows is not None
+    ):
+        raise ValueError(
+            "block_bytes, count_entries and max_block_rows apply to the matrix-product route "
+            "only, not method='kernel'"
+        )
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
     dims = x1.shape[1]
@@ -266,7 +303,16 @@ def ksnd2s(
         numerators = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend)
     else:
         numerators = np.asarray(
-            _product_numerators(ranks, labels.T, n1, n_jobs=n_jobs, backend=backend),
+            _product_numerators(
+                ranks,
+                labels.T,
+                n1,
+                n_jobs=n_jobs,
+                backend=backend,
+                block_bytes=block_bytes,
+                count_entries=count_entries,
+                max_block_rows=max_block_rows,
+            ),
             dtype=np.int64,
         )
     total = numerators[0] + numerators[1]
@@ -374,7 +420,7 @@ class _Comparison(NamedTuple):
         """The maxima of `numerators` over the origins `ranks[first:last]`, one block."""
         n, dims = self.ranks.shape
         columns = self.labels.shape[1]
-        orthants = work.products.shape[0]
+        orthants = 2**dims
         n1 = self.n1
         rows = last - first
         own = self.labels[first:last]
@@ -384,7 +430,7 @@ class _Comparison(NamedTuple):
         flag = work.flag[:rows]
         for dim in range(dims):
             np.less_equal(self.ranks[:, dim], self.ranks[first:last, dim][:, None], out=flag)
-            np.copyto(work.below[dim][:rows], flag, casting="unsafe")
+            np.copyto(work.indicators[(1 << dim) - 1][:rows], flag, casting="unsafe")
         # corner[mask]: the points of each sample with a rank at most the origin's along every
         # dimension of the mask; the empty mask holds every point
         corner = work.corner[:rows]
@@ -393,11 +439,11 @@ class _Comparison(NamedTuple):
             lowest = mask & -mask
             if mask != lowest:
                 np.multiply(
-                    work.indicator(mask ^ lowest)[:rows],
-                    work.below[lowest.bit_length() - 1][:rows],
-                    out=work.products[mask][:rows],
+                    work.indicators[(mask ^ lowest) - 1][:rows],
+                    work.indicators[lowest - 1][:rows],
+                    out=work.indicators[mask - 1][:rows],
                 )
-            corner[:, mask, :] = work.indicator(mask)[:rows] @ self.both
+            corner[:, mask, :] = work.indicators[mask - 1][:rows] @ self.both
         # every mask without a bit loses the mask with the bit, one bit after the other, so that
         # corner[mask] becomes the count in the orthant whose low dimensions are the mask; the
         # full mask is the orthant that holds the origin itself
@@ -425,40 +471,66 @@ class _Workspace:
 
     def __init__(self, rows: int, n: int, dims: int, columns: int) -> None:
         orthants = 2**dims
-        # below[dim]: the points with a rank at most the origin's along the dimension, as 0/1;
-        # products[mask]: the same along every dimension of a mask of two or more
-        self.below = np.empty((dims, rows, n), dtype=np.float32)
-        self.products = np.empty((orthants, rows, n), dtype=np.float32)
+        # indicators[mask - 1]: the points with a rank at most the origin's along every
+        # dimension of `mask` (1 .. 2**dims - 1), as 0/1 float32, with no unused slots
+        self.indicators = np.empty((orthants - 1, rows, n), dtype=np.float32)
         self.flag = np.empty((rows, n), dtype=bool)
         # the counts that the matrix products give as exact whole numbers, and the terms of
         # the statistic made from them, which outgrow float32
         self.corner = np.empty((rows, orthants, columns + 1), dtype=np.int64)
         self.terms = np.empty((rows, orthants, columns), dtype=np.int64)
 
-    def indicator(self, mask: int) -> np.ndarray:
-        """The indicator matrix of `mask`: `below[dim]` for a mask of one dimension, the
-        product of the workspace otherwise."""
-        lowest = mask & -mask
-        return self.below[lowest.bit_length() - 1] if mask == lowest else self.products[mask]
 
+def _block_rows(
+    n: int,
+    dims: int,
+    columns: int,
+    jobs: int,
+    *,
+    block_bytes: int | None = None,
+    count_entries: int | None = None,
+    max_block_rows: int | None = None,
+) -> int:
+    """The number of origins of a block of one of `jobs` jobs.
 
-def _block_rows(n: int, dims: int, columns: int, jobs: int) -> int:
-    """The number of origins of a block of one of `jobs` jobs: the indicator matrices of the
-    blocks of all the jobs together hold at most four times `_INDICATOR_ENTRIES` entries and
-    every array of orthant counts of a block at most `_COUNT_ENTRIES`."""
+    By default the indicator matrices of all jobs together hold at most four times
+    `_INDICATOR_ENTRIES` float32 entries and every array of orthant counts of a block at most
+    `_COUNT_ENTRIES` entries. `block_bytes` overrides the total indicator byte budget across
+    all jobs (and scales the count-entry limit proportionally unless `count_entries` is given);
+    `max_block_rows` caps the rows per block directly.
+    """
     orthants = 2**dims
-    entries = _INDICATOR_ENTRIES // max(1, -(-jobs // 4))
-    return max(
+    if block_bytes is None:
+        entries = _INDICATOR_ENTRIES // max(1, -(-jobs // 4))
+        counts = _COUNT_ENTRIES if count_entries is None else count_entries
+    else:
+        entries = max(1, (block_bytes // 4) // jobs)
+        if count_entries is None:
+            counts = max(1, round(_COUNT_ENTRIES * entries / _INDICATOR_ENTRIES))
+        else:
+            counts = count_entries
+    rows = max(
         1,
         min(
             entries // (n * (orthants - 1)),
-            _COUNT_ENTRIES // (orthants * (columns + 1)),
+            counts // (orthants * (columns + 1)),
         ),
     )
+    if max_block_rows is not None:
+        rows = min(rows, max_block_rows)
+    return rows
 
 
 def _product_numerators(
-    ranks: np.ndarray, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
+    ranks: np.ndarray,
+    labels: np.ndarray,
+    n1: int,
+    *,
+    n_jobs: int,
+    backend: str | None,
+    block_bytes: int | None = None,
+    count_entries: int | None = None,
+    max_block_rows: int | None = None,
 ) -> np.ndarray:
     """The statistic of every split in `labels` as whole numbers over n1 n2, in the two maxima
     that `avgmaxdist` averages: an array of shape (2, columns). The origins are walked in
@@ -470,7 +542,15 @@ def _product_numerators(
     if n_jobs == 0:
         raise ValueError("n_jobs must be a non-zero integer")
     workers = min(cpu_count() if n_jobs == -1 else abs(n_jobs), n)
-    rows = _block_rows(n, ranks.shape[1], labels.shape[1], workers)
+    rows = _block_rows(
+        n,
+        ranks.shape[1],
+        labels.shape[1],
+        workers,
+        block_bytes=block_bytes,
+        count_entries=count_entries,
+        max_block_rows=max_block_rows,
+    )
     if workers == 1:
         return comparison.numerators(0, n, rows)
     bounds = np.arange(workers + 1) * n // workers

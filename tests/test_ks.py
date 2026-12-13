@@ -10,6 +10,9 @@ from scipy.stats import ks_2samp, kstwobign, pearsonr
 
 import ndtest.ks
 from ndtest.ks import (
+    _COUNT_ENTRIES,
+    _INDICATOR_ENTRIES,
+    _block_rows,
     _eval3,
     _kernel3_numerators,
     _plan3,
@@ -18,6 +21,7 @@ from ndtest.ks import (
     _relabeled_numerator,
     _sorted_pooled,
     _split_labels,
+    _Workspace,
     avgmaxdist,
     dense_rank,
     ks2d2s,
@@ -685,6 +689,86 @@ class TestMethod:
         x1, x2 = rng.normal(size=(20, 3)), rng.normal(size=(20, 3))
         with pytest.raises(ValueError, match="method must be one of"):
             ksnd2s(x1, x2, permutations=5, rng=0, method="sweep")
+
+
+class TestBlockBudget:
+    """Block sizing options (`block_bytes`, `count_entries`, `max_block_rows`) and workspace."""
+
+    def test_workspace_allocates_exact_indicator_slots(self):
+        for dims in (1, 2, 3, 4, 5):
+            ws = _Workspace(rows=10, n=50, dims=dims, columns=20)
+            assert ws.indicators.shape == (2**dims - 1, 10, 50)
+            assert ws.indicators.dtype == np.float32
+            assert ws.indicators.nbytes == (2**dims - 1) * 10 * 50 * 4
+            assert not hasattr(ws, "below")
+            assert not hasattr(ws, "products")
+
+    def test_defaults_match_the_standing_constants(self):
+        # 1..4 jobs get _INDICATOR_ENTRIES each; 5..8 get half
+        assert _block_rows(6000, 3, 201, 1) == min(
+            _INDICATOR_ENTRIES // (6000 * 7),
+            _COUNT_ENTRIES // (8 * 202),
+        )
+        assert _block_rows(6000, 3, 201, 4) == _block_rows(6000, 3, 201, 1)
+        assert _block_rows(20_000, 3, 201, 8) == min(
+            (_INDICATOR_ENTRIES // 2) // (20_000 * 7),
+            _COUNT_ENTRIES // (8 * 202),
+        )
+        # passing explicit 240 MiB total across 4 jobs matches the default exactly
+        assert _block_rows(6000, 4, 201, 4, block_bytes=4 * 4 * _INDICATOR_ENTRIES) == _block_rows(
+            6000, 4, 201, 4
+        )
+
+    def test_block_bytes_scales_both_indicators_and_counts_and_overrides_work(self):
+        # 4D n=6000 perms=200 (columns=201), 4 jobs: default is capped by _COUNT_ENTRIES at 162
+        default_rows = _block_rows(6000, 4, 201, 4)
+        assert default_rows == 162
+        # raising block_bytes to 512 MiB scales count_entries proportionally too, lifting rows
+        bigger = _block_rows(6000, 4, 201, 4, block_bytes=512 * 2**20)
+        assert bigger > default_rows
+        # explicit count_entries overrides the count limit independently
+        override_cnt = _block_rows(6000, 4, 201, 4, count_entries=2**16)
+        assert override_cnt == 2**16 // (16 * 202)
+        assert override_cnt < default_rows
+        # max_block_rows caps the block height directly
+        assert _block_rows(6000, 4, 201, 4, max_block_rows=50) == 50
+        # tiny budget never drops below 1 row
+        assert _block_rows(6000, 4, 201, 4, block_bytes=1) == 1
+
+    def test_options_preserve_exact_results_while_changing_block_rows(self, monkeypatch):
+        seen_rows = []
+        orig = ndtest.ks._Comparison.numerators
+
+        def spy(self, first, last, rows):
+            seen_rows.append(rows)
+            return orig(self, first, last, rows)
+
+        monkeypatch.setattr(ndtest.ks._Comparison, "numerators", spy)
+        rng = np.random.default_rng(43)
+        x1, x2 = rng.normal(size=(150, 3)), rng.normal(size=(150, 3)) + 0.1
+        expected = ksnd2s(x1, x2, permutations=30, rng=0, method="matmul")
+        assert ksnd2s(x1, x2, permutations=30, rng=0, method="matmul", block_bytes=4096) == expected
+        assert (
+            ksnd2s(x1, x2, permutations=30, rng=0, method="matmul", count_entries=2048) == expected
+        )
+        assert (
+            ksnd2s(x1, x2, permutations=30, rng=0, method="matmul", max_block_rows=17) == expected
+        )
+        assert seen_rows[1] < seen_rows[0]
+        assert seen_rows[2] < seen_rows[0]
+        assert seen_rows[3] == 17
+
+    def test_validation_and_kernel_refusal(self):
+        rng = np.random.default_rng(44)
+        x1, x2 = rng.normal(size=(20, 3)), rng.normal(size=(20, 3))
+        for key in ("block_bytes", "count_entries", "max_block_rows"):
+            for bad in (0, -4, True, 1.5, "64"):
+                with pytest.raises(ValueError, match=key):
+                    ksnd2s(x1, x2, permutations=5, rng=0, method="matmul", **{key: bad})
+            with pytest.raises(ValueError, match="matrix-product route only"):
+                ksnd2s(x1, x2, permutations=5, rng=0, method="kernel", **{key: 1024})
+        # under method='auto' the options are accepted even when the call routes to the kernel
+        assert ksnd2s(x1, x2, permutations=0, max_block_rows=16) == ksnd2s(x1, x2, permutations=0)
 
 
 class TestSplitLabels:
