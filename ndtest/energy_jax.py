@@ -28,7 +28,7 @@ from ndtest.energy import (
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
-from ndtest.permutation import _fresh_seed
+from ndtest.permutation import _check_optional_positive_int, _fresh_seed
 from ndtest.permutation_jax import _permutation_rows
 
 __all__ = ["energy_distance_jax", "energynd2s_jax"]
@@ -131,16 +131,6 @@ def _energy_stats_from_left(
     s_xy = jnp.sum(left * (1.0 - eye_masks), axis=1)
     s_yy = total - s_xx - 2 * s_xy
     return 2 * s_xy / (nx * ny) - s_xx / nx**2 - s_yy / ny**2
-
-
-def _check_batch_size(batch_size: int | None) -> int | None:
-    """``batch_size`` as a positive python int, or None for the whole-matrix
-    path."""
-    if batch_size is None:
-        return None
-    if not isinstance(batch_size, (int, np.integer)) or batch_size < 1:
-        raise ValueError(f"batch_size must be a positive int or None, not {batch_size!r}")
-    return int(batch_size)
 
 
 def _pad_rows(z: jax.Array, batch_size: int) -> tuple[jax.Array, jax.Array, int, int]:
@@ -434,7 +424,7 @@ def _check_layout(
     chunk_size, chunk_iter = _check_chunk_options(
         chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=nx, ny=ny
     )
-    batch_size = _check_batch_size(batch_size)
+    batch_size = _check_optional_positive_int("batch_size", batch_size)
     if chunk_size is not None and batch_size is not None:
         raise ValueError(
             "batch_size walks the pooled distance matrix of the test on the whole samples, "

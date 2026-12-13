@@ -240,7 +240,7 @@ class TestEnergyTestJax:
 
     def test_batch_size_must_be_a_positive_int(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
-        for bad in (0, -5, 2.5, "300"):
+        for bad in (0, -5, True, False, 2.5, "300"):
             with pytest.raises(ValueError, match="batch_size"):
                 energynd2s_jax(x1, x2, seed=0, batch_size=bad)
 
