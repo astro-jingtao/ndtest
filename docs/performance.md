@@ -109,6 +109,43 @@ In the matrix-product route, the pooled points are walked in origin blocks sized
 - On the CPU (`ksnd2s`), `block_bytes=None` keeps a standing budget of 60 MiB per job up to four jobs (capped at about 240 MiB total beyond four jobs), `count_entries=None` caps each int64 count buffer at $2^{19}$ entries (scaling proportionally when `block_bytes` is passed explicitly), and `max_block_rows=None` applies no row cap. Every block reuses the same C-contiguous workspace buffers to avoid per-block allocation and page-fault overhead.
 - On a jax device (`ksnd2s_jax`), the defaults are `block_bytes=2**29` (512 MiB), `count_entries=None` (no count cap), and `max_block_rows=1024`.
 
+On the CPU matrix-product route, the best `block_bytes` moves in opposite directions for a single split (`permutations=0`) and for many splits (`permutations=200`). Measured with `python tools/benchmark_ks2d2s.py --dims D --n 1000 3000 --permutations 200 --method matmul --block-bytes 4 8 16 32 60 128 --repeats 5` in a 20-core job on the CPU above (minima of 5 batches, 1 job; 5-D measured at `n = 1,000`):
+
+| Dimensions | Points per sample | `block_bytes` | Statistic alone ($P = 0$) | 200 relabellings ($P = 200$) |
+|---|---|---|---|---|
+| 3 | 1,000 | 4 MiB | 28.0 ms | 180 ms |
+| 3 | 1,000 | 8 MiB | 28.1 ms | 147 ms |
+| 3 | 1,000 | 16 MiB | 36.4 ms | 122 ms |
+| 3 | 1,000 | 32 MiB | 37.2 ms | 108 ms |
+| 3 | 1,000 | 60 MiB (default) | 49.4 ms | 96.9 ms |
+| 3 | 1,000 | 128 MiB | 56.3 ms | 113 ms |
+| 3 | 3,000 | 4 MiB | 254 ms | 1.33 s |
+| 3 | 3,000 | 8 MiB | 247 ms | 0.98 s |
+| 3 | 3,000 | 16 MiB | 281 ms | 0.89 s |
+| 3 | 3,000 | 32 MiB | 337 ms | 0.85 s |
+| 3 | 3,000 | 60 MiB (default) | 357 ms | 0.74 s |
+| 3 | 3,000 | 128 MiB | 383 ms | 0.71 s |
+| 4 | 1,000 | 4 MiB | 51.5 ms | 476 ms |
+| 4 | 1,000 | 8 MiB | 52.6 ms | 369 ms |
+| 4 | 1,000 | 16 MiB | 59.3 ms | 294 ms |
+| 4 | 1,000 | 32 MiB | 79.6 ms | 247 ms |
+| 4 | 1,000 | 60 MiB (default) | 86.7 ms | 222 ms |
+| 4 | 1,000 | 128 MiB | 98.3 ms | 220 ms |
+| 4 | 3,000 | 4 MiB | 474 ms | 3.32 s |
+| 4 | 3,000 | 8 MiB | 467 ms | 2.73 s |
+| 4 | 3,000 | 16 MiB | 483 ms | 1.91 s |
+| 4 | 3,000 | 32 MiB | 667 ms | 1.88 s |
+| 4 | 3,000 | 60 MiB (default) | 658 ms | 1.76 s |
+| 4 | 3,000 | 128 MiB | 763 ms | 1.49 s |
+| 5 | 1,000 | 4 MiB | 103 ms | 1.47 s |
+| 5 | 1,000 | 8 MiB | 95.1 ms | 0.94 s |
+| 5 | 1,000 | 16 MiB | 98.8 ms | 0.72 s |
+| 5 | 1,000 | 32 MiB | 131 ms | 0.56 s |
+| 5 | 1,000 | 60 MiB (default) | 166 ms | 0.47 s |
+| 5 | 1,000 | 128 MiB | 176 ms | 0.47 s |
+
+With `permutations=0`, `both` has only two columns, so building and streaming the indicator matrices is memory-bandwidth bound: a 4 to 8 MiB budget keeps the block's indicator matrices inside the CPU L2/L3 cache (27.5 MiB shared L3 on the Xeon Gold 6248) and runs 29% to 43% faster than the standing 60 MiB default across all five settings above (including 5-D, where `method="auto"` always takes `matmul`: 95.1 ms against 166 ms). With `permutations=200`, `both` has 202 columns and Level-3 BLAS `SGEMM` needs taller blocks to amortize loading the label matrix, so shrinking `block_bytes` to 8 MiB slows 200 relabellings by $1.3\times$ to $2.0\times$ (and 4 MiB by $1.9\times$ to $3.1\times$). The standing default stays at 60 MiB per job to favour permutation tests (and in 2–4 dimensions `method="auto"` already routes `permutations=0` to the Fortran kernels); callers computing `ksnd2s(..., permutations=0)` in five or more dimensions or under explicit `method="matmul"` can pass `block_bytes=8 * 2**20` directly.
+
 On a Tesla V100 (CUDA 12, jax 0.4.30), actual peak device memory (`device.memory_stats()["peak_bytes_in_use"]`) is governed by two regimes:
 
 - **Block-buffer regime (`_numerators`).** Inside each compiled block, XLA allocates the indicator matrices together with the boolean `below` tensor ($r N d$ bytes, about $11\%$ of the indicator budget in 3-D and $6.7\%$ in 4-D), the int32 `counts`/`orthant` tensors ($2^d r (S + 1) \cdot 4$ bytes, about $1\%$ at $N = 20{,}000, P = 200$ and $36\%$ at $N = 6{,}000, P = 2{,}000$), and 15–70 MiB of XLA/cuBLAS scratch. Where the budget and not the row cap sets the block, the runtime peak stays within $1.02\times$ to $1.21\times$ of a budget of 512 MiB or more and within $1.45\times$ of 256 MiB; at 64 and 128 MiB a constant of 70 to 90 MiB lies on top of the temporaries.
