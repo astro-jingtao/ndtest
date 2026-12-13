@@ -51,7 +51,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-`permutations` is the one of `ksnd2s`. `seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU tests, whose `rng` is a seed or a generator of numpy. `block_bytes`, `count_entries` and `max_block_rows` (default `1024`) adjust the device block limits while keeping the default 256 MiB indicator budget. The statistic is the same. The counts are exact while `n1 * n2` stays below `2^31`. In two dimensions, 200 relabellings take about 5 ms with 1,000 points per sample and about 63 ms with 10,000 on a Tesla V100, and about 23 ms and 0.65 s on a CPU, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value and 47 ms and 0.45 s with the same relabellings on that CPU (see Performance).
+`permutations` is the one of `ksnd2s`. `seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU tests, whose `rng` is a seed or a generator of numpy. `block_bytes` (default `256 MiB`), `count_entries` and `max_block_rows` (default `1024`) adjust the device block limits. The statistic is the same. The counts are exact while `n1 * n2` stays below `2^31`. In two dimensions, 200 relabellings take about 5 ms with 1,000 points per sample and about 63 ms with 10,000 on a Tesla V100, and about 23 ms and 0.65 s on a CPU, against 0.55 ms and 3.5 ms for `ks2d2s` with its analytic p-value and 47 ms and 0.45 s with the same relabellings on that CPU (see Performance).
 
 jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
 

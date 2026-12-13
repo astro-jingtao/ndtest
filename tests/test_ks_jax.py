@@ -1,5 +1,7 @@
 """Tests of the Kolmogorov-Smirnov test on a jax device."""
 
+import inspect
+
 import numpy as np
 import pytest
 
@@ -7,7 +9,7 @@ jax = pytest.importorskip("jax")
 
 from ndtest.ks import _product_numerators, _ranks, ks2d2s, ksnd2s
 import ndtest.ks_jax
-from ndtest.ks_jax import _BLOCK_ENTRIES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
+from ndtest.ks_jax import _BLOCK_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
 from ndtest.permutation_jax import _permutation_rows
 
 
@@ -214,12 +216,12 @@ class TestBlockBudget:
 
     def test_defaults_match_standing_constants_and_overrides_change_block_size(self):
         assert _jax_block_rows(20_000, 3, 201) == min(
-            _MAX_BLOCK_ROWS, _BLOCK_ENTRIES // (20_000 * 7)
+            _MAX_BLOCK_ROWS, _BLOCK_BYTES // 4 // (20_000 * 7)
         )
         # in 2D n=20_000 the default hits the 1024 row cap; max_block_rows=None removes it
         assert _jax_block_rows(20_000, 2, 201) == 1024
         uncapped = _jax_block_rows(20_000, 2, 201, max_block_rows=None)
-        assert uncapped == _BLOCK_ENTRIES // (20_000 * 3)
+        assert uncapped == _BLOCK_BYTES // 4 // (20_000 * 3)
         assert uncapped > 1024
         # raising block_bytes raises block height in 3D n=20_000
         assert _jax_block_rows(20_000, 3, 201, block_bytes=512 * 2**20) == 2 * _jax_block_rows(
@@ -249,6 +251,18 @@ class TestBlockBudget:
         assert seen_blocks[2] < seen_blocks[0]
         assert seen_blocks[3] == 19
         assert seen_blocks[4] == 180
+
+    def test_the_byte_budget_is_declared_in_the_signature(self):
+        # 256 MiB of float32 entries: an omitted block_bytes is the constant itself
+        parameters = inspect.signature(ksnd2s_jax).parameters
+        assert parameters["block_bytes"].default == _BLOCK_BYTES == 2**28
+        assert parameters["max_block_rows"].default == _MAX_BLOCK_ROWS == 1024
+        # None means no cap for the count entries and the rows, and nothing for block_bytes
+        assert parameters["count_entries"].default is None
+        rng = np.random.default_rng(17)
+        x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
+        with pytest.raises(ValueError, match="block_bytes"):
+            ksnd2s_jax(x1, x2, permutations=5, seed=0, block_bytes=None)
 
     def test_validation(self):
         rng = np.random.default_rng(16)

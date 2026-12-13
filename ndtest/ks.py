@@ -47,13 +47,17 @@ _KERNEL4_STAT_POINTS = 2**10
 _METHODS = ("auto", "kernel", "matmul")
 
 
-def _check_positive_int(name: str, value: int | None) -> int | None:
-    """Validate an optional positive integer parameter (rejecting booleans)."""
-    if value is None:
-        return None
+def _check_positive_int(name: str, value: object) -> int:
+    """Validate a positive integer parameter (rejecting booleans)."""
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value <= 0:
-        raise ValueError(f"{name} must be a positive int or None, not {value!r}")
+        raise ValueError(f"{name} must be a positive int, not {value!r}")
     return int(value)
+
+
+def _check_optional_positive_int(name: str, value: int | None) -> int | None:
+    """Validate an optional positive integer parameter: None passes, the rest is
+    `_check_positive_int`."""
+    return None if value is None else _check_positive_int(name, value)
 
 
 def _resolve_method(method: str, dims: int, n: int, permutations: int | None) -> str:
@@ -277,9 +281,9 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     """
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
-    block_bytes = _check_positive_int("block_bytes", block_bytes)
-    count_entries = _check_positive_int("count_entries", count_entries)
-    max_block_rows = _check_positive_int("max_block_rows", max_block_rows)
+    block_bytes = _check_optional_positive_int("block_bytes", block_bytes)
+    count_entries = _check_optional_positive_int("count_entries", count_entries)
+    max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
     if method == "kernel" and (
         block_bytes is not None or count_entries is not None or max_block_rows is not None
     ):
