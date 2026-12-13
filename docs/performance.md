@@ -203,6 +203,43 @@ The rank-one law needs the pooled distance matrix and three sums of it. The thre
 
 Imhof's inversion integrates the characteristic function period by period, and the period shortens as the statistic moves away from its mean. On a form with one coefficient one p-value takes 2.1 s at $z = 0.5$, 6.3 s at $z = 3$ and 18 s at $z = 9$, and with two coefficients 0.76 s at $z = 1$ and 2.2 s at $z = 4.5$. Real samples give spectra of thousands of terms, whose inversion takes less than a second; their time lies in the eigendecomposition.
 
+### Resource budgets
+
+Four keyword-only resource budgets govern memory and integration work in the energy tests:
+
+- **`block_bytes` on `energynd2s` (default `2**28`, 256 MiB).** Bounds the three `(block, N)` 8-byte arrays (permutation indices, membership masks and `masks @ d`) materialized per relabelling block in the whole-sample permutation test. Once `block_bytes` holds all `permutations` (48 MiB at $N = 10{,}000, P = 200$), every relabelling finishes in one `DGEMM` pass over the pooled distance matrix; budgets far below that re-stream the $O(N^2)$ distance matrix on every block.
+- **`block_bytes` on `energynd2s_jax` (default `2**26`, 64 MiB).** Bounds the `(block, N)` int32 relabelling-order array drawn per block in chunked mode (holding $2^{24}$ order entries by default). Whole-sample `energynd2s_jax` uses `batch_size` instead to walk the pooled distance matrix in row slabs.
+- **`work_cap` (default `20_000_000`; `None` removes the cap) and `inversion_bytes` (default `160_000_000`).** Control Imhof's inversion under `law="quadratic"` in `energy_null`, `energynd2s` and `energynd2s_jax`: `work_cap` caps `n_panels * len(mu)` before falling back to the three-moment law, and `inversion_bytes` bounds one chunk's `(panels, 16, len(mu))` float64 tensor.
+
+Measured with `tools/benchmark_energy.py` in a 20-core job on the CPU above (minima of 5 batches for whole-sample `energynd2s`, minima of 3 batches for jax CPU chunked mode and `energy_null(..., law="quadratic")`):
+
+| Dimensions | Points per sample | Mode | Budget | Time |
+|---|---|---|---|---|
+| 3 | 2,000 | `energynd2s`, 200 relabellings | `block_bytes=1 MiB` | 571 ms |
+| 3 | 2,000 | `energynd2s`, 200 relabellings | `block_bytes=16 MiB` | 185 ms |
+| 3 | 2,000 | `energynd2s`, 200 relabellings | `block_bytes=64 MiB` | 161 ms |
+| 3 | 2,000 | `energynd2s`, 200 relabellings | `block_bytes=256 MiB` (default) | 162 ms |
+| 3 | 5,000 | `energynd2s`, 200 relabellings | `block_bytes=1 MiB` | 7.79 s |
+| 3 | 5,000 | `energynd2s`, 200 relabellings | `block_bytes=16 MiB` | 1.18 s |
+| 3 | 5,000 | `energynd2s`, 200 relabellings | `block_bytes=64 MiB` | 0.89 s |
+| 3 | 5,000 | `energynd2s`, 200 relabellings | `block_bytes=256 MiB` (default) | 0.75 s |
+| 3 | 20,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=4 MiB` | 1.57 s |
+| 3 | 20,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=16 MiB` | 1.49 s |
+| 3 | 20,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=64 MiB` (default) | 1.54 s |
+| 3 | 20,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=256 MiB` | 1.51 s |
+| 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=4 MiB` | 2.55 s |
+| 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=16 MiB` | 2.22 s |
+| 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=64 MiB` (default) | 2.22 s |
+| 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=256 MiB` | 2.27 s |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 395 ms |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` | 409 ms |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=152 MiB` | 470 ms |
+| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 1.73 s |
+| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` | 1.80 s |
+| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=152 MiB` | 1.92 s |
+
+In whole-sample `energynd2s` at 5,000 points per sample (an 800 MB distance matrix), cutting `block_bytes` to 1 MiB forces 50 four-row passes over the distance matrix and slows 200 relabellings from 0.75 s to 7.79 s. In chunked `energynd2s_jax`, sub-sample distance evaluation dominates, so cutting `block_bytes` from 64 MiB to 16 MiB reduces relabelling-order memory by four without slowing the test (2.22 s at 100,000 points per sample), and 4 MiB adds 15%. In `energy_null(..., law="quadratic")`, smaller `inversion_bytes` (1–16 MiB) keeps the integration chunk inside CPU cache and cuts wall time by 10% to 16% relative to 152 MiB while using two orders of magnitude less temporary memory.
+
 ## 3. Reproducing the measurements
 
 Install the package (with `pip install ".[jax]"` for the jax rows) and run the scripts under `tools/`:
@@ -211,5 +248,5 @@ Install the package (with `pip install ".[jax]"` for the jax rows) and run the s
 - **Kolmogorov–Smirnov, workers:** `python tools/benchmark_ks2d2s.py --n 10000 50000 --permutations 100 --n-jobs 2 4` (add `--backend loky` for processes).
 - **Kolmogorov–Smirnov, three and four dimensions:** `python tools/benchmark_ks2d2s.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` (replace `--dims 3` with `--dims 4`; add `--device cpu` or `--device gpu`, `--jax-only`, or `--method kernel matmul` to compare the Fortran kernel against matrix products side by side).
 - **Kolmogorov–Smirnov, block budgets and peak device memory:** `python tools/benchmark_ks2d2s.py --dims 4 --n 10000 50000 --permutations 200 --jax-only --device gpu --block-bytes 256 512 1024 --memory --repeats 5` (add `--max-block-rows none` or `--count-entries N`; omit `--jax-only` and pass `--method matmul` to sweep CPU block budgets).
-- **Energy test, whole samples:** `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` (add `--device cpu` or `--device gpu`, `--jax-only`, `--law rank_one` / `three_moment` / `quadratic`, or `--batch-size 2000`).
-- **Energy test, chunked mode:** `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5`.
+- **Energy test, whole samples:** `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` (add `--device cpu` or `--device gpu`, `--jax-only`, `--law rank_one` / `three_moment` / `quadratic`, `--batch-size 2000`, `--block-bytes 1 16 64 256` on CPU, or `--work-cap N|none` / `--inversion-bytes MIB` under `--law quadratic`).
+- **Energy test, chunked mode:** `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5` (add `--block-bytes 4 16 64 256` with `--jax` or `--jax-only`).

@@ -91,7 +91,7 @@ with independent standard normals $Z_j$: unit variance, so that $z$ compares wit
 
 - **`law="rank_one"`.** One eigenvalue carries the spectrum: $1 + \sqrt{2} \, z$ is $\chi^2_1$ and the p-value is its survival function. It needs the trace and $S_2$ only. Of all the non-negative quadratic forms of standard normals with the same mean, this one has the widest upper tail beyond 1.54 times that mean (Székely & Bakirov 2003), so away from rank one its p-value is too large.
 - **`law="three_moment"` (the default).** $Q$ as a scaled $\chi^2_d$ with $d = 8 / \mathrm{skew}^2$, which matches the mean, the variance and the skewness. $S_3 = \operatorname{tr} A^3$ is one matrix product.
-- **`law="quadratic"`.** The distribution of $Q$ over all eigenvalues, by Imhof's (1961) inversion of its characteristic function. It needs the eigendecomposition of $A$. Where the inversion would integrate more than $2 \times 10^7$ panel-and-term pairs, the three-moment p-value stands in and `quadratic_exact` is False.
+- **`law="quadratic"`.** The distribution of $Q$ over all eigenvalues, by Imhof's (1961) inversion of its characteristic function. It needs the eigendecomposition of $A$. Where the inversion would integrate more than `work_cap` panel-and-term pairs ($2 \times 10^7$ by default; `None` removes the cap), the three-moment p-value stands in and `quadratic_exact` is False; `inversion_bytes` ($1.6 \times 10^8$ bytes by default) bounds the float64 tensor of each integration panel chunk.
 
 ### Calibration
 
