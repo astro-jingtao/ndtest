@@ -1,5 +1,6 @@
 """Tests of the energy test on a jax device."""
 
+import inspect
 import os
 import subprocess
 import sys
@@ -14,10 +15,19 @@ jax = pytest.importorskip("jax")
 
 import jax.numpy as jnp
 
-from ndtest.energy import _masked_energy_stats, energy_distance, energynd2s
+import ndtest.energy
+from ndtest.energy import (
+    _INVERSION_BYTES,
+    _QF_WORK,
+    _masked_energy_stats,
+    energy_distance,
+    energynd2s,
+)
 import ndtest.energy_jax
 from ndtest.energy_jax import (
+    _CHUNK_BLOCK_BYTES,
     _as_jax_float,
+    _chunk_block_size,
     _jax_cdist_sq,
     energy_distance_jax,
     energynd2s_jax,
@@ -484,13 +494,20 @@ class TestEnergyTestChunkedJax:
         assert all(any(stat == pytest.approx(v, rel=1e-6) for v in values) for stat in stats)
         assert len(set(np.round(stats, 5))) > 1
 
-    def test_the_blocks_of_the_relabellings_change_nothing(self, energy_samples, monkeypatch):
-        # the orders of the relabellings are drawn in blocks that bound the memory; one
-        # relabelling per block gives the result of one block for all
+    def test_the_blocks_of_the_relabellings_change_nothing(self, energy_samples):
+        # the orders of the relabellings are drawn in blocks that bound the memory; two
+        # relabellings per block gives the result of one block for all
         x1, x2 = energy_samples(shift=0.3)
         whole = energynd2s_jax(x1, x2, permutations=20, seed=0, chunk_size=50, chunk_iter=5)
-        monkeypatch.setattr(ndtest.energy_jax, "_CHUNK_BLOCK_POINTS", 2 * (len(x1) + len(x2)))
-        blocked = energynd2s_jax(x1, x2, permutations=20, seed=0, chunk_size=50, chunk_iter=5)
+        blocked = energynd2s_jax(
+            x1,
+            x2,
+            permutations=20,
+            seed=0,
+            chunk_size=50,
+            chunk_iter=5,
+            block_bytes=4 * 2 * (len(x1) + len(x2)),
+        )
         assert blocked == whole
 
     def test_two_tailed_returns_the_flag(self, energy_samples):
@@ -580,3 +597,107 @@ class TestEnergyTestChunkedJax:
             xs1, xs2, permutations=100, seed=0, chunk_size=80, chunk_iter=10, chunk_unbiased=True
         )
         assert p_shift < 0.05
+
+
+class TestBudgets:
+    """Budget options (`block_bytes`, `work_cap`, `inversion_bytes`) of `energynd2s_jax`."""
+
+    def test_defaults_are_declared_in_signature(self):
+        params = inspect.signature(energynd2s_jax).parameters
+        assert params["batch_size"].default is None
+        assert params["block_bytes"].default == _CHUNK_BLOCK_BYTES == 2**26
+        assert params["work_cap"].default == _QF_WORK == 20_000_000
+        assert params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+
+    def test_chunk_block_size_helper(self):
+        assert _chunk_block_size(1000) == _CHUNK_BLOCK_BYTES // (4 * 1000)
+        assert _chunk_block_size(1000, block_bytes=1) == 1
+
+    def test_block_bytes_changes_chunked_order_blocks_without_changing_results(
+        self, monkeypatch, energy_samples
+    ):
+        batch_sizes = []
+        orig = ndtest.energy_jax._energy_test_chunked_jax_kernel
+
+        def spy(z, orders, keys, **kwargs):
+            batch_sizes.append(orders.shape[0])
+            return orig(z, orders, keys, **kwargs)
+
+        monkeypatch.setattr(ndtest.energy_jax, "_energy_test_chunked_jax_kernel", spy)
+        x1, x2 = energy_samples(n_x=60, n_y=60, shift=0.3)
+        expected = energynd2s_jax(x1, x2, permutations=12, seed=0, chunk_size=30, chunk_iter=3)
+        # 4 * 120 = 480 bytes per relabelling -> 1440 bytes gives blocks of 3 relabellings
+        got = energynd2s_jax(
+            x1, x2, permutations=12, seed=0, chunk_size=30, chunk_iter=3, block_bytes=1440
+        )
+        assert got == expected
+        # first call per run is observed split (1), followed by relabelling blocks
+        assert batch_sizes[:2] == [1, 12]
+        assert batch_sizes[2:] == [1, 3, 3, 3, 3]
+
+    def test_work_cap_and_inversion_bytes_control_quadratic_inversion(
+        self, monkeypatch, energy_samples
+    ):
+        seen_chunks = []
+        orig = ndtest.energy._inversion_chunk_panels
+
+        def spy(n_terms, inversion_bytes=_INVERSION_BYTES):
+            panels = orig(n_terms, inversion_bytes)
+            seen_chunks.append(panels)
+            return panels
+
+        monkeypatch.setattr(ndtest.energy, "_inversion_chunk_panels", spy)
+        x1, x2 = energy_samples(n_x=80, n_y=80, shift=0.3)
+        default_res = energynd2s_jax(x1, x2, permutations=None, law="quadratic")
+        small_chunk = energynd2s_jax(
+            x1, x2, permutations=None, law="quadratic", inversion_bytes=4096
+        )
+        assert small_chunk[0] == default_res[0]
+        assert small_chunk[1] == pytest.approx(default_res[1], rel=1e-12)
+        assert seen_chunks[0] > seen_chunks[1] == 1
+        # work_cap=1 falls back to three-moment in both one-tailed and two-tailed quadratic mode
+        fallback = energynd2s_jax(x1, x2, permutations=None, law="quadratic", work_cap=1)
+        tm = energynd2s_jax(x1, x2, permutations=None, law="three_moment")
+        assert fallback[1] == pytest.approx(tm[1], rel=1e-3, abs=1e-4)
+        # work_cap=None removes the cap
+        uncapped = energynd2s_jax(
+            x1, x2, permutations=None, two_tailed=True, law="quadratic", work_cap=None
+        )
+        default_two = energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law="quadratic")
+        assert uncapped[1] == pytest.approx(default_two[1], rel=1e-12)
+        assert uncapped[2] is default_two[2]
+
+    def test_validation_and_mode_refusals(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (None, 0, -4, True, False, 1.5, "64"):
+            with pytest.raises(ValueError, match="block_bytes"):
+                energynd2s_jax(
+                    x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2, block_bytes=bad
+                )
+            with pytest.raises(ValueError, match="inversion_bytes"):
+                energynd2s_jax(x1, x2, permutations=None, law="quadratic", inversion_bytes=bad)
+        for bad in (0, -4, True, False, 1.5, "64"):
+            with pytest.raises(ValueError, match="work_cap"):
+                energynd2s_jax(x1, x2, permutations=None, law="quadratic", work_cap=bad)
+        # block_bytes refused outside chunked mode
+        with pytest.raises(ValueError, match="chunked mode only"):
+            energynd2s_jax(x1, x2, permutations=5, seed=0, block_bytes=4096)
+        for law in ("rank_one", "three_moment", "quadratic"):
+            with pytest.raises(ValueError, match="chunked mode only"):
+                energynd2s_jax(x1, x2, permutations=None, law=law, block_bytes=4096)
+        # work_cap (including None) and inversion_bytes refused outside law='quadratic'
+        for bad_cap in (100, None):
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energynd2s_jax(x1, x2, permutations=5, seed=0, work_cap=bad_cap)
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energynd2s_jax(
+                    x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2, work_cap=bad_cap
+                )
+            for law in ("rank_one", "three_moment"):
+                with pytest.raises(ValueError, match="law='quadratic' only"):
+                    energynd2s_jax(x1, x2, permutations=None, law=law, work_cap=bad_cap)
+        with pytest.raises(ValueError, match="law='quadratic' only"):
+            energynd2s_jax(x1, x2, permutations=5, seed=0, inversion_bytes=4096)
+        for law in ("rank_one", "three_moment"):
+            with pytest.raises(ValueError, match="law='quadratic' only"):
+                energynd2s_jax(x1, x2, permutations=None, law=law, inversion_bytes=4096)
