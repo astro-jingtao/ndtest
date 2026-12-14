@@ -56,8 +56,9 @@ DEFAULT_NULL_LAW = "three_moment"
 _GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 # The product of the panels and the terms that one quadratic-form p-value may integrate
 _QF_WORK = 20_000_000
-# Byte budget for one chunk's (panels, nodes, terms) float64 tensor during Imhof's inversion
-_INVERSION_BYTES = 160_000_000
+# Byte budget for one chunk's (panels, nodes, terms) float64 tensor during Imhof's inversion:
+# 16 MiB holds 2^21 float64 entries, enough for a chunk of 2^21 / (16 * n_terms) panels
+_INVERSION_BYTES = 2**24
 
 
 def _as_energy_samples(
@@ -1002,10 +1003,10 @@ def energy_null(
         Imhof's inversion under ``law='quadratic'`` before falling back to the
         three-moment law (``quadratic_exact=False``). None removes the cap.
         Non-default values are refused outside ``law='quadratic'``.
-    inversion_bytes : int, default=160_000_000
+    inversion_bytes : int, default=2**24
         Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor
-        during Imhof's inversion under ``law='quadratic'`` (20,000,000 float64
-        entries by default). Non-default values are refused outside
+        during Imhof's inversion under ``law='quadratic'`` (16 MiB, 2^21 float64
+        entries, by default). Non-default values are refused outside
         ``law='quadratic'``.
 
     Returns
@@ -1128,10 +1129,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         inversion under ``permutations=None`` and ``law='quadratic'`` before falling back
         to the three-moment law. None removes the cap. Non-default values are refused
         outside ``law='quadratic'``.
-    inversion_bytes : int, default=160_000_000
+    inversion_bytes : int, default=2**24
         Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor during
-        Imhof's inversion under ``permutations=None`` and ``law='quadratic'``. Non-default
-        values are refused outside ``law='quadratic'``.
+        Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` (16 MiB by
+        default). Non-default values are refused outside ``law='quadratic'``.
 
     Returns
     -------

@@ -709,7 +709,7 @@ class TestBudgets:
         assert params["batch_size"].default is None
         assert params["block_bytes"].default == _CHUNK_BLOCK_BYTES == 2**26
         assert params["work_cap"].default == _QF_WORK == 20_000_000
-        assert params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+        assert params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
 
     def test_chunk_block_size_helper(self):
         assert _chunk_block_size(1000) == _CHUNK_BLOCK_BYTES // (4 * 1000)

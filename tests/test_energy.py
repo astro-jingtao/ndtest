@@ -1011,12 +1011,12 @@ class TestBudgets:
     def test_defaults_are_declared_in_signatures(self):
         null_params = inspect.signature(energy_null).parameters
         assert null_params["work_cap"].default == _QF_WORK == 20_000_000
-        assert null_params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+        assert null_params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
         assert null_params["batch_size"].default is None
         test_params = inspect.signature(energynd2s).parameters
         assert test_params["block_bytes"].default == _PERM_BLOCK_BYTES == 2**28
         assert test_params["work_cap"].default == _QF_WORK == 20_000_000
-        assert test_params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+        assert test_params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
         assert test_params["batch_size"].default is None
 
     def test_batch_size_agrees_with_the_whole_matrix(self, energy_samples):

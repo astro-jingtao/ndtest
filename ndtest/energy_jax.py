@@ -574,10 +574,10 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` before
         falling back to the three-moment law. None removes the cap. Non-default values are
         refused outside ``law='quadratic'``.
-    inversion_bytes : int, default=160_000_000
+    inversion_bytes : int, default=2**24
         Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor during
-        host-side Imhof inversion under ``permutations=None`` and ``law='quadratic'``.
-        Non-default values are refused outside ``law='quadratic'``.
+        host-side Imhof inversion under ``permutations=None`` and ``law='quadratic'``
+        (16 MiB by default). Non-default values are refused outside ``law='quadratic'``.
 
     Returns
     -------
