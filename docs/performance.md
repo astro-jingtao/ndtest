@@ -246,7 +246,8 @@ Four keyword-only resource budgets govern memory and integration work in the ene
 
 - **`block_bytes` on `energynd2s` (default `2**28`, 256 MiB).** Bounds the three `(block, N)` 8-byte arrays (permutation indices, membership masks and `masks @ d`) materialized per relabelling block in the whole-sample permutation test. Once `block_bytes` holds all `permutations` (48 MiB at $N = 10{,}000, P = 200$), every relabelling finishes in one `DGEMM` pass over the pooled distance matrix; budgets far below that re-stream the $O(N^2)$ distance matrix on every block.
 - **`block_bytes` on `energynd2s_jax` (default `2**26`, 64 MiB).** Bounds the `(block, N)` int32 relabelling-order array drawn per block in chunked mode (holding $2^{24}$ order entries by default). Whole-sample `energynd2s_jax` uses `batch_size` instead to walk the pooled distance matrix in row slabs.
-- **`work_cap` (default `20_000_000`; `None` removes the cap) and `inversion_bytes` (default `160_000_000`).** Control Imhof's inversion under `law="quadratic"` in `energy_null`, `energynd2s` and `energynd2s_jax`: `work_cap` caps `n_panels * len(mu)` before falling back to the three-moment law, and `inversion_bytes` bounds one chunk's `(panels, 16, len(mu))` float64 tensor.
+- **`batch_size` (default `None`) on both backends.** With `None` the pooled distance matrix is held whole: 8 bytes per pair with numpy (800 MB at 5,000 points per sample, 12.8 GB at 20,000), 4 in float32 on a jax device. With `batch_size` the matrix is walked in row slabs of that many pooled points, one slab alive at a time, in `energynd2s`, `energy_null`, `energynd2s_jax` and `energy_null_jax`; the chunked mode builds no pooled matrix and the quadratic law needs all of it, so both refuse it.
+- **`work_cap` (default `20_000_000`; `None` removes the cap) and `inversion_bytes` (default `2**24`, 16 MiB).** Control Imhof's inversion under `law="quadratic"` in `energy_null`, `energynd2s`, `energynd2s_jax` and `energy_null_jax`: `work_cap` caps `n_panels * len(mu)` before falling back to the three-moment law, and `inversion_bytes` bounds one chunk's `(panels, 16, len(mu))` float64 tensor.
 
 Measured with `tools/benchmark_energy.py` in a 20-core job on the CPU above (minima of 5 batches for whole-sample `energynd2s`, minima of 3 batches for jax CPU chunked mode and `energy_null(..., law="quadratic")`):
 
@@ -268,14 +269,32 @@ Measured with `tools/benchmark_energy.py` in a 20-core job on the CPU above (min
 | 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=16 MiB` | 2.22 s |
 | 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=64 MiB` (default) | 2.22 s |
 | 3 | 100,000 | `energynd2s_jax` (CPU), chunked (`chunk_size=500`), 200 relabellings | `block_bytes=256 MiB` | 2.27 s |
-| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 395 ms |
-| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` | 409 ms |
-| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=152 MiB` | 470 ms |
-| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 1.73 s |
-| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` | 1.80 s |
-| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=152 MiB` | 1.92 s |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 403 ms |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=4 MiB` | 409 ms |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` (default) | 426 ms |
+| 3 | 1,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=152 MiB` | 463 ms |
+| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 1.93 s |
+| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` (default) | 1.90 s |
+| 3 | 2,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=152 MiB` | 2.05 s |
+| 3 | 5,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=1 MiB` | 25.8 s |
+| 3 | 5,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=4 MiB` | 25.3 s |
+| 3 | 5,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=16 MiB` (default) | 24.8 s |
+| 3 | 5,000 | `energy_null`, `law="quadratic"` | `inversion_bytes=64 MiB` | 23.9 s |
 
-In whole-sample `energynd2s` at 5,000 points per sample (an 800 MB distance matrix), cutting `block_bytes` to 1 MiB forces 50 four-row passes over the distance matrix and slows 200 relabellings from 0.75 s to 7.79 s. In chunked `energynd2s_jax`, sub-sample distance evaluation dominates, so cutting `block_bytes` from 64 MiB to 16 MiB reduces relabelling-order memory by four without slowing the test (2.22 s at 100,000 points per sample), and 4 MiB adds 15%. In `energy_null(..., law="quadratic")`, smaller `inversion_bytes` (1–16 MiB) keeps the integration chunk inside CPU cache and cuts wall time by 10% to 16% relative to 152 MiB while using two orders of magnitude less temporary memory.
+In whole-sample `energynd2s` at 5,000 points per sample (an 800 MB distance matrix), cutting `block_bytes` to 1 MiB forces 50 four-row passes over the distance matrix and slows 200 relabellings from 0.75 s to 7.79 s. In chunked `energynd2s_jax`, sub-sample distance evaluation dominates, so cutting `block_bytes` from 64 MiB to 16 MiB reduces relabelling-order memory by four without slowing the test (2.22 s at 100,000 points per sample), and 4 MiB adds 15%. In `energy_null(..., law="quadratic")` the eigendecomposition dominates the end-to-end time, so `inversion_bytes` moves the total by 8% to 14% at 1,000 and 2,000 points per sample; the inversion alone, timed on the same spectra with the eigendecomposition left out, takes 30% to 48% less at 16 MiB than at 160 MB and a further 10% to 20% less at 1 to 4 MiB, on every sample measured, from 500 to 5,000 points per sample in 1, 2, 3 and 10 dimensions, in the lower tail and on spectra of 1 to 20,000 terms, because the integration chunk stays inside the CPU caches.
+
+`batch_size` trades memory for time, and the sign of the trade depends on the number of relabellings. Measured on the CPU in the same job (minima of 3 batches), in three dimensions:
+
+| Points per sample | Relabellings | `energynd2s`, whole matrix | `energynd2s`, `batch_size=1000` | `energynd2s`, `batch_size=2500` |
+|---|---|---|---|---|
+| 2,000 | 200 | 167 ms | 207 ms | 147 ms |
+| 5,000 | 200 | 885 ms | 837 ms | 823 ms |
+| 10,000 | 200 | 7.77 s | 4.17 s | 3.72 s |
+| 2,000 | 20 | 133 ms | 111 ms | 134 ms |
+| 5,000 | 20 | 674 ms | 691 ms | 1.24 s |
+| 10,000 | 20 | 2.96 s | 3.04 s | 3.98 s |
+
+With 200 relabellings a slab is built once and multiplied with 201 mask columns, which keeps the distances in cache: at 10,000 points per sample the walk in slabs of 2,500 rows takes half the time of the whole matrix (3.72 s against 7.77 s) at a twelfth of its memory (1.6 GB against 12.8 GB). With 20 relabellings each slab serves 21 columns only, the rebuild of the distances is no longer amortized, and the walk takes as long or longer. Under the closed-form null the blocked walk is slower at every size: `rank_one` needs only sums of the distances, so the slab walk repeats the distance computation for no gain (411 ms whole against 325 to 358 ms blocked at 2,000 points per sample, 1.79 s against 2.13 s at 5,000), and `three_moment` rebuilds every slab once more per slab for the products of two slabs that the trace of its cube needs, 0.65 s whole against 0.78 to 0.79 s blocked at 2,000 points per sample, 4.13 s against 9.27 to 12.8 s at 5,000 and 20.6 s against 34.3 to 72.5 s at 10,000. `batch_size` is for a sample whose distance matrix does not fit in memory: the permutation test with many relabellings then loses nothing, the closed-form null pays for it. On the jax CPU device the same holds, `energy_null_jax` taking the time of the closed-form p-value of `energynd2s_jax` it shares its kernel with: at 5,000 points per sample 2.45 s whole against 2.37 to 2.72 s blocked under `three_moment`, 536 ms against 571 to 633 ms under `rank_one`, and the permutation test 180 ms whole against 165 to 187 ms blocked.
 
 ## 3. Reproducing the measurements
 
@@ -285,5 +304,5 @@ Install the package (with `pip install ".[jax]"` for the jax rows) and run the s
 - **Kolmogorov–Smirnov, workers:** `python tools/benchmark_ks2d2s.py --n 10000 50000 --permutations 100 --n-jobs 2 4` (add `--backend loky` for processes).
 - **Kolmogorov–Smirnov, three and four dimensions:** `python tools/benchmark_ks2d2s.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` (replace `--dims 3` with `--dims 4`; add `--device cpu` or `--device gpu`, `--jax-only`, or `--method kernel matmul` to compare the Fortran kernel against matrix products side by side).
 - **Kolmogorov–Smirnov, block budgets and peak device memory:** `python tools/benchmark_ks2d2s.py --dims 4 --n 10000 50000 --permutations 200 --jax-only --device gpu --block-bytes 256 512 1024 --memory --repeats 5` (add `--max-block-rows none` or `--count-entries N`; omit `--jax-only` and pass `--method matmul` to sweep CPU block budgets).
-- **Energy test, whole samples:** `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` (add `--device cpu` or `--device gpu`, `--jax-only`, `--law rank_one` / `three_moment` / `quadratic`, `--batch-size 2000`, `--block-bytes 1 16 64 256` on CPU, or `--work-cap N|none` / `--inversion-bytes MIB` under `--law quadratic`).
+- **Energy test, whole samples:** `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` (add `--device cpu` or `--device gpu`, `--jax-only`, `--law rank_one` / `three_moment` / `quadratic`, `--batch-size 1000 2500` for the row-block walk of the distance matrix on the CPU and on the device, `--block-bytes 1 16 64 256` on CPU, or `--work-cap N|none` / `--inversion-bytes 1 4 16 152` under `--law quadratic`).
 - **Energy test, chunked mode:** `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5` (add `--block-bytes 4 16 64 256` with `--jax` or `--jax-only`).
