@@ -446,6 +446,12 @@ class TestEnergyNullJax:
         assert got.z == pytest.approx(expected.z, rel=1e-2, abs=1e-3)
         assert got.p == pytest.approx(expected.p, rel=1e-3, abs=1e-4)
         assert got.p_rank_one == pytest.approx(expected.p_rank_one, rel=1e-3, abs=1e-4)
+        # the fields of the other laws are filled as the law needs them, on both backends
+        assert (got.p_three_moment is None) == (expected.p_three_moment is None)
+        assert (got.skew is None) == (expected.skew is None)
+        if law == "rank_one":
+            assert got.p_three_moment is expected.p_three_moment is None
+            return
         assert got.p_three_moment == pytest.approx(expected.p_three_moment, rel=1e-3, abs=1e-4)
         assert got.skew == pytest.approx(expected.skew, rel=1e-2)
         if law == "quadratic":
@@ -456,7 +462,9 @@ class TestEnergyNullJax:
             assert got.quadratic_exact is expected.quadratic_exact is True
             assert got.top_share == pytest.approx(expected.top_share, rel=1e-3)
         else:
+            # the device computes no fourth power sum under the three-moment law
             assert got.kurtosis is None
+            assert expected.kurtosis is not None
 
     @pytest.mark.parametrize("law", ["rank_one", "three_moment"])
     def test_batch_size_agrees_with_the_whole_matrix(self, energy_samples, law):
