@@ -159,6 +159,73 @@ def _permuted_energy_stats(
     return stats
 
 
+def _row_slabs(n: int, batch_size: int) -> list[tuple[int, int]]:
+    """Return ``(first, last)`` row bounds partitioning ``n`` points into slabs of at most
+    ``batch_size`` rows."""
+    return [(i, min(i + batch_size, n)) for i in range(0, n, batch_size)]
+
+
+def _slab_block_sums(
+    d_ij: np.ndarray, first: int, last: int, nx: int
+) -> tuple[float, float, float]:
+    """Contributions of distance-matrix rows ``[first, last)`` to ``(s_xx, s_yy, s_xy)``."""
+    s_xx = s_yy = s_xy = 0.0
+    if first < nx:
+        rows_x = min(last, nx) - first
+        s_xx = float(d_ij[:rows_x, :nx].sum())
+        s_xy = float(d_ij[:rows_x, nx:].sum())
+    if last > nx:
+        s_yy = float(d_ij[max(0, nx - first) :, nx:].sum())
+    return s_xx, s_yy, s_xy
+
+
+def _energy_test_full_blocked(
+    z: np.ndarray,
+    nx: int,
+    permutations: int,
+    rng: np.random.Generator,
+    *,
+    batch_size: int,
+    block_bytes: int = _PERM_BLOCK_BYTES,
+) -> tuple[np.float64, int, int]:
+    """Full-sample permutation test walking row slabs of ``batch_size`` pooled points
+    without materializing the ``(N, N)`` distance matrix."""
+    n_all = z.shape[0]
+    ny = n_all - nx
+    slabs = _row_slabs(n_all, batch_size)
+    obs_xx = obs_yy = obs_xy = total = 0.0
+    if permutations == 0:
+        for first, last in slabs:
+            dx, dy, dxy = _slab_block_sums(cdist(z[first:last], z), first, last, nx)
+            obs_xx += dx
+            obs_yy += dy
+            obs_xy += dxy
+        return np.float64(_energy_from_block_sums(obs_xx, obs_yy, obs_xy, nx, ny)), 0, 0
+
+    block = _perm_block_size(n_all, block_bytes)
+    relabelled = np.empty(permutations)
+    for start in range(0, permutations, block):
+        size = min(block, permutations - start)
+        masks = np.zeros((size, n_all))
+        masks[np.arange(size)[:, None], _relabellings(n_all, size, rng)[:, :nx]] = 1.0
+        left = np.zeros((size, n_all))
+        for first, last in slabs:
+            d_ij = cdist(z[first:last], z)
+            if start == 0:
+                total += float(d_ij.sum())
+                dx, dy, dxy = _slab_block_sums(d_ij, first, last, nx)
+                obs_xx += dx
+                obs_yy += dy
+                obs_xy += dxy
+            left += masks[:, first:last] @ d_ij
+        s_xx = np.einsum("ij,ij->i", left, masks)
+        s_xy = np.einsum("ij,ij->i", left, 1.0 - masks)
+        s_yy = total - s_xx - 2.0 * s_xy
+        relabelled[start : start + size] = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
+    test_stat = np.float64(_energy_from_block_sums(obs_xx, obs_yy, obs_xy, nx, ny))
+    return test_stat, int(np.sum(relabelled >= test_stat)), int(np.sum(relabelled <= test_stat))
+
+
 def _energy_test_full(
     x1: np.ndarray,
     x2: np.ndarray,
@@ -167,22 +234,27 @@ def _energy_test_full(
     rng: np.random.Generator,
     *,
     block_bytes: int = _PERM_BLOCK_BYTES,
+    batch_size: int | None = None,
 ) -> tuple[np.float64, int, int]:
-    """Full-sample permutation test on the precomputed pooled distance matrix.
+    """Full-sample permutation test on the pooled distance matrix.
 
     Returns the observed statistic, the number of permuted statistics at least
-    as large, and the number at most as large.
+    as large, and the number at most as large. With `batch_size` the matrix is
+    walked in row slabs of that many pooled points, one slab alive at a time,
+    instead of being held whole.
     """
     nx = len(x1)
+    if batch_size is not None:
+        return _energy_test_full_blocked(
+            z, nx, permutations, rng, batch_size=batch_size, block_bytes=block_bytes
+        )
     n_all = z.shape[0]
     ny = n_all - nx
     d = cdist(z, z)
-
     s_xx = d[:nx, :nx].sum()
     s_yy = d[nx:, nx:].sum()
     s_xy = d[:nx, nx:].sum()
     test_stat = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
-
     permuted = _permuted_energy_stats(d, nx, permutations, rng, block_bytes=block_bytes)
     return test_stat, int(np.sum(permuted >= test_stat)), int(np.sum(permuted <= test_stat))
 
@@ -624,6 +696,36 @@ def _check_quadratic_budgets(
     return work_cap, inversion_bytes
 
 
+def _check_layout(
+    batch_size: int | None,
+    chunk_size: int | None,
+    chunk_iter: int | None,
+    law: str | None,
+    *,
+    chunk_unbiased: bool = False,
+    nx: int | None = None,
+    ny: int | None = None,
+) -> tuple[int | None, int | None, int | None]:
+    """`batch_size` and the chunk options as python ints or None, checked against each
+    other and against the law: the chunked test builds no pooled distance matrix, so it
+    takes no `batch_size`, and the quadratic law needs the whole matrix, so it takes none
+    either."""
+    chunk_size, chunk_iter = _check_chunk_options(
+        chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=nx, ny=ny
+    )
+    batch_size = _check_optional_positive_int("batch_size", batch_size)
+    if chunk_size is not None and batch_size is not None:
+        raise ValueError(
+            "batch_size walks the pooled distance matrix of the test on the whole samples, "
+            "which the chunked test does not build: leave it None with the chunk options"
+        )
+    if law == "quadratic" and batch_size is not None:
+        raise ValueError(
+            "the quadratic law needs the whole centered distance matrix: leave batch_size None"
+        )
+    return batch_size, chunk_size, chunk_iter
+
+
 def _law_of_test(
     permutations: int | None, law: str | None, *, two_tailed: bool, chunked: bool
 ) -> str | None:
@@ -681,6 +783,113 @@ class EnergyNull(NamedTuple):
     d_eff: float | None = None
 
 
+class _NullSums(NamedTuple):
+    """The quantities that :func:`_assemble_energy_null` reads: the observed statistic, the
+    trace, the sum of the squared entries and the sum of the squared diagonal of the
+    centered matrix, and what the law adds (the trace of its cube and the fourth power sum
+    for the three-moment law, the eigenvalues for the quadratic law)."""
+
+    stat: float
+    trace: float
+    sq_sum: float
+    diag_sq: float
+    nx: int
+    n: int
+    trace_cube: float | None = None
+    fourth: float | None = None
+    spectrum: np.ndarray | None = None
+
+
+def _assemble_energy_null(
+    sums: _NullSums, *, law: str, work_cap: int | None, inversion_bytes: int
+) -> tuple[EnergyNull, float | None]:
+    """Assemble :class:`EnergyNull` and the quadratic lower-tail probability from
+    centered distance-matrix sums and spectral quantities in float64."""
+    mean, sd = _null_moments_from_sums(sums.trace, sums.sq_sum, sums.diag_sq, sums.nx, sums.n)
+    if sd == 0:
+        raise ValueError("the pooled sample has no spread: the permutation null is a single point")
+    z = (sums.stat - mean) / sd
+    out = {
+        "stat": float(sums.stat),
+        "mean": mean,
+        "sd": sd,
+        "z": z,
+        "law": law,
+        "p_rank_one": _law_p_value("rank_one", z),
+    }
+    if law == "rank_one":
+        return EnergyNull(p=out["p_rank_one"], **out), None
+    skew = _law_skew(sums.trace_cube, sums.sq_sum)
+    out.update(
+        p_three_moment=_law_p_value(
+            "three_moment", z, sq_sum=sums.sq_sum, trace_cube=sums.trace_cube
+        ),
+        skew=skew,
+        kurtosis=12.0 * sums.fourth / sums.sq_sum**2,
+        d_eff=8.0 / skew**2,
+    )
+    if law == "three_moment":
+        return EnergyNull(p=out["p_three_moment"], **out), None
+    p_quadratic, p_lower, quadratic_exact = _qf_tail_probs(
+        z, _qf_mu(sums.spectrum, sums.sq_sum), work_cap=work_cap, inversion_bytes=inversion_bytes
+    )
+    out.update(
+        p_quadratic=p_quadratic,
+        quadratic_exact=quadratic_exact,
+        top_share=float(sums.spectrum[0] ** 2 / sums.sq_sum),
+    )
+    return EnergyNull(p=out["p_quadratic"], **out), p_lower
+
+
+def _energy_null_blocked_sums(
+    z: np.ndarray, nx: int, law: str, batch_size: int
+) -> tuple[float, float, float, float, float | None, float | None]:
+    """Compute ``(stat, trace, sq_sum, diag_sq, trace_cube, fourth)`` by walking row slabs
+    of ``batch_size`` pooled points without holding the ``(N, N)`` distance matrix."""
+    n = z.shape[0]
+    ny = n - nx
+    slabs = _row_slabs(n, batch_size)
+    row_mean = np.empty(n, dtype=np.float64)
+    total = s_xx = s_yy = s_xy = 0.0
+    for first, last in slabs:
+        d_ij = cdist(z[first:last], z)
+        row_sums = d_ij.sum(axis=1)
+        row_mean[first:last] = row_sums / n
+        total += float(row_sums.sum())
+        dx, dy, dxy = _slab_block_sums(d_ij, first, last, nx)
+        s_xx += dx
+        s_yy += dy
+        s_xy += dxy
+    grand_mean = total / n**2
+    stat = float(_energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny))
+
+    def centered_slab(first: int, last: int) -> np.ndarray:
+        d_ij = cdist(z[first:last], z)
+        return -(d_ij - row_mean[first:last, None] - row_mean[None, :] + grand_mean)
+
+    trace = sq_sum = diag_sq = trace_cube = fourth = 0.0
+    for idx_i, (i0, i1) in enumerate(slabs):
+        a_ij = centered_slab(i0, i1)
+        diag = np.diag(a_ij[:, i0:i1])
+        trace += float(diag.sum())
+        sq_sum += float(np.sum(a_ij * a_ij))
+        diag_sq += float(np.sum(diag * diag))
+        if law == "three_moment":
+            a_i32 = np.asarray(a_ij, dtype=np.float32)
+            for idx_j in range(idx_i, len(slabs)):
+                j0, j1 = slabs[idx_j]
+                a_j32 = (
+                    a_i32 if idx_j == idx_i else np.asarray(centered_slab(j0, j1), dtype=np.float32)
+                )
+                b_block = a_i32 @ a_j32.T
+                weight = 1.0 if idx_j == idx_i else 2.0
+                trace_cube += weight * float(np.einsum("ij,ij->", b_block, a_i32[:, j0:j1]))
+                fourth += weight * float(np.sum(b_block * b_block))
+    if law == "rank_one":
+        return stat, trace, sq_sum, diag_sq, None, None
+    return stat, trace, sq_sum, diag_sq, trace_cube, fourth
+
+
 def _energy_null_core(
     x1: ArrayLike,
     x2: ArrayLike,
@@ -689,11 +898,13 @@ def _energy_null_core(
     law: str = DEFAULT_NULL_LAW,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
+    batch_size: int | None = None,
 ) -> tuple[EnergyNull, float | None]:
     """Compute :class:`EnergyNull` together with the quadratic lower-tail probability when
     ``law == 'quadratic'`` (None for the other laws)."""
     _check_law(law)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
+    batch_size, _, _ = _check_layout(batch_size, None, None, law)
     x1, x2 = _as_energy_samples(x1, x2)
     nx, ny = len(x1), len(x2)
     n = nx + ny
@@ -703,52 +914,44 @@ def _energy_null_core(
     if scale is not None:
         x1 = x1 * scale
         x2 = x2 * scale
-    d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
+    z_pts = np.concatenate([x1, x2])
+    if batch_size is not None:
+        stat, trace, sq_sum, diag_sq, trace_cube, fourth = _energy_null_blocked_sums(
+            z_pts, nx, law, batch_size
+        )
+        return _assemble_energy_null(
+            _NullSums(stat, trace, sq_sum, diag_sq, nx, n, trace_cube, fourth, None),
+            law=law,
+            work_cap=work_cap,
+            inversion_bytes=inversion_bytes,
+        )
+    d = cdist(z_pts, z_pts)
     centered = _centered_distances(d)
-    mean, sd = _null_moments_from_sums(
-        float(np.trace(centered)),
-        float(np.sum(centered**2)),
-        float(np.sum(np.diag(centered) ** 2)),
-        nx,
-        n,
+    stat = float(
+        _energy_from_block_sums(d[:nx, :nx].sum(), d[nx:, nx:].sum(), d[:nx, nx:].sum(), nx, ny)
     )
-    if sd == 0:
-        raise ValueError("the pooled sample has no spread: the permutation null is a single point")
-    s_xx = d[:nx, :nx].sum()
-    s_yy = d[nx:, nx:].sum()
-    s_xy = d[:nx, nx:].sum()
-    stat = float(_energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny))
-    z = (stat - mean) / sd
-    out = {
-        "stat": stat,
-        "mean": mean,
-        "sd": sd,
-        "z": z,
-        "law": law,
-        "p_rank_one": _law_p_value("rank_one", z),
-    }
+    trace = float(np.trace(centered))
+    sq_sum = float(np.sum(centered**2))
+    diag_sq = float(np.sum(np.diag(centered) ** 2))
     if law == "rank_one":
-        return EnergyNull(p=out["p_rank_one"], **out), None
+        return _assemble_energy_null(
+            _NullSums(stat, trace, sq_sum, diag_sq, nx, n),
+            law=law,
+            work_cap=work_cap,
+            inversion_bytes=inversion_bytes,
+        )
     s2, trace_cube, fourth = _spectrum_moments(centered)
-    skew = _law_skew(trace_cube, s2)
-    out.update(
-        p_three_moment=_law_p_value("three_moment", z, sq_sum=s2, trace_cube=trace_cube),
-        skew=skew,
-        kurtosis=12.0 * fourth / s2**2,
-        d_eff=8.0 / skew**2,
+    spectrum = (
+        np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
+        if law == "quadratic"
+        else None
     )
-    if law == "three_moment":
-        return EnergyNull(p=out["p_three_moment"], **out), None
-    spectrum = np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
-    p_quadratic, p_lower, quadratic_exact = _qf_tail_probs(
-        z, _qf_mu(spectrum, s2), work_cap=work_cap, inversion_bytes=inversion_bytes
+    return _assemble_energy_null(
+        _NullSums(stat, trace, s2, diag_sq, nx, n, trace_cube, fourth, spectrum),
+        law=law,
+        work_cap=work_cap,
+        inversion_bytes=inversion_bytes,
     )
-    out.update(
-        p_quadratic=p_quadratic,
-        quadratic_exact=quadratic_exact,
-        top_share=float(spectrum[0] ** 2 / s2),
-    )
-    return EnergyNull(p=out["p_quadratic"], **out), p_lower
 
 
 def energy_null(
@@ -757,6 +960,7 @@ def energy_null(
     *,
     scale: ArrayLike | None = None,
     law: str = DEFAULT_NULL_LAW,
+    batch_size: int | None = None,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
 ) -> EnergyNull:
@@ -778,6 +982,10 @@ def energy_null(
         Per-feature multipliers or ``'unit_variance'``, as in :func:`energynd2s`.
     law : {'three_moment', 'rank_one', 'quadratic'}, default='three_moment'
         Spectral law whose p-value is placed in ``p``.
+    batch_size : int or None, optional
+        Size of the row blocks in which the pooled distance matrix is walked
+        instead of being held whole in memory. Refused with ``law='quadratic'``,
+        which needs the whole centered matrix.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated by
         Imhof's inversion under ``law='quadratic'`` before falling back to the
@@ -797,13 +1005,20 @@ def energy_null(
     Raises
     ------
     ValueError
-        For invalid ``law``, ``work_cap``, or ``inversion_bytes`` (including
-        non-default budget values outside ``law='quadratic'``), mismatched
-        shapes, non-finite/empty input, fewer than 4 pooled points, or zero
-        pooled spread.
+        For invalid ``law``, ``batch_size``, ``work_cap``, or ``inversion_bytes``
+        (including ``batch_size`` with ``law='quadratic'`` or non-default
+        quadratic budgets outside ``law='quadratic'``), mismatched shapes,
+        non-finite/empty input, fewer than 4 pooled points, or zero pooled
+        spread.
     """
     return _energy_null_core(
-        x1, x2, scale=scale, law=law, work_cap=work_cap, inversion_bytes=inversion_bytes
+        x1,
+        x2,
+        scale=scale,
+        law=law,
+        batch_size=batch_size,
+        work_cap=work_cap,
+        inversion_bytes=inversion_bytes,
     )[0]
 
 
@@ -814,6 +1029,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     permutations: int | None = 200,
     rng: np.random.Generator | int | None = None,
     scale: ArrayLike | None = None,
+    batch_size: int | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
     chunk_unbiased: bool = False,
@@ -859,6 +1075,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     scale : array_like, {'unit_variance'}, or None, optional
         Positive per-feature multipliers ``(D,)`` applied before the distances, or
         ``'unit_variance'`` (pooled inverse std; permutation-invariant).
+    batch_size : int or None, optional
+        Size of the row blocks in which the pooled distance matrix is accumulated instead
+        of being held whole in memory. Refused in chunked mode (which builds no pooled
+        distance matrix) and with ``law='quadratic'`` (which needs all of it).
     chunk_size, chunk_iter : int or None, optional
         The Monte Carlo estimation of every statistic, for samples too large for the
         pooled distance matrix (provide both or neither, both positive). Each statistic,
@@ -918,14 +1138,14 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``permutations`` is negative, not an
-        integer or a boolean, ``scale``, the chunk options, or the
+        integer or a boolean, ``scale``, ``batch_size``, the chunk options, or the
         budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid,
         ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, ``permutations=None`` with ``two_tailed=True`` and a law other than
-        ``'quadratic'``, a non-default ``block_bytes`` outside the whole-sample permutation
-        test, or a non-default ``work_cap`` / ``inversion_bytes`` outside
-        ``law='quadratic'``.
+        ``'quadratic'``, ``batch_size`` with the chunk options or ``law='quadratic'``, a
+        non-default ``block_bytes`` outside the whole-sample permutation test, or a
+        non-default ``work_cap`` / ``inversion_bytes`` outside ``law='quadratic'``.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     if two_tailed and not 0 < alpha < 1:
@@ -944,12 +1164,24 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
     x1, x2 = _as_energy_samples(x1, x2)
-    chunk_size, chunk_iter = _check_chunk_options(
-        chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=len(x1), ny=len(x2)
+    batch_size, chunk_size, chunk_iter = _check_layout(
+        batch_size,
+        chunk_size,
+        chunk_iter,
+        law,
+        chunk_unbiased=chunk_unbiased,
+        nx=len(x1),
+        ny=len(x2),
     )
     if law is not None:
         null, p_lower = _energy_null_core(
-            x1, x2, scale=scale, law=law, work_cap=work_cap, inversion_bytes=inversion_bytes
+            x1,
+            x2,
+            scale=scale,
+            law=law,
+            batch_size=batch_size,
+            work_cap=work_cap,
+            inversion_bytes=inversion_bytes,
         )
         if two_tailed:
             return _closed_form_two_tailed(null.stat, null.p, p_lower, alpha)
@@ -965,7 +1197,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
 
     if chunk_size is None:
         test_stat, count_ge, count_le = _energy_test_full(
-            x1, x2, z, permutations, rng, block_bytes=block_bytes
+            x1, x2, z, permutations, rng, block_bytes=block_bytes, batch_size=batch_size
         )
     else:
         test_stat, count_ge, count_le = _energy_test_chunked(

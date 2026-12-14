@@ -20,7 +20,7 @@ from ndtest.energy import (
     _QF_WORK,
     _assemble_pvalue,
     _check_block_bytes,
-    _check_chunk_options,
+    _check_layout,
     _check_quadratic_budgets,
     _chunk_within_scales,
     _closed_form_two_tailed,
@@ -32,11 +32,7 @@ from ndtest.energy import (
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
-from ndtest.permutation import (
-    _check_optional_nonnegative_int,
-    _check_optional_positive_int,
-    _fresh_seed,
-)
+from ndtest.permutation import _check_optional_nonnegative_int, _fresh_seed
 from ndtest.permutation_jax import _permutation_rows
 
 __all__ = ["energy_distance_jax", "energynd2s_jax"]
@@ -459,37 +455,6 @@ def _energy_test_chunked_jax(
         count_ge += int(jnp.sum(stats >= test_stat))
         count_le += int(jnp.sum(stats <= test_stat))
     return test_stat, count_ge, count_le
-
-
-def _check_layout(
-    batch_size: int | None,
-    chunk_size: int | None,
-    chunk_iter: int | None,
-    law: str | None,
-    *,
-    chunk_unbiased: bool = False,
-    nx: int | None = None,
-    ny: int | None = None,
-) -> tuple[int | None, int | None, int | None]:
-    """`batch_size` and the chunk options as python ints or None, checked against each
-    other and against the law: the chunked test builds no pooled distance matrix, so it
-    takes no `batch_size`, and the quadratic law needs the whole matrix, so it takes none
-    either."""
-    chunk_size, chunk_iter = _check_chunk_options(
-        chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=nx, ny=ny
-    )
-    batch_size = _check_optional_positive_int("batch_size", batch_size)
-    if chunk_size is not None and batch_size is not None:
-        raise ValueError(
-            "batch_size walks the pooled distance matrix of the test on the whole samples, "
-            "which the chunked test does not build: leave it None with the chunk options"
-        )
-    if law == "quadratic" and batch_size is not None:
-        raise ValueError(
-            "the quadratic law needs the whole centered distance matrix on the device: "
-            "leave batch_size None"
-        )
-    return batch_size, chunk_size, chunk_iter
 
 
 def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call

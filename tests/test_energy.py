@@ -1005,16 +1005,66 @@ class TestEnergyTestClosedForm:
 
 
 class TestBudgets:
-    """Budget options (`block_bytes`, `work_cap`, `inversion_bytes`) of the CPU energy API."""
+    """Budget options (`block_bytes`, `work_cap`, `inversion_bytes`, `batch_size`) of the
+    CPU energy API."""
 
     def test_defaults_are_declared_in_signatures(self):
         null_params = inspect.signature(energy_null).parameters
         assert null_params["work_cap"].default == _QF_WORK == 20_000_000
         assert null_params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+        assert null_params["batch_size"].default is None
         test_params = inspect.signature(energynd2s).parameters
         assert test_params["block_bytes"].default == _PERM_BLOCK_BYTES == 2**28
         assert test_params["work_cap"].default == _QF_WORK == 20_000_000
         assert test_params["inversion_bytes"].default == _INVERSION_BYTES == 160_000_000
+        assert test_params["batch_size"].default is None
+
+    def test_batch_size_agrees_with_the_whole_matrix(self, energy_samples):
+        x1, x2 = energy_samples(n_x=150, n_y=230, shift=0.3)
+        whole = energynd2s(x1, x2, permutations=100, rng=0)
+        for batch_size in (1, 37, 128, 5000):
+            blocked = energynd2s(x1, x2, permutations=100, rng=0, batch_size=batch_size)
+            assert blocked[0] == pytest.approx(whole[0], rel=1e-12)
+            assert blocked[1] == whole[1]
+        two_whole = energynd2s(x1, x2, permutations=100, rng=0, two_tailed=True)
+        two_blocked = energynd2s(x1, x2, permutations=100, rng=0, two_tailed=True, batch_size=41)
+        assert two_blocked[1:] == two_whole[1:]
+        stat0, p0 = energynd2s(x1, x2, permutations=0, rng=0, batch_size=17)
+        assert stat0 == pytest.approx(whole[0], rel=1e-12)
+        assert p0 == 1.0
+
+    def test_batch_size_agrees_with_the_whole_matrix_in_the_closed_form(self, energy_samples):
+        # the power sums of the three-moment law come from float32 products on both paths,
+        # at their own rounding, so the p-values agree to about 1e-7 relative there
+        x1, x2 = energy_samples(n_x=150, n_y=230, shift=0.3)
+        for law in ("rank_one", "three_moment"):
+            whole = energynd2s(x1, x2, permutations=None, law=law)
+            null_whole = energy_null(x1, x2, law=law)
+            for batch_size in (1, 37, 128, 5000):
+                blocked = energynd2s(x1, x2, permutations=None, law=law, batch_size=batch_size)
+                assert blocked[0] == pytest.approx(whole[0], rel=1e-12)
+                assert blocked[1] == pytest.approx(whole[1], rel=1e-7)
+                null_blocked = energy_null(x1, x2, law=law, batch_size=batch_size)
+                assert null_blocked.stat == pytest.approx(null_whole.stat, rel=1e-12)
+                assert null_blocked.mean == pytest.approx(null_whole.mean, rel=1e-12)
+                assert null_blocked.sd == pytest.approx(null_whole.sd, rel=1e-7)
+                assert null_blocked.p == pytest.approx(null_whole.p, rel=1e-7)
+
+    def test_batch_size_refusals(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (0, -4, True, False, 1.5, "64"):
+            with pytest.raises(ValueError, match="batch_size"):
+                energynd2s(x1, x2, permutations=5, rng=0, batch_size=bad)
+            with pytest.raises(ValueError, match="batch_size"):
+                energy_null(x1, x2, batch_size=bad)
+        with pytest.raises(ValueError, match="leave it None with the chunk options"):
+            energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2, batch_size=16)
+        with pytest.raises(ValueError, match="whole centered distance matrix"):
+            energynd2s(x1, x2, permutations=None, law="quadratic", batch_size=16)
+        with pytest.raises(ValueError, match="whole centered distance matrix"):
+            energynd2s(x1, x2, permutations=None, two_tailed=True, law="quadratic", batch_size=16)
+        with pytest.raises(ValueError, match="whole centered distance matrix"):
+            energy_null(x1, x2, law="quadratic", batch_size=16)
 
     def test_block_sizing_helpers(self):
         assert _perm_block_size(1000) == _PERM_BLOCK_BYTES // (3 * 8 * 1000)
