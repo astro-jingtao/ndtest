@@ -18,24 +18,25 @@ from numpy.typing import ArrayLike
 from ndtest.energy import (
     _INVERSION_BYTES,
     _QF_WORK,
+    DEFAULT_NULL_LAW,
+    EnergyNull,
+    _assemble_energy_null,
     _assemble_pvalue,
     _check_block_bytes,
+    _check_law,
     _check_layout,
     _check_quadratic_budgets,
     _chunk_within_scales,
     _closed_form_two_tailed,
     _law_of_test,
-    _law_p_value,
-    _null_moments_from_sums,
-    _qf_mu,
-    _qf_tail_probs,
+    _NullSums,
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
 from ndtest.permutation import _check_optional_nonnegative_int, _fresh_seed
 from ndtest.permutation_jax import _permutation_rows
 
-__all__ = ["energy_distance_jax", "energynd2s_jax"]
+__all__ = ["energy_distance_jax", "energy_null_jax", "energynd2s_jax"]
 
 
 def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
@@ -315,43 +316,81 @@ def _energy_null_jax(
     law: str,
     batch_size: int | None,
     *,
-    two_tailed: bool = False,
-    alpha: float = 0.05,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, float] | tuple[float, float, bool]:
-    """The statistic and the closed-form p-value of `law` on the device: the device gives
-    the sums of the centered matrix, the host turns them into the exact mean and standard
-    deviation, the standardized statistic and the p-value, in float64."""
-    n = x1.shape[0] + x2.shape[0]
+) -> tuple[EnergyNull, float | None]:
+    """The closed-form null of `law` on the device: the device gives the sums of the
+    centered matrix, the host turns them into the exact mean and standard deviation, the
+    standardized statistic and the p-value, in float64. Returns the :class:`EnergyNull`
+    and, for the quadratic law, its lower-tail probability (None otherwise)."""
+    nx = x1.shape[0]
+    n = nx + x2.shape[0]
     if n < 4:
         raise ValueError(f"the closed-form null needs at least 4 pooled points, not {n}")
     out = np.asarray(
-        _energy_null_jax_kernel(jnp.concatenate([x1, x2]), x1.shape[0], batch_size, law),
+        _energy_null_jax_kernel(jnp.concatenate([x1, x2]), nx, batch_size, law),
         dtype=np.float64,
     )
     stat, trace, sq_sum, diag_sq = out[:4]
-    mean, sd = _null_moments_from_sums(
-        trace, sq_sum, diag_sq, x1.shape[0], x1.shape[0] + x2.shape[0]
-    )
-    if sd == 0:
-        raise ValueError("the pooled sample has no spread: the permutation null is a single point")
-    z = (stat - mean) / sd
-    if two_tailed:
-        p_upper, p_lower, _ = _qf_tail_probs(
-            z, _qf_mu(out[4:], sq_sum), work_cap=work_cap, inversion_bytes=inversion_bytes
-        )
-        return _closed_form_two_tailed(stat, p_upper, p_lower, alpha)
-    if law == "three_moment":
-        return float(stat), _law_p_value(law, z, sq_sum=sq_sum, trace_cube=float(out[4]))
-    return float(stat), _law_p_value(
-        law,
-        z,
-        sq_sum=sq_sum,
-        spectrum=out[4:],
+    return _assemble_energy_null(
+        _NullSums(
+            stat,
+            trace,
+            sq_sum,
+            diag_sq,
+            nx,
+            n,
+            float(out[4]) if law == "three_moment" else None,
+            None,
+            out[4:] if law == "quadratic" else None,
+        ),
+        law=law,
         work_cap=work_cap,
         inversion_bytes=inversion_bytes,
     )
+
+
+def energy_null_jax(
+    x1: ArrayLike,
+    x2: ArrayLike,
+    *,
+    scale: ArrayLike | None = None,
+    law: str = DEFAULT_NULL_LAW,
+    batch_size: int | None = None,
+    work_cap: int | None = _QF_WORK,
+    inversion_bytes: int = _INVERSION_BYTES,
+) -> EnergyNull:
+    """Closed-form permutation null of the energy distance between ``x1`` and ``x2``, on a
+    jax device: :func:`ndtest.energy.energy_null` with the pooled distance matrix and the
+    sums of its centered form computed on the device, in its working dtype.
+
+    Returns
+    -------
+    EnergyNull
+        Observed statistic, exact null moments, ``z``, ``p``, and law fields, as
+        :func:`ndtest.energy.energy_null` returns them.
+
+    Raises
+    ------
+    ValueError
+        If a sample is not two-dimensional, the numbers of features differ, a sample is
+        empty or holds a value that is not finite, ``law`` is unknown, ``batch_size``,
+        ``work_cap`` or ``inversion_bytes`` is invalid, ``batch_size`` is given with
+        ``law='quadratic'``, the pooled sample holds fewer than 4 points, or it has no
+        spread.
+    """
+    _check_law(law)
+    work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
+    batch_size, _, _ = _check_layout(batch_size, None, None, law)
+    x1, x2 = _as_jax_energy_samples(x1, x2)
+    scale = _resolve_scale(scale, np.asarray(x1), np.asarray(x2))
+    if scale is not None:
+        scale = jnp.asarray(scale, dtype=x1.dtype)
+        x1 = x1 * scale
+        x2 = x2 * scale
+    return _energy_null_jax(
+        x1, x2, law, batch_size, work_cap=work_cap, inversion_bytes=inversion_bytes
+    )[0]
 
 
 # Byte budget for one block of int32 relabelling orders in the chunked test:
@@ -598,16 +637,12 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         x1 = x1 * scale
         x2 = x2 * scale
     if law is not None:
-        return _energy_null_jax(
-            x1,
-            x2,
-            law,
-            batch_size,
-            two_tailed=two_tailed,
-            alpha=alpha,
-            work_cap=work_cap,
-            inversion_bytes=inversion_bytes,
+        null, p_lower = _energy_null_jax(
+            x1, x2, law, batch_size, work_cap=work_cap, inversion_bytes=inversion_bytes
         )
+        if two_tailed:
+            return _closed_form_two_tailed(null.stat, null.p, p_lower, alpha)
+        return null.stat, null.p
     if seed is None:
         seed = _fresh_seed()
     if chunk_size is not None:

@@ -19,8 +19,10 @@ import ndtest.energy
 from ndtest.energy import (
     _INVERSION_BYTES,
     _QF_WORK,
+    EnergyNull,
     _masked_energy_stats,
     energy_distance,
+    energy_null,
     energynd2s,
 )
 import ndtest.energy_jax
@@ -30,6 +32,7 @@ from ndtest.energy_jax import (
     _chunk_block_size,
     _jax_cdist_sq,
     energy_distance_jax,
+    energy_null_jax,
     energynd2s_jax,
 )
 from ndtest.permutation_jax import _permutation_rows
@@ -426,6 +429,67 @@ class TestClosedFormPValue:
         x1, x2 = energy_samples(n_x=2, n_y=1)
         with pytest.raises(ValueError, match="4 pooled"):
             energynd2s_jax(x1, x2, permutations=None)
+
+
+class TestEnergyNullJax:
+    """`energy_null_jax` is `energy_null` on the device: the same `EnergyNull` fields."""
+
+    @pytest.mark.parametrize("law", ["rank_one", "three_moment", "quadratic"])
+    def test_agrees_with_numpy(self, energy_samples, law):
+        x1, x2 = energy_samples(n_x=300, n_y=200, shift=0.3)
+        got, expected = energy_null_jax(x1, x2, law=law), energy_null(x1, x2, law=law)
+        assert isinstance(got, EnergyNull)
+        assert got.law == expected.law == law
+        assert got.stat == pytest.approx(expected.stat, rel=RTOL_JAX, abs=1e-4)
+        assert got.mean == pytest.approx(expected.mean, rel=1e-3, abs=1e-6)
+        assert got.sd == pytest.approx(expected.sd, rel=1e-3, abs=1e-6)
+        assert got.z == pytest.approx(expected.z, rel=1e-2, abs=1e-3)
+        assert got.p == pytest.approx(expected.p, rel=1e-3, abs=1e-4)
+        assert got.p_rank_one == pytest.approx(expected.p_rank_one, rel=1e-3, abs=1e-4)
+        assert got.p_three_moment == pytest.approx(expected.p_three_moment, rel=1e-3, abs=1e-4)
+        assert got.skew == pytest.approx(expected.skew, rel=1e-2)
+        if law == "quadratic":
+            # the device gives the eigenvalues only: the kurtosis comes from them, while
+            # numpy takes it from a float32 product of the whole matrix
+            assert got.kurtosis == pytest.approx(expected.kurtosis, rel=0.1)
+            assert got.p_quadratic == pytest.approx(expected.p_quadratic, rel=1e-3, abs=1e-4)
+            assert got.quadratic_exact is expected.quadratic_exact is True
+            assert got.top_share == pytest.approx(expected.top_share, rel=1e-3)
+        else:
+            assert got.kurtosis is None
+
+    @pytest.mark.parametrize("law", ["rank_one", "three_moment"])
+    def test_batch_size_agrees_with_the_whole_matrix(self, energy_samples, law):
+        x1, x2 = energy_samples(n_x=300, n_y=200, shift=0.3)
+        whole = energy_null_jax(x1, x2, law=law)
+        for batch_size in (1, 64, 333, 5000):
+            blocked = energy_null_jax(x1, x2, law=law, batch_size=batch_size)
+            assert blocked.stat == pytest.approx(whole.stat, rel=1e-4)
+            assert blocked.mean == pytest.approx(whole.mean, rel=1e-4)
+            assert blocked.sd == pytest.approx(whole.sd, rel=1e-4)
+            assert blocked.p == pytest.approx(whole.p, rel=1e-3, abs=1e-4)
+
+    def test_scale_is_applied(self, energy_samples):
+        x1, x2 = energy_samples(n_x=200, n_y=150, shift=0.3)
+        unscaled = energy_null_jax(x1, x2, law="rank_one")
+        uniform = energy_null_jax(x1, x2, law="rank_one", scale=[2.0, 2.0])
+        assert uniform.stat == pytest.approx(2 * unscaled.stat, rel=RTOL_JAX)
+        assert uniform.z == pytest.approx(unscaled.z, rel=1e-3)
+        assert uniform.p == pytest.approx(unscaled.p, rel=1e-3, abs=1e-4)
+
+    def test_validation(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        with pytest.raises(ValueError, match="law must be one of"):
+            energy_null_jax(x1, x2, law="chi2")
+        with pytest.raises(ValueError, match="whole centered distance matrix"):
+            energy_null_jax(x1, x2, law="quadratic", batch_size=64)
+        with pytest.raises(ValueError, match="4 pooled"):
+            energy_null_jax(x1[:2], x2[:1])
+        with pytest.raises(ValueError, match="no spread"):
+            energy_null_jax(np.zeros((5, 2)), np.zeros((5, 2)))
+        for bad in (0, -4, True, 1.5, "64"):
+            with pytest.raises(ValueError, match="batch_size"):
+                energy_null_jax(x1, x2, batch_size=bad)
 
     def test_the_options_name_no_test(self, energy_samples):
         x1, x2 = energy_samples(n_x=50, n_y=50)

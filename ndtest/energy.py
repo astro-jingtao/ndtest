@@ -819,13 +819,24 @@ def _assemble_energy_null(
     }
     if law == "rank_one":
         return EnergyNull(p=out["p_rank_one"], **out), None
-    skew = _law_skew(sums.trace_cube, sums.sq_sum)
+    # the three-moment fields are filled under the quadratic law too, from the spectrum when
+    # the trace of the cube and the fourth power sum were not computed on their own (the
+    # device computes eigenvalues only, so under the three-moment law it gives no kurtosis)
+    trace_cube = (
+        float(np.sum(np.asarray(sums.spectrum, dtype=np.float64) ** 3))
+        if sums.trace_cube is None and sums.spectrum is not None
+        else sums.trace_cube
+    )
+    fourth = (
+        float(np.sum(np.asarray(sums.spectrum, dtype=np.float64) ** 4))
+        if sums.fourth is None and sums.spectrum is not None
+        else sums.fourth
+    )
+    skew = _law_skew(trace_cube, sums.sq_sum)
     out.update(
-        p_three_moment=_law_p_value(
-            "three_moment", z, sq_sum=sums.sq_sum, trace_cube=sums.trace_cube
-        ),
+        p_three_moment=_law_p_value("three_moment", z, sq_sum=sums.sq_sum, trace_cube=trace_cube),
         skew=skew,
-        kurtosis=12.0 * sums.fourth / sums.sq_sum**2,
+        kurtosis=None if fourth is None else 12.0 * fourth / sums.sq_sum**2,
         d_eff=8.0 / skew**2,
     )
     if law == "three_moment":
