@@ -4,12 +4,14 @@ For each size in `--n`, two samples of that many standard normal points in `--di
 are drawn; the second one is shifted by 0.1 along every coordinate. The script times
 `energy_distance`, one call of `energynd2s` with `--permutations` relabellings and one of
 `energy_null` with `--law`; with `--chunk` the chunked test on sub-samples of `--chunk` points
-(`--chunk-iter` draws) instead of the three. With `--jax` (or `--jax-only`) it also times the
-jax backend on `--device`: the same calls, and with the test on the whole samples its
-closed-form p-value, each also with every size in `--batch-size` when it is given. With
-`--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
+(`--chunk-iter` draws) instead of the three. With `--batch-size N ...` every size is a row of
+its own next to the default, for `energynd2s` and `energy_null` (the latter under every law but
+the quadratic one, which needs the whole matrix). With `--jax` (or `--jax-only`) it also times
+the jax backend on `--device`: the same calls with `energynd2s_jax` and `energy_null_jax`.
+With `--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
 whole-sample mode and for `energynd2s_jax` in chunked mode; `--work-cap` and
-`--inversion-bytes` adjust the quadratic-law Imhof inversion when `--law quadratic` is timed.
+`--inversion-bytes MIB ...` adjust the quadratic-law Imhof inversion when `--law quadratic` is
+timed, every inversion budget a row of its own.
 """
 
 from __future__ import annotations
@@ -54,18 +56,25 @@ def per_call_ms(
     return min(times), statistics.median(times)
 
 
-def quadratic_budgets(args: argparse.Namespace) -> tuple[dict[str, int | None], str]:
-    """Return the quadratic-law budget kwargs and label suffix requested on the CLI."""
-    kwargs: dict[str, int | None] = {}
-    parts = []
-    if args.work_cap is not _UNGIVEN:
-        kwargs["work_cap"] = args.work_cap
-        cap = "none" if args.work_cap is None else str(args.work_cap)
-        parts.append(f"work_cap={cap}")
-    if args.inversion_bytes is not None:
-        kwargs["inversion_bytes"] = args.inversion_bytes * 2**20
-        parts.append(f"inversion_bytes={args.inversion_bytes} MiB")
-    return kwargs, (f" {' '.join(parts)}" if parts else "")
+def quadratic_budgets(args: argparse.Namespace) -> list[tuple[dict[str, int | None], str]]:
+    """Return the quadratic-law budget kwargs and label suffix of every setting of the CLI:
+    one per `--inversion-bytes` value when it is given, the default setting alone without
+    it; each carries `--work-cap` when it is given."""
+    cap = "none" if args.work_cap is None else str(args.work_cap)
+    settings = []
+    for mib in args.inversion_bytes or [None]:
+        kwargs: dict[str, int | None] = {}
+        if args.work_cap is not _UNGIVEN:
+            kwargs["work_cap"] = args.work_cap
+        if mib is not None:
+            kwargs["inversion_bytes"] = mib * 2**20
+        parts = []
+        if args.work_cap is not _UNGIVEN:
+            parts.append(f"work_cap={cap}")
+        if mib is not None:
+            parts.append(f"inversion_bytes={mib} MiB")
+        settings.append((kwargs, f" {' '.join(parts)}" if parts else ""))
+    return settings
 
 
 def cpu_measurements(
@@ -88,22 +97,33 @@ def cpu_measurements(
     rows: list[tuple[str, Callable[[], object]]] = [
         ("energy_distance", lambda: energy_distance(x1, x2))
     ]
-    for mib in args.block_bytes or [None]:
-        kwargs = {} if mib is None else {"block_bytes": mib * 2**20}
-        suffix = "" if mib is None else f" block_bytes={mib} MiB"
-        rows.append(
-            (
-                f"energynd2s permutations={args.permutations}{suffix}",
-                lambda kw=kwargs: energynd2s(x1, x2, permutations=args.permutations, **kw),
+    for batch_size in [None] if not args.batch_size else [None, *args.batch_size]:
+        suffix = "" if batch_size is None else f" batch_size={batch_size}"
+        for mib in args.block_bytes or [None]:
+            kwargs = {} if mib is None else {"block_bytes": mib * 2**20}
+            block_suffix = "" if mib is None else f" block_bytes={mib} MiB"
+            rows.append(
+                (
+                    f"energynd2s permutations={args.permutations}{suffix}{block_suffix}",
+                    lambda size=batch_size, kw=kwargs: energynd2s(
+                        x1, x2, permutations=args.permutations, batch_size=size, **kw
+                    ),
+                )
             )
-        )
-    qf_kwargs, qf_suffix = quadratic_budgets(args)
-    rows.append(
-        (
-            f"energy_null law={args.law}{qf_suffix}",
-            lambda: energy_null(x1, x2, law=args.law, **qf_kwargs),
-        )
-    )
+    for qf_kwargs, qf_suffix in quadratic_budgets(args):
+        for batch_size in [None] if not args.batch_size else [None, *args.batch_size]:
+            if batch_size is not None and args.law == "quadratic":
+                # the quadratic law needs the whole centered matrix: it takes no batch_size
+                continue
+            suffix = "" if batch_size is None else f" batch_size={batch_size}"
+            rows.append(
+                (
+                    f"energy_null law={args.law}{qf_suffix}{suffix}",
+                    lambda kw=qf_kwargs, size=batch_size: energy_null(
+                        x1, x2, law=args.law, batch_size=size, **kw
+                    ),
+                )
+            )
     return rows
 
 
@@ -111,6 +131,7 @@ def jax_measurements(
     args: argparse.Namespace,
     x1: np.ndarray,
     x2: np.ndarray,
+    energy_null_jax: Callable[..., object],
     energynd2s_jax: Callable[..., object],
 ) -> list[tuple[str, Callable[[], object]]]:
     """Return the label and call of every jax-device measurement."""
@@ -135,27 +156,43 @@ def jax_measurements(
             )
         return rows
     rows = []
-    qf_kwargs, qf_suffix = quadratic_budgets(args)
-    blocked = [None] if not args.batch_size else [None, *args.batch_size]
-    for batch_size in blocked:
-        suffix = "" if batch_size is None else f" batch_size={batch_size}"
-        rows.append(
-            (
-                f"energynd2s_jax permutations={args.permutations}{suffix}",
-                lambda size=batch_size: energynd2s_jax(
-                    x1, x2, permutations=args.permutations, seed=0, batch_size=size
-                ),
-            )
-        )
-        if batch_size is None or args.law != "quadratic":
-            rows.append(
-                (
-                    f"energynd2s_jax closed-form ({args.law}){suffix}{qf_suffix}",
-                    lambda size=batch_size: energynd2s_jax(
-                        x1, x2, permutations=None, law=args.law, batch_size=size, **qf_kwargs
-                    ),
+    for qf_kwargs, qf_suffix in quadratic_budgets(args):
+        blocked = [None] if not args.batch_size else [None, *args.batch_size]
+        for batch_size in blocked:
+            suffix = "" if batch_size is None else f" batch_size={batch_size}"
+            if batch_size is None:
+                rows.append(
+                    (
+                        f"energynd2s_jax permutations={args.permutations}{suffix}",
+                        lambda: energynd2s_jax(x1, x2, permutations=args.permutations, seed=0),
+                    )
                 )
-            )
+            else:
+                rows.append(
+                    (
+                        f"energynd2s_jax permutations={args.permutations}{suffix}",
+                        lambda size=batch_size: energynd2s_jax(
+                            x1, x2, permutations=args.permutations, seed=0, batch_size=size
+                        ),
+                    )
+                )
+            if batch_size is None or args.law != "quadratic":
+                rows.append(
+                    (
+                        f"energynd2s_jax closed-form ({args.law}){suffix}{qf_suffix}",
+                        lambda size=batch_size, kw=qf_kwargs: energynd2s_jax(
+                            x1, x2, permutations=None, law=args.law, batch_size=size, **kw
+                        ),
+                    )
+                )
+                rows.append(
+                    (
+                        f"energy_null_jax law={args.law}{suffix}{qf_suffix}",
+                        lambda size=batch_size, kw=qf_kwargs: energy_null_jax(
+                            x1, x2, law=args.law, batch_size=size, **kw
+                        ),
+                    )
+                )
     return rows
 
 
@@ -174,10 +211,8 @@ def int_or_none(text: str) -> int | None:
 
 def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Reject incompatible CLI budget and mode combinations."""
-    if args.batch_size is not None and (not args.jax or args.chunk > 0):
-        parser.error(
-            "--batch-size applies to whole-sample energynd2s_jax: add --jax without --chunk"
-        )
+    if args.batch_size is not None and args.chunk > 0:
+        parser.error("--batch-size walks the pooled distance matrix: leave it out with --chunk")
     if args.block_bytes is not None:
         if args.chunk > 0 and not args.jax:
             parser.error(
@@ -187,7 +222,7 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         if args.chunk == 0 and args.jax_only:
             parser.error(
                 "--block-bytes in whole-sample mode applies to energynd2s (CPU) only; use "
-                "--batch-size for energynd2s_jax"
+                "--batch-size for the pooled distance matrix"
             )
     if (args.work_cap is not _UNGIVEN or args.inversion_bytes is not None) and (
         args.chunk > 0 or args.law != "quadratic"
@@ -221,7 +256,8 @@ def parse_args() -> argparse.Namespace:
         nargs="+",
         default=None,
         metavar="N",
-        help="with --jax, row-block sizes of the pooled distance matrix",
+        help="row-block sizes of the pooled distance matrix, each a row of its own on the CPU "
+        "whole-sample test and energy_null, and on the jax backend",
     )
     parser.add_argument(
         "--block-bytes",
@@ -242,9 +278,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--inversion-bytes",
         type=positive_int,
+        nargs="+",
         default=None,
         metavar="MIB",
-        help="chunk byte budget in MiB for Imhof inversion under --law quadratic",
+        help="chunk byte budgets in MiB for Imhof inversion under --law quadratic, each a row "
+        "of its own",
     )
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
     parser.add_argument("--jax-only", action="store_true", help="time the jax backend only")
@@ -264,7 +302,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     """Run the timing for every requested sample size."""
     args = parse_args()
-    energynd2s_jax = None
+    jax_tests = None
     if args.jax:
         if args.device is not None:
             # "gpu" leaves the choice of the GPU backend to jax: a named list of platforms
@@ -276,13 +314,13 @@ def main() -> None:
         if args.device == "gpu" and devices[0].platform == "cpu":
             sys.exit(f"--device gpu needs a GPU device; the devices of jax are {devices}")
         print(f"jax devices: {devices}", flush=True)
-        energynd2s_jax = energy_jax.energynd2s_jax
+        jax_tests = (energy_jax.energy_null_jax, energy_jax.energynd2s_jax)
 
     for n in args.n:
         x1, x2 = samples(n, args.dims, args.seed)
         rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
-        if energynd2s_jax is not None:
-            rows += jax_measurements(args, x1, x2, energynd2s_jax)
+        if jax_tests is not None:
+            rows += jax_measurements(args, x1, x2, *jax_tests)
         width = max(48, max((len(label) for label, _ in rows), default=0))
         for label, func in rows:
             smallest, median = per_call_ms(func, args.repeats)
