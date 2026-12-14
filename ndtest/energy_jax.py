@@ -32,7 +32,11 @@ from ndtest.energy import (
     _resolve_scale,
     _warn_if_flag_cannot_fire,
 )
-from ndtest.permutation import _check_optional_positive_int, _fresh_seed
+from ndtest.permutation import (
+    _check_optional_nonnegative_int,
+    _check_optional_positive_int,
+    _fresh_seed,
+)
 from ndtest.permutation_jax import _permutation_rows
 
 __all__ = ["energy_distance_jax", "energynd2s_jax"]
@@ -59,18 +63,42 @@ def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
     return jnp.sqrt(jnp.maximum(_jax_cdist_sq(x, y), 0.0))
 
 
-def energy_distance_jax(x1: jax.Array, x2: jax.Array) -> jax.Array:
+def _as_jax_energy_samples(
+    x1: ArrayLike, x2: ArrayLike, *, check_finite: bool = True
+) -> tuple[jax.Array, jax.Array]:
+    """Validate and convert two energy-test samples to 2D floating jax arrays."""
+    x1 = _as_jax_float(x1)
+    x2 = _as_jax_float(x2)
+    if x1.ndim != 2 or x2.ndim != 2:
+        raise ValueError(f"x1 and x2 must be 2D (N, D), not {x1.shape} and {x2.shape}")
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    if x1.shape[0] == 0 or x2.shape[0] == 0:
+        raise ValueError("both samples must be non-empty")
+    if check_finite and not (
+        np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))
+    ):
+        raise ValueError("Input contains NaN or Inf")
+    return x1, x2
+
+
+def energy_distance_jax(x1: ArrayLike, x2: ArrayLike) -> jax.Array:
     """V-statistic energy distance ``2 E||x1 - x2|| - E||x1 - x1'|| - E||x2 - x2'||`` between
     samples ``x1`` of shape ``(N, D)`` and ``x2`` of shape ``(M, D)``, the statistic of
     :func:`ndtest.energy.energynd2s`.
 
     The zero distances on the diagonal make a gradient with respect to the sample values
     infinite: the statistic is for a test, not for a fit.
+
+    Raises
+    ------
+    ValueError
+        If a sample is not two-dimensional, the two samples have different numbers of
+        features, or a sample is empty.
     """
-    if x1.shape[1:] != x2.shape[1:]:
-        raise ValueError(
-            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
-        )
+    x1, x2 = _as_jax_energy_samples(x1, x2, check_finite=False)
     d_xx = _jax_cdist(x1, x1)
     d_yy = _jax_cdist(x2, x2)
     d_xy = _jax_cdist(x1, x2)
@@ -299,6 +327,9 @@ def _energy_null_jax(
     """The statistic and the closed-form p-value of `law` on the device: the device gives
     the sums of the centered matrix, the host turns them into the exact mean and standard
     deviation, the standardized statistic and the p-value, in float64."""
+    n = x1.shape[0] + x2.shape[0]
+    if n < 4:
+        raise ValueError(f"the closed-form null needs at least 4 pooled points, not {n}")
     out = np.asarray(
         _energy_null_jax_kernel(jnp.concatenate([x1, x2]), x1.shape[0], batch_size, law),
         dtype=np.float64,
@@ -558,8 +589,9 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     Raises
     ------
     ValueError
-        If a sample is not two-dimensional, the numbers of features differ, a sample holds
-        a value that is not finite, `scale`, `batch_size`, the chunk options, or the
+        If a sample is not two-dimensional, the numbers of features differ, a sample is
+        empty or holds a value that is not finite, ``permutations`` is negative, not an
+        integer or a boolean, `scale`, `batch_size`, the chunk options, or the
         budget options (`block_bytes`, `work_cap`, `inversion_bytes`) are invalid,
         ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
@@ -568,6 +600,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         `batch_size`, a non-default `block_bytes` outside chunked mode, or a non-default
         `work_cap` / `inversion_bytes` outside ``law='quadratic'``.
     """
+    permutations = _check_optional_nonnegative_int("permutations", permutations)
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
@@ -584,16 +617,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
-    x1 = _as_jax_float(x1)
-    x2 = _as_jax_float(x2)
-    if x1.ndim < 2 or x2.ndim < 2:
-        raise ValueError(f"x1 and x2 must be at least 2D (N, D), not {x1.shape} and {x2.shape}")
-    if x1.shape[1:] != x2.shape[1:]:
-        raise ValueError(
-            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
-        )
-    if not (np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))):
-        raise ValueError("Input contains NaN or Inf")
+    x1, x2 = _as_jax_energy_samples(x1, x2)
     batch_size, chunk_size, chunk_iter = _check_layout(
         batch_size,
         chunk_size,

@@ -79,8 +79,8 @@ def permutation_resolution(
             permutations += 1
         while permutations > 0 and 1 / permutations <= alpha:
             permutations -= 1
-    elif permutations < 0:
-        raise ValueError(f"permutations must be non-negative, not {permutations}")
+    else:
+        permutations = _check_nonnegative_int("permutations", permutations)
     p_min = 1 / (1 + permutations)
     return PermutationResolution(int(permutations), p_min, (2 if two_tailed else 1) * p_min)
 
@@ -129,3 +129,16 @@ def _check_optional_positive_int(name: str, value: int | None) -> int | None:
     """Validate an optional positive integer parameter: None passes, the rest is
     `_check_positive_int`."""
     return None if value is None else _check_positive_int(name, value)
+
+
+def _check_nonnegative_int(name: str, value: object) -> int:
+    """Validate a non-negative integer parameter (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
+        raise ValueError(f"{name} must be a non-negative int, not {value!r}")
+    return int(value)
+
+
+def _check_optional_nonnegative_int(name: str, value: int | None) -> int | None:
+    """Validate an optional non-negative integer parameter: None passes, the rest is
+    `_check_nonnegative_int`."""
+    return None if value is None else _check_nonnegative_int(name, value)

@@ -210,6 +210,12 @@ class TestInputs:
         )
         assert 0 <= statistic <= 1
 
+    def test_invalid_permutations_is_refused(self):
+        x1, x2 = np.zeros((10, 2)), np.ones((10, 2))
+        for bad in (-1, True, False, 1.5, "5"):
+            with pytest.raises(ValueError, match="permutations"):
+                ksnd2s_jax(x1, x2, permutations=bad, seed=0)
+
 
 class TestBlockBudget:
     """Block sizing options (`block_bytes`, `count_entries`, `max_block_rows`) on a jax device."""

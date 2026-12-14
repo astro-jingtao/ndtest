@@ -24,6 +24,7 @@ from scipy.spatial.distance import cdist
 from scipy.stats import chi2
 
 from ndtest.permutation import (
+    _check_optional_nonnegative_int,
     _check_optional_positive_int,
     _check_positive_int,
     _p_value,
@@ -59,6 +60,25 @@ _QF_WORK = 20_000_000
 _INVERSION_BYTES = 160_000_000
 
 
+def _as_energy_samples(
+    x1: ArrayLike, x2: ArrayLike, *, check_finite: bool = True
+) -> tuple[np.ndarray, np.ndarray]:
+    """Validate and convert two energy-test samples to 2D float64 arrays."""
+    x1 = np.asarray(x1, dtype=float)
+    x2 = np.asarray(x2, dtype=float)
+    if x1.ndim != 2 or x2.ndim != 2:
+        raise ValueError(f"x1 and x2 must be 2D (N, D), not {x1.shape} and {x2.shape}")
+    if x1.shape[1:] != x2.shape[1:]:
+        raise ValueError(
+            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
+        )
+    if len(x1) == 0 or len(x2) == 0:
+        raise ValueError("both samples must be non-empty")
+    if check_finite and not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
+        raise ValueError("Input contains NaN or Inf")
+    return x1, x2
+
+
 def energy_distance(x1: ArrayLike, x2: ArrayLike) -> float:
     """V-statistic energy distance ``2 E||x - y|| - E||x - x'|| - E||y - y'||`` between two
     samples ``x1`` of shape ``(N, D)`` and ``x2`` of shape ``(M, D)``.
@@ -70,14 +90,10 @@ def energy_distance(x1: ArrayLike, x2: ArrayLike) -> float:
     Raises
     ------
     ValueError
-        If the two samples have different numbers of features.
+        If a sample is not two-dimensional, the two samples have different numbers of
+        features, or a sample is empty.
     """
-    x1 = np.asarray(x1, dtype=float)
-    x2 = np.asarray(x2, dtype=float)
-    if x1.shape[1:] != x2.shape[1:]:
-        raise ValueError(
-            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
-        )
+    x1, x2 = _as_energy_samples(x1, x2, check_finite=False)
     z = np.concatenate((x1, x2), axis=0)
     d = cdist(z, z)
     nx = len(x1)
@@ -678,20 +694,9 @@ def _energy_null_core(
     ``law == 'quadratic'`` (None for the other laws)."""
     _check_law(law)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
-    x1 = np.asarray(x1, dtype=float)
-    x2 = np.asarray(x2, dtype=float)
-    if x1.ndim < 2 or x2.ndim < 2:
-        raise ValueError(f"x1 and x2 must be at least 2D (N, D), not {x1.shape} and {x2.shape}")
-    if x1.shape[1:] != x2.shape[1:]:
-        raise ValueError(
-            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
-        )
-    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
-        raise ValueError("Input contains NaN or Inf")
+    x1, x2 = _as_energy_samples(x1, x2)
     nx, ny = len(x1), len(x2)
     n = nx + ny
-    if nx == 0 or ny == 0:
-        raise ValueError("both samples must be non-empty")
     if n < 4:
         raise ValueError(f"the closed-form null needs at least 4 pooled points, not {n}")
     scale = _resolve_scale(scale, x1, x2)
@@ -912,7 +917,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
-        empty or holds a value that is not finite, ``scale``, the chunk options, or the
+        empty or holds a value that is not finite, ``permutations`` is negative, not an
+        integer or a boolean, ``scale``, the chunk options, or the
         budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid,
         ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
@@ -921,6 +927,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         test, or a non-default ``work_cap`` / ``inversion_bytes`` outside
         ``law='quadratic'``.
     """
+    permutations = _check_optional_nonnegative_int("permutations", permutations)
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
@@ -936,16 +943,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
-    x1 = np.asarray(x1, dtype=float)
-    x2 = np.asarray(x2, dtype=float)
-    if x1.ndim < 2 or x2.ndim < 2:
-        raise ValueError(f"x1 and x2 must be at least 2D (N, D), not {x1.shape} and {x2.shape}")
-    if x1.shape[1:] != x2.shape[1:]:
-        raise ValueError(
-            f"x1 and x2 must have the same feature shape, not {x1.shape} and {x2.shape}"
-        )
-    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
-        raise ValueError("Input contains NaN or Inf")
+    x1, x2 = _as_energy_samples(x1, x2)
     chunk_size, chunk_iter = _check_chunk_options(
         chunk_size, chunk_iter, chunk_unbiased=chunk_unbiased, nx=len(x1), ny=len(x2)
     )

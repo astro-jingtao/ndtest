@@ -68,6 +68,12 @@ class TestEnergyDistance:
     def test_feature_shape_mismatch(self):
         with pytest.raises(ValueError, match="feature shape"):
             energy_distance(np.zeros((10, 2)), np.zeros((10, 3)))
+        with pytest.raises(ValueError, match="2D"):
+            energy_distance(np.zeros(10), np.zeros(10))
+        with pytest.raises(ValueError, match="2D"):
+            energy_distance(np.zeros((4, 2, 2)), np.zeros((4, 2, 2)))
+        with pytest.raises(ValueError, match="non-empty"):
+            energy_distance(np.zeros((0, 2)), np.zeros((4, 2)))
 
 
 class TestEnergyTest:
@@ -111,12 +117,27 @@ class TestEnergyTest:
         assert 0.01 <= rate <= 0.10
 
     def test_input_validation(self):
-        with pytest.raises(ValueError, match="at least 2D"):
+        with pytest.raises(ValueError, match="2D"):
             energynd2s(np.zeros(10), np.zeros((10, 2)))
+        with pytest.raises(ValueError, match="2D"):
+            energynd2s(np.zeros((4, 2, 2)), np.zeros((4, 2, 2)))
         with pytest.raises(ValueError, match="feature shape"):
             energynd2s(np.zeros((10, 2)), np.zeros((10, 3)))
+        with pytest.raises(ValueError, match="non-empty"):
+            energynd2s(np.zeros((0, 2)), np.zeros((10, 2)), permutations=5)
         with pytest.raises(ValueError, match="NaN or Inf"):
             energynd2s(np.full((10, 2), np.nan), np.zeros((10, 2)))
+        for bad in (-1, True, False, 1.5, "10"):
+            with pytest.raises(ValueError, match="permutations"):
+                energynd2s(np.zeros((10, 2)), np.ones((10, 2)), permutations=bad)
+
+    def test_zero_permutations_returns_statistic_and_unit_p(self, energy_samples):
+        x1, x2 = energy_samples(n_x=40, n_y=40, shift=0.3)
+        stat, p = energynd2s(x1, x2, permutations=0, rng=0)
+        assert stat == pytest.approx(energy_distance(x1, x2), rel=1e-12)
+        assert p == 1.0
+        _, p_chunk = energynd2s(x1, x2, permutations=0, rng=0, chunk_size=20, chunk_iter=2)
+        assert p_chunk == 1.0
 
     def test_masked_stats_match_reindexed_block_sums(self, energy_samples):
         # the mask quadratic form and the block sums of the re-indexed matrix
@@ -673,8 +694,10 @@ class TestEnergyNull:
             energy_null(x1[:2], x2[:1])
         with pytest.raises(ValueError, match="no spread"):
             energy_null(np.zeros((5, 2)), np.zeros((5, 2)))
-        with pytest.raises(ValueError, match="at least 2D"):
+        with pytest.raises(ValueError, match="2D"):
             energy_null(x1.ravel(), x2.ravel())
+        with pytest.raises(ValueError, match="2D"):
+            energy_null(np.zeros((4, 2, 2)), np.zeros((4, 2, 2)))
         with pytest.raises(ValueError, match="same feature shape"):
             energy_null(x1, np.c_[x2, x2[:, 0]])
         x1_nan = x1.copy()

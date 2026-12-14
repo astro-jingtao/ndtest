@@ -5,6 +5,8 @@ import pytest
 
 from ndtest.permutation import (
     PermutationResolution,
+    _check_nonnegative_int,
+    _check_optional_nonnegative_int,
     _check_optional_positive_int,
     _check_positive_int,
     _fresh_seed,
@@ -68,8 +70,9 @@ class TestPermutationResolution:
             permutation_resolution(alpha=1.0)
         with pytest.raises(ValueError, match="alpha"):
             permutation_resolution(alpha=0.0)
-        with pytest.raises(ValueError, match="non-negative"):
-            permutation_resolution(permutations=-1)
+        for bad in (-1, True, False, 1.5, "10"):
+            with pytest.raises(ValueError, match="non-negative"):
+                permutation_resolution(permutations=bad)
 
     def test_keyword_only(self):
         with pytest.raises(TypeError, match="positional"):
@@ -128,6 +131,10 @@ class TestPositiveIntValidation:
         assert type(_check_positive_int("limit", np.int64(8))) is int
         assert _check_optional_positive_int("limit", None) is None
         assert _check_optional_positive_int("limit", np.int32(4)) == 4
+        assert _check_nonnegative_int("count", 0) == 0
+        assert type(_check_nonnegative_int("count", np.int64(5))) is int
+        assert _check_optional_nonnegative_int("count", None) is None
+        assert _check_optional_nonnegative_int("count", np.int32(0)) == 0
 
     def test_refuses_non_positive_booleans_and_non_ints(self):
         for bad in (None, 0, -3, True, False, 1.5, "8"):
@@ -136,3 +143,9 @@ class TestPositiveIntValidation:
         for bad in (0, -3, True, False, 1.5, "8"):
             with pytest.raises(ValueError, match="limit"):
                 _check_optional_positive_int("limit", bad)
+        for bad in (None, -1, True, False, 1.5, "8"):
+            with pytest.raises(ValueError, match="count"):
+                _check_nonnegative_int("count", bad)
+        for bad in (-1, True, False, 1.5, "8"):
+            with pytest.raises(ValueError, match="count"):
+                _check_optional_nonnegative_int("count", bad)

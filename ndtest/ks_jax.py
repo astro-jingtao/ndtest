@@ -15,6 +15,7 @@ from ndtest.ks import (
     _ranks,
 )
 from ndtest.permutation import (
+    _check_optional_nonnegative_int,
     _check_optional_positive_int,
     _check_positive_int,
     _fresh_seed,
@@ -115,9 +116,11 @@ def ksnd2s_jax(
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
         empty or holds a value that is not finite, `permutations` is None for a number
-        of dimensions other than two, `block_bytes` is None, or any of `block_bytes`,
-        `count_entries`, `max_block_rows` is not a positive integer.
+        of dimensions other than two or is negative, not an integer or a boolean,
+        `block_bytes` is None, or any of `block_bytes`, `count_entries`, `max_block_rows`
+        is not a positive integer.
     """
+    permutations = _check_optional_nonnegative_int("permutations", permutations)
     block_bytes = _check_positive_int("block_bytes", block_bytes)
     count_entries = _check_optional_positive_int("count_entries", count_entries)
     max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)

@@ -21,7 +21,12 @@ from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
 from ndtest.maxdist import ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
-from ndtest.permutation import _check_optional_positive_int, _p_value, _relabellings
+from ndtest.permutation import (
+    _check_optional_nonnegative_int,
+    _check_optional_positive_int,
+    _p_value,
+    _relabellings,
+)
 
 __all__ = ["ks2d2s", "ksnd2s"]
 
@@ -122,6 +127,13 @@ def ks2d2s(
     p : float
         Two-tailed p-value.
 
+    Raises
+    ------
+    ValueError
+        If a coordinate is not one-dimensional, a coordinate of a sample has another length
+        than its x coordinates, a sample is empty or holds a value that is not finite, or
+        `permutations` is negative, not an integer or a boolean.
+
     Notes
     -----
     This is the two-sided K-S test. With `permutations=None` the p-value is
@@ -146,14 +158,21 @@ def ks2d2s(
     Phipson, B. and Smyth, G.K. 2010, Permutation P-values Should Never Be Zero: Calculating Exact P-values When Permutations Are Drawn Randomly, Statistical Applications in Genetics and Molecular Biology, 9, Article 39
 
     """
+    permutations = _check_optional_nonnegative_int("permutations", permutations)
     x1 = np.asarray(x1)
     y1 = np.asarray(y1)
     x2 = np.asarray(x2)
     y2 = np.asarray(y2)
 
+    if any(arr.ndim != 1 for arr in (x1, y1, x2, y2)):
+        raise ValueError("x1, y1, x2 and y2 must be one-dimensional arrays")
     assert len(x1) == len(y1)
     assert len(x2) == len(y2)
     n1, n2 = len(x1), len(x2)
+    if n1 == 0 or n2 == 0:
+        raise ValueError("both samples must be non-empty")
+    if not all(np.all(np.isfinite(arr)) for arr in (x1, y1, x2, y2)):
+        raise ValueError("Input contains NaN or Inf")
     D = avgmaxdist(x1, y1, x2, y2)
 
     if permutations is None:
@@ -255,17 +274,19 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
-        empty or holds a value that is not finite, `permutations` is None for a number of
-        dimensions other than two, `n_jobs` is 0, `method` is not one of `'auto'`,
-        `'kernel'`, `'matmul'`, `method='kernel'` is requested outside two, three and four
-        dimensions, or any of `block_bytes`, `count_entries`, `max_block_rows` is not a
-        positive integer (or is passed together with `method='kernel'`).
+        empty or holds a value that is not finite, `permutations` is negative, not an integer
+        or a boolean, `permutations` is None for a number of dimensions other than two,
+        `n_jobs` is 0, `method` is not one of `'auto'`, `'kernel'`, `'matmul'`,
+        `method='kernel'` is requested outside two, three and four dimensions, or any of
+        `block_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
+        passed together with `method='kernel'`).
 
     References
     ----------
     Fasano, G. and Franceschini, A. 1987, A Multidimensional Version of the Kolmogorov-Smirnov Test, MNRAS, 225, 155-170
 
     """
+    permutations = _check_optional_nonnegative_int("permutations", permutations)
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
     block_bytes = _check_optional_positive_int("block_bytes", block_bytes)

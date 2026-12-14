@@ -948,6 +948,19 @@ class TestInputs:
         with pytest.raises(AssertionError):
             ks2d2s([1, 2], [1, 2, 3], [1, 2], [1, 2])
 
+    def test_ks2d2s_rejects_empty_non_finite_non_1d_and_bad_permutations(self):
+        with pytest.raises(ValueError, match="one-dimensional"):
+            ks2d2s(np.zeros((2, 2)), np.zeros((2, 2)), np.zeros((2, 2)), np.zeros((2, 2)))
+        with pytest.raises(ValueError, match="non-empty"):
+            ks2d2s([], [], [1.0, 2.0], [1.0, 2.0])
+        with pytest.raises(ValueError, match="NaN or Inf"):
+            ks2d2s([0.0, np.nan], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+        for bad in (-1, True, False, 1.5, "5"):
+            with pytest.raises(ValueError, match="permutations"):
+                ks2d2s([0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], permutations=bad)
+            with pytest.raises(ValueError, match="permutations"):
+                ksnd2s(np.zeros((4, 3)), np.ones((4, 3)), permutations=bad)
+
 
 class TestExactValues:
     """Exact double-precision values of the statistic for fixed inputs.

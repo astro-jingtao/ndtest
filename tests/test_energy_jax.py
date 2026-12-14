@@ -76,9 +76,25 @@ class TestEnergyDistance:
         )
         assert e == pytest.approx(0.0, abs=1e-4)
 
+    def test_lists_and_jit_are_accepted(self):
+        dist = float(energy_distance_jax([[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]]))
+        assert dist == pytest.approx(
+            energy_distance([[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]]), rel=RTOL_JAX
+        )
+        jitted = jax.jit(energy_distance_jax)(
+            jnp.asarray([[0.0, 0.0], [1.0, 1.0]]), jnp.asarray([[0.5, 0.5], [2.0, 2.0]])
+        )
+        assert float(jitted) == pytest.approx(dist, rel=1e-6)
+
     def test_feature_shape_mismatch(self):
         with pytest.raises(ValueError, match="feature shape"):
             energy_distance_jax(jnp.zeros((10, 2)), jnp.zeros((10, 3)))
+        with pytest.raises(ValueError, match="2D"):
+            energy_distance_jax(jnp.zeros(10), jnp.zeros(10))
+        with pytest.raises(ValueError, match="2D"):
+            energy_distance_jax(jnp.zeros((4, 2, 2)), jnp.zeros((4, 2, 2)))
+        with pytest.raises(ValueError, match="non-empty"):
+            energy_distance_jax(jnp.zeros((0, 2)), jnp.zeros((4, 2)))
 
 
 class TestFloat64Route:
@@ -239,14 +255,31 @@ class TestEnergyTestJax:
 
     def test_input_validation(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
-        with pytest.raises(ValueError, match="at least 2D"):
+        with pytest.raises(ValueError, match="2D"):
             energynd2s_jax(np.zeros(10), np.zeros((10, 2)), seed=0)
+        with pytest.raises(ValueError, match="2D"):
+            energynd2s_jax(np.zeros((4, 2, 2)), np.zeros((4, 2, 2)), seed=0)
         with pytest.raises(ValueError, match="feature shape"):
             energynd2s_jax(np.zeros((10, 2)), np.zeros((10, 3)), seed=0)
+        with pytest.raises(ValueError, match="non-empty"):
+            energynd2s_jax(np.zeros((0, 2)), x2, permutations=5, seed=0)
         x1_nan = x1.copy()
         x1_nan[0, 0] = np.nan
         with pytest.raises(ValueError, match="NaN or Inf"):
             energynd2s_jax(x1_nan, x2, seed=0)
+        for bad in (-1, True, False, 1.5, "10"):
+            with pytest.raises(ValueError, match="permutations"):
+                energynd2s_jax(x1, x2, permutations=bad, seed=0)
+
+    def test_zero_permutations_returns_statistic_and_unit_p(self, energy_samples):
+        x1, x2 = energy_samples(n_x=40, n_y=40, shift=0.3)
+        stat, p = energynd2s_jax(x1, x2, permutations=0, seed=0)
+        assert stat == pytest.approx(energy_distance(x1, x2), rel=RTOL_JAX, abs=1e-4)
+        assert p == 1.0
+        _, p_batch = energynd2s_jax(x1, x2, permutations=0, seed=0, batch_size=15)
+        assert p_batch == 1.0
+        _, p_chunk = energynd2s_jax(x1, x2, permutations=0, seed=0, chunk_size=20, chunk_iter=2)
+        assert p_chunk == 1.0
 
     def test_batch_size_must_be_a_positive_int(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
@@ -388,6 +421,11 @@ class TestClosedFormPValue:
     def test_a_pooled_sample_without_spread_is_refused(self):
         with pytest.raises(ValueError, match="no spread"):
             energynd2s_jax(np.zeros((5, 2)), np.zeros((5, 2)), permutations=None)
+
+    def test_fewer_than_four_pooled_points_are_refused(self, energy_samples):
+        x1, x2 = energy_samples(n_x=2, n_y=1)
+        with pytest.raises(ValueError, match="4 pooled"):
+            energynd2s_jax(x1, x2, permutations=None)
 
     def test_the_options_name_no_test(self, energy_samples):
         x1, x2 = energy_samples(n_x=50, n_y=50)
