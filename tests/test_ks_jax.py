@@ -7,7 +7,7 @@ import pytest
 
 jax = pytest.importorskip("jax")
 
-from ndtest.ks import _product_numerators, _ranks, ks2d2s, ksnd2s
+from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
 from ndtest.ks_jax import _BLOCK_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
 from ndtest.permutation_jax import _permutation_rows
@@ -42,7 +42,7 @@ class TestStatistic:
     def test_two_dimensions_are_the_fortran_kernel(self):
         rng = np.random.default_rng(0)
         x1, x2 = two_dimensions(rng, 120, 200, tie=False)
-        D_kernel, p_kernel = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
+        D_kernel, p_kernel = ksnd2s(x1, x2)
         statistic, p = ksnd2s_jax(x1, x2)
         assert statistic == D_kernel
         assert p == p_kernel
@@ -52,7 +52,7 @@ class TestStatistic:
         # the whole numerator once, so the last digit of the two can differ
         rng = np.random.default_rng(1)
         x1, x2 = two_dimensions(rng, 60, 80, tie=True)
-        D_kernel, _ = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
+        D_kernel, _ = ksnd2s(x1, x2)
         statistic, _ = ksnd2s_jax(x1, x2)
         assert round(statistic * 2 * 60 * 80) == round(D_kernel * 2 * 60 * 80)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
@@ -63,7 +63,7 @@ class TestStatistic:
         rng = np.random.default_rng(2)
         x1 = 1e6 + rng.normal(size=(120, 2)) * 1e-3
         x2 = 1e6 + rng.normal(size=(90, 2)) * 1e-3
-        D_kernel, _ = ks2d2s(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
+        D_kernel, _ = ksnd2s(x1, x2)
         statistic, _ = ksnd2s_jax(x1, x2)
         assert round(statistic * 2 * 120 * 90) == round(D_kernel * 2 * 120 * 90)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)

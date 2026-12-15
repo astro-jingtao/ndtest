@@ -8,9 +8,9 @@ Unless stated otherwise, CPU timings are measured on an Intel Xeon Gold 6248 CPU
 
 ### Two dimensions: Fortran kernel and worker backends
 
-`tools/benchmark_ks2d2s.py` times one evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic p-value on two samples of standard normal points (the second with $y = x + \varepsilon$). The times below are the minimum of 7 batches:
+`tools/benchmark_ks.py` times one evaluation of the statistic in one direction and one call of `ksnd2s` in two dimensions with its analytic p-value on two samples of standard normal points (the second with $y = x + \varepsilon$). The times below are the minimum of 7 batches:
 
-| Dimensions | Points per sample | One direction | `ks2d2s` with analytic p-value |
+| Dimensions | Points per sample | One direction | `ksnd2s` with analytic p-value |
 |---|---|---|---|
 | 2 | 1,000 | 0.14 ms | 0.55 ms |
 | 2 | 5,000 | 0.73 ms | 1.8 ms |
@@ -19,7 +19,7 @@ Unless stated otherwise, CPU timings are measured on an Intel Xeon Gold 6248 CPU
 | 2 | 50,000 | 10 ms | 21 ms |
 | 2 | 100,000 | 22 ms | 45 ms |
 
-One direction sorts both samples by $x$, ranks the $y$ coordinates and runs the Fortran kernel, so its time grows as $(n_1 + n_2) \log(n_1 + n_2)$; `ks2d2s` evaluates both directions and averages them. By contrast, forcing the matrix-product route (`ksnd2s(..., method="matmul")`) at 10,000 points per sample takes 1.64 s for the statistic alone and 2.86 s for 100 relabellings, against 3.5 ms and 0.23 s for `ks2d2s`.
+One direction sorts both samples by $x$, ranks the $y$ coordinates and runs the Fortran kernel, so its time grows as $(n_1 + n_2) \log(n_1 + n_2)$; `ksnd2s` in two dimensions evaluates both directions and averages them. By contrast, forcing the matrix-product route (`ksnd2s(..., method="matmul")`) at 10,000 points per sample takes 1.64 s for the statistic alone and 2.86 s for 100 relabellings, against 3.5 ms and 0.23 s for the kernel.
 
 A permutation p-value sorts and ranks the pooled sample once and evaluates the statistic once per direction for every relabelling: serially, 100 relabellings take about 0.23 s at 10,000 points per sample (0.47 s for 200 relabellings) and 1.4 s at 50,000 points per sample. `n_jobs` spreads the relabellings over workers and `backend` chooses the joblib backend (threads by default). First-call times in a process with `permutations=100`:
 
@@ -109,7 +109,7 @@ In the matrix-product route, the pooled points are walked in origin blocks sized
 - On the CPU (`ksnd2s`), `block_bytes=None` keeps a standing budget of 60 MiB per job up to four jobs (capped at about 240 MiB total beyond four jobs), `count_entries=None` caps each int64 count buffer at $2^{19}$ entries (scaling proportionally when `block_bytes` is passed explicitly), and `max_block_rows=None` applies no row cap. Every block reuses the same C-contiguous workspace buffers to avoid per-block allocation and page-fault overhead.
 - On a jax device (`ksnd2s_jax`), the defaults are `block_bytes=2**29` (512 MiB), `count_entries=None` (no count cap), and `max_block_rows=1024`.
 
-On the CPU matrix-product route, the best `block_bytes` moves in opposite directions for a single split (`permutations=0`) and for many splits (`permutations=200`). Measured with `python tools/benchmark_ks2d2s.py --dims D --n 1000 3000 --permutations 200 --method matmul --block-bytes 4 8 16 32 60 128 --repeats 5` in a 20-core job on the CPU above (minima of 5 batches, 1 job; 5-D measured at `n = 1,000`):
+On the CPU matrix-product route, the best `block_bytes` moves in opposite directions for a single split (`permutations=0`) and for many splits (`permutations=200`). Measured with `python tools/benchmark_ks.py --dims D --n 1000 3000 --permutations 200 --method matmul --block-bytes 4 8 16 32 60 128 --repeats 5` in a 20-core job on the CPU above (minima of 5 batches, 1 job; 5-D measured at `n = 1,000`):
 
 | Dimensions | Points per sample | `block_bytes` | Statistic alone ($P = 0$) | 200 relabellings ($P = 200$) |
 |---|---|---|---|---|
@@ -151,7 +151,7 @@ On a Tesla V100 (CUDA 12, jax 0.4.30), actual peak device memory (`device.memory
 - **Block-buffer regime (`_numerators`).** Inside each compiled block, XLA allocates the indicator matrices together with the boolean `below` tensor ($r N d$ bytes, about $11\%$ of the indicator budget in 3-D and $6.7\%$ in 4-D), the int32 `counts`/`orthant` tensors ($2^d r (S + 1) \cdot 4$ bytes, about $1\%$ at $N = 20{,}000, P = 200$ and $36\%$ at $N = 6{,}000, P = 2{,}000$), and 15–70 MiB of XLA/cuBLAS scratch. Where the budget and not the row cap sets the block, the runtime peak stays within $1.02\times$ to $1.21\times$ of a budget of 512 MiB or more and within $1.45\times$ of 256 MiB; at 64 and 128 MiB a constant of 70 to 90 MiB lies on top of the temporaries.
 - **Relabelling-sort floor (`_split_labels`).** Before `_numerators` runs, drawing `permutations` random splits sorts a $(P, N)$ array of 32-bit random keys on the device, peaking at about 44 bytes per $(P, N)$ entry on CUDA: 168 MiB at $N = 20{,}000, P = 200$, 839 MiB at $N = 100{,}000, P = 200$, and 504 MiB at $N = 6{,}000, P = 2{,}000$. Lowering `block_bytes` or `count_entries` below this floor does not reduce the call's peak device memory; it only shrinks the block height and slows the walk.
 
-Measured with `python tools/benchmark_ks2d2s.py --jax-only --device gpu --memory --repeats 5` on a Tesla V100-PCIE-32GB (jax 0.4.30, CUDA 12), in a job of 20 logical processors of the CPU above: every row is the minimum of 5 timed batches in a process of its own, and the peak is that of the calls alone:
+Measured with `python tools/benchmark_ks.py --jax-only --device gpu --memory --repeats 5` on a Tesla V100-PCIE-32GB (jax 0.4.30, CUDA 12), in a job of 20 logical processors of the CPU above: every row is the minimum of 5 timed batches in a process of its own, and the peak is that of the calls alone:
 
 | Dimensions | Pooled points $N$ | Relabellings $P$ | `block_bytes` | `max_block_rows` | `count_entries` | Block rows | XLA temporaries | Peak device memory | Time |
 |---|---|---|---|---|---|---|---|---|---|
@@ -300,9 +300,9 @@ With 200 relabellings a slab is built once and multiplied with 201 mask columns,
 
 Install the package (with `pip install ".[jax]"` for the jax rows) and run the scripts under `tools/`:
 
-- **Kolmogorov–Smirnov, two dimensions:** `python tools/benchmark_ks2d2s.py --n 1000 5000 10000 20000 50000 100000` (add `--generic` to compare against matrix products).
-- **Kolmogorov–Smirnov, workers:** `python tools/benchmark_ks2d2s.py --n 10000 50000 --permutations 100 --n-jobs 2 4` (add `--backend loky` for processes).
-- **Kolmogorov–Smirnov, three and four dimensions:** `python tools/benchmark_ks2d2s.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` (replace `--dims 3` with `--dims 4`; add `--device cpu` or `--device gpu`, `--jax-only`, or `--method kernel matmul` to compare the Fortran kernel against matrix products side by side).
-- **Kolmogorov–Smirnov, block budgets and peak device memory:** `python tools/benchmark_ks2d2s.py --dims 4 --n 10000 50000 --permutations 200 --jax-only --device gpu --block-bytes 256 512 1024 --memory --repeats 5` (add `--max-block-rows none` or `--count-entries N`; omit `--jax-only` and pass `--method matmul` to sweep CPU block budgets).
+- **Kolmogorov–Smirnov, two dimensions:** `python tools/benchmark_ks.py --n 1000 5000 10000 20000 50000 100000` (add `--generic` to compare against matrix products).
+- **Kolmogorov–Smirnov, workers:** `python tools/benchmark_ks.py --n 10000 50000 --permutations 100 --n-jobs 2 4` (add `--backend loky` for processes).
+- **Kolmogorov–Smirnov, three and four dimensions:** `python tools/benchmark_ks.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` (replace `--dims 3` with `--dims 4`; add `--device cpu` or `--device gpu`, `--jax-only`, or `--method kernel matmul` to compare the Fortran kernel against matrix products side by side).
+- **Kolmogorov–Smirnov, block budgets and peak device memory:** `python tools/benchmark_ks.py --dims 4 --n 10000 50000 --permutations 200 --jax-only --device gpu --block-bytes 256 512 1024 --memory --repeats 5` (add `--max-block-rows none` or `--count-entries N`; omit `--jax-only` and pass `--method matmul` to sweep CPU block budgets).
 - **Energy test, whole samples:** `python tools/benchmark_energy.py --n 1000 2000 5000 --permutations 200 --jax --repeats 5` (add `--device cpu` or `--device gpu`, `--jax-only`, `--law rank_one` / `three_moment` / `quadratic`, `--batch-size 1000 2500` for the row-block walk of the distance matrix on the CPU and on the device, `--block-bytes 1 16 64 256` on CPU, or `--work-cap N|none` / `--inversion-bytes 1 4 16 152` under `--law quadratic`).
 - **Energy test, chunked mode:** `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --permutations 200 --jax --repeats 5` (add `--block-bytes 4 16 64 256` with `--jax` or `--jax-only`).

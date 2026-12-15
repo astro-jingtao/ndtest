@@ -8,7 +8,7 @@ This package started from the first project below and follows the second. Both a
 - Copyright: Copyright (c) 2019 syrte
 - License: MIT
 
-The two-dimensional Kolmogorov-Smirnov test of this package started from the Python code of the project: `ks2d2s`, with the analytic approximation of its p-value, and `avgmaxdist`, in `ndtest/ks.py`.
+The two-dimensional Kolmogorov-Smirnov test of this package started from the Python code of the project: `ks2d2s`, with the analytic approximation of its p-value, and `avgmaxdist`. The two-dimensional route of `ksnd2s` and `avgmaxdist` in `ndtest/ks.py` descend from them.
 
 ## pted
 

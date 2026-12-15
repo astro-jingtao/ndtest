@@ -74,7 +74,7 @@ The rejection rate grows with the shift of the distribution function in three of
 
 ### The analytic approximation in two dimensions
 
-The distribution of $D$ under the null hypothesis is unknown. With `permutations=None` `ks2d2s` uses the approximation of Press et al. (2007). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
+The distribution of $D$ under the null hypothesis is unknown. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
 
 $$
 p = Q\left( \frac{D \, n_e}{1 + \rho \, (0.25 - 0.75 / n_e)} \right), \qquad \rho = \sqrt{1 - \tfrac{1}{2} (r_1^2 + r_2^2)},
@@ -108,7 +108,7 @@ Under the null hypothesis the two samples come from one distribution, the pooled
 
 ## 4. How the backends compute
 
-**The Fortran kernel, two dimensions.** `ks2d2s` and `ksnd2s` sort both samples by $x$, rank the $y$ coordinates over the pooled sample, and sweep the points in the order of $x$: the quadrant counts of an origin are the sums of the numbers of points so far in the two halves of the $y$ ranks, which two Fenwick trees keep up to date. One evaluation takes $(n_1 + n_2) \log(n_1 + n_2)$ steps. For a permutation p-value the pooled sample is sorted and ranked once, and a relabelling only splits it.
+**The Fortran kernel, two dimensions.** `ksnd2s` in two dimensions sorts both samples by $x$, ranks the $y$ coordinates over the pooled sample, and sweeps the points in the order of $x$: the quadrant counts of an origin are the sums of the numbers of points so far in the two halves of the $y$ ranks, which two Fenwick trees keep up to date. One evaluation takes $(n_1 + n_2) \log(n_1 + n_2)$ steps. For a permutation p-value the pooled sample is sorted and ranked once, and a relabelling only splits it.
 
 **Matrix products, other dimensions.** `ksnd2s` outside two, three and four dimensions and `ksnd2s_jax` compare every pair of pooled points once, along every coordinate, and keep the comparisons as 0/1 matrices: one for each coordinate and one for each product of coordinates that an orthant needs. The orthant counts of every split, the observed one and every relabelling, are then matrix products of these matrices with the labels of the splits. The time is quadratic in the size of the pooled sample and linear in the number of relabellings, where the kernel's is sub-quadratic and linear.
 

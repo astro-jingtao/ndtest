@@ -1,10 +1,10 @@
 # original version from https://github.com/syrte/ndtest
-"""Two-sample Kolmogorov-Smirnov tests with a Fortran kernel, on the CPU.
+"""Two-sample Kolmogorov-Smirnov tests with Fortran kernels, on the CPU.
 
-- :func:`ks2d2s` is the test in two dimensions: it takes the coordinates of the two samples
-  and computes the statistic with the Fortran kernel.
 - :func:`ksnd2s` is the test in any number of dimensions: it takes the points of the two
-  samples and, in two dimensions, is :func:`ks2d2s`.
+  samples, arrays of shape (n, d). Fortran kernels handle two, three and four dimensions,
+  and in two dimensions `permutations=None` gives the analytic approximation of the p-value.
+- :func:`avgmaxdist` is the statistic of the two-dimensional kernel alone.
 
 :func:`ndtest.ks_jax.ksnd2s_jax` runs the test of any number of dimensions on a jax device;
 :func:`ndtest.permutation.permutation_resolution` states what a number of relabellings can
@@ -28,7 +28,7 @@ from ndtest.permutation import (
     _relabellings,
 )
 
-__all__ = ["ks2d2s", "ksnd2s"]
+__all__ = ["ksnd2s"]
 
 # The origins are walked in blocks. The indicator matrices of a block together hold at most
 # `_INDICATOR_ENTRIES` entries and every array of its orthant counts `_COUNT_ENTRIES`, so the
@@ -74,120 +74,6 @@ def _resolve_method(method: str, dims: int, n: int, permutations: int | None) ->
     return "matmul"
 
 
-def ks2d2s(
-    x1: ArrayLike,
-    y1: ArrayLike,
-    x2: ArrayLike,
-    y2: ArrayLike,
-    *,
-    permutations: int | None = None,
-    n_jobs: int = 1,
-    rng: np.random.Generator | int | None = None,
-    backend: str | None = "threading",
-) -> tuple[np.floating, np.floating]:
-    """Two-dimensional Kolmogorov-Smirnov test on two samples.
-
-    The statistic is the largest absolute difference between the fractions
-    of the two samples in the four quadrants around the points of each
-    sample, averaged over the two samples as origins. Small p-values mean
-    that the two samples are significantly different.
-
-    Parameters
-    ----------
-    x1, y1 : array_like, shape (n1,)
-        Data of sample 1.
-    x2, y2 : array_like, shape (n2,)
-        Data of sample 2. The two samples may have different sizes.
-    permutations : None or int
-        Number of random relabellings of the pooled sample that estimate
-        the p-value; a large number is expected. The p-value is a multiple
-        of `1 / (permutations + 1)` and is never 0. If None, an analytic
-        approximation of the p-value is used.
-    n_jobs : int, optional
-        The number of jobs used for the permutation p-value. If -1, all
-        CPUs are used.
-    rng : `numpy.random.Generator`, optional
-        Pseudorandom number generator for the relabellings. When `rng` is
-        None, a new `numpy.random.Generator` is created using entropy from
-        the operating system. Types other than
-        `numpy.random.Generator` are passed to
-        `numpy.random.default_rng` to instantiate a `Generator`.
-    backend : str, optional
-        The joblib backend that runs the relabellings when `n_jobs` is not
-        1. The default `"threading"` runs them in threads of the calling
-        process, which start no worker processes; the Fortran kernel and
-        the sorting release the GIL, so the threads run at the same time.
-        None leaves the choice to joblib, so a
-        `joblib.parallel_backend` context of the caller applies.
-
-    Returns
-    -------
-    D : float
-        KS statistic.
-    p : float
-        Two-tailed p-value.
-
-    Raises
-    ------
-    ValueError
-        If a coordinate is not one-dimensional, a coordinate of a sample has another length
-        than its x coordinates, a sample is empty or holds a value that is not finite, or
-        `permutations` is negative, not an integer or a boolean.
-
-    Notes
-    -----
-    This is the two-sided K-S test. With `permutations=None` the p-value is
-    an approximation, as the analytic distribution of the statistic is
-    unknown. The approximation is accurate enough when N > ~20 and
-    p-value < ~0.20 or so. When p-value > 0.20, the value may not be
-    accurate, but it certainly implies that the two samples are not
-    significantly different. (cf. Press 2007)
-
-    With `permutations=N`, N random relabellings of the pooled sample split
-    it again into two samples of the sizes n1 and n2. The p-value is
-    `(1 + number of relabellings whose statistic is at least the observed
-    one) / (1 + N)`. Under the null hypothesis the two samples come from
-    one distribution, the pooled sample is exchangeable, and the test is
-    exact at every sample size (Phipson and Smyth 2010).
-
-    References
-    ----------
-    Peacock, J.A. 1983, Two-Dimensional Goodness-of-Fit Testing in Astronomy, MNRAS, 202, 615-627
-    Fasano, G. and Franceschini, A. 1987, A Multidimensional Version of the Kolmogorov-Smirnov Test, MNRAS, 225, 155-170
-    Press, W.H. et al. 2007, Numerical Recipes, section 14.8
-    Phipson, B. and Smyth, G.K. 2010, Permutation P-values Should Never Be Zero: Calculating Exact P-values When Permutations Are Drawn Randomly, Statistical Applications in Genetics and Molecular Biology, 9, Article 39
-
-    """
-    permutations = _check_optional_nonnegative_int("permutations", permutations)
-    x1 = np.asarray(x1)
-    y1 = np.asarray(y1)
-    x2 = np.asarray(x2)
-    y2 = np.asarray(y2)
-
-    if any(arr.ndim != 1 for arr in (x1, y1, x2, y2)):
-        raise ValueError("x1, y1, x2 and y2 must be one-dimensional arrays")
-    assert len(x1) == len(y1)
-    assert len(x2) == len(y2)
-    n1, n2 = len(x1), len(x2)
-    if n1 == 0 or n2 == 0:
-        raise ValueError("both samples must be non-empty")
-    if not all(np.all(np.isfinite(arr)) for arr in (x1, y1, x2, y2)):
-        raise ValueError("Input contains NaN or Inf")
-    D = avgmaxdist(x1, y1, x2, y2)
-
-    if permutations is None:
-        p = _analytic_p_value(x1, y1, x2, y2, D)
-    else:
-        # the statistic is a whole number over 2 n1 n2; comparing those numerators keeps a tie with
-        # the observed statistic a tie in float64
-        pooled = _sorted_pooled(x1, y1, x2, y2)
-        p = _relabelling_p_value(
-            pooled, round(D * 2 * n1 * n2), permutations, n_jobs=n_jobs, rng=rng, backend=backend
-        )
-
-    return D, p
-
-
 def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
     x1: ArrayLike,
     x2: ArrayLike,
@@ -204,23 +90,24 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     """Kolmogorov-Smirnov test on two samples of any number of dimensions.
 
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
-    both samples in each orthant are compared: the statistic of :func:`ks2d2s` in d
-    dimensions. Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and
-    four (`n log^3 n`) dimensions; everywhere else, and in three or four dimensions below their
-    crossover size when relabellings are asked, every pooled point is compared with every other
-    once and the counts of every split are matrix products of the 0/1 comparison matrices with
-    the labels.
+    both samples in each orthant are compared: the statistic is the largest absolute difference
+    between the two fractions, averaged over the two samples as origins, and small p-values mean
+    that the two samples are significantly different. Sub-quadratic Fortran kernels handle two
+    (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions; everywhere else, and in
+    three or four dimensions below their crossover size when relabellings are asked, every pooled
+    point is compared with every other once and the counts of every split are matrix products of
+    the 0/1 comparison matrices with the labels.
 
     Parameters
     ----------
     x1, x2 : array_like, shape (n1, d) and (n2, d)
-        Data of the two samples: points of d dimensions. The two samples may have different
-        sizes.
+        Data of the two samples: points of d dimensions, one row per point; in two dimensions
+        the columns are the x and y coordinates. The two samples may have different sizes.
     permutations : None or int
-        Number of random relabellings of the pooled sample that estimate the p-value, as in
-        :func:`ks2d2s`: the p-value is a multiple of `1 / (permutations + 1)` and is never 0.
-        0 returns the statistic with a p-value of 1. If None, the analytic approximation is
-        used, which exists for two dimensions only.
+        Number of random relabellings of the pooled sample that estimate the p-value: the
+        p-value is a multiple of `1 / (permutations + 1)` and is never 0. 0 returns the
+        statistic with a p-value of 1. If None, the analytic approximation is used, which
+        exists for two dimensions only.
     n_jobs : int, optional
         The number of jobs. With the kernels each job runs relabellings; with the matrix
         products each job walks a contiguous range of the pooled points, for the observed
@@ -229,7 +116,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
         takes one: a seed or a generator.
     backend : str, optional
-        The joblib backend that runs the jobs when `n_jobs` is not 1, as in :func:`ks2d2s`.
+        The joblib backend that runs the jobs when `n_jobs` is not 1. The default `"threading"`
+        runs them in threads of the calling process, which start no worker processes; the
+        Fortran kernels release the GIL, so the threads run at the same time. None leaves the
+        choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
     method : {'auto', 'kernel', 'matmul'}, optional
         Route that computes the statistic. `"auto"` (the default) uses the Fortran kernel in
         two dimensions, in three dimensions when the pooled sample holds at least 8,192 points
@@ -270,6 +160,17 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     the pooled sample. The origins are walked in blocks, so the memory of the matrix-product
     route is that of one block per job whatever the sample.
 
+    With `permutations=N`, N random relabellings of the pooled sample split it again into two
+    samples of the sizes n1 and n2. The p-value is `(1 + number of relabellings whose statistic
+    is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come
+    from one distribution, the pooled sample is exchangeable, and the test is exact at every
+    sample size (Phipson and Smyth 2010).
+
+    With `permutations=None` the p-value is the approximation of Press et al. (2007) in two
+    dimensions: the distribution of the statistic under the null hypothesis is unknown, and the
+    approximation is accurate enough when N > ~20 and the p-value is below ~0.20; a larger
+    p-value shows that the two samples are not significantly different and little more.
+
     Raises
     ------
     ValueError
@@ -283,7 +184,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
 
     References
     ----------
+    Peacock, J.A. 1983, Two-Dimensional Goodness-of-Fit Testing in Astronomy, MNRAS, 202, 615-627
     Fasano, G. and Franceschini, A. 1987, A Multidimensional Version of the Kolmogorov-Smirnov Test, MNRAS, 225, 155-170
+    Press, W.H. et al. 2007, Numerical Recipes, section 14.8
+    Phipson, B. and Smyth, G.K. 2010, Permutation P-values Should Never Be Zero: Calculating Exact P-values When Permutations Are Drawn Randomly, Statistical Applications in Genetics and Molecular Biology, 9, Article 39
 
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
@@ -670,7 +574,8 @@ def _split_labels(
 
     A relabelling is one row of `_relabellings`, whose first n1 entries name the pooled
     points of the first sample, counted from the first point of the first sample given;
-    `ks2d2s` draws its relabellings from the same function, in the same order.
+    the two-dimensional kernel route draws its relabellings from the same function, in the
+    same order.
     """
     observed = np.zeros((1, n1 + n2), dtype=np.int64)
     observed[0, :n1] = 1

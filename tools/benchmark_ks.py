@@ -3,8 +3,8 @@
 For each size in `--n`, two samples of that many points in `--dims` dimensions are drawn.
 Sample 1 has independent standard normal coordinates and in sample 2 the last coordinate is
 the sum of the first and standard normal noise. In two dimensions the script times one
-evaluation of the statistic in one direction and one call of `ks2d2s` with its analytic
-p-value; in another number of dimensions one call of `ksnd2s` that returns the statistic
+evaluation of the statistic in one direction and one call of `ksnd2s` with its analytic
+p-value; in every number of dimensions one call of `ksnd2s` that returns the statistic
 alone. With `--permutations N` also one call with the permutation p-value of N relabellings,
 with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the same
 calls on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
@@ -32,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from ndtest.ks import ks2d2s, ksnd2s, maxdist_wrapper
+from ndtest.ks import ksnd2s, maxdist_wrapper
 
 _ROUTES = {"kernel": "Fortran kernel", "matmul": "matrix products"}
 _JAX_ROWS = ("statistic", "permutations")
@@ -136,24 +136,11 @@ def cpu_measurements(
         coordinates = x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1]
         rows += [
             Row("one direction", lambda: maxdist_wrapper(*coordinates)),
-            Row("ks2d2s", lambda: ks2d2s(*coordinates)),
+            Row("ksnd2s, analytic p-value", lambda: ksnd2s(x1, x2)),
         ]
-        if args.permutations > 0:
-            rows += relabelling_rows(
-                args,
-                "ks2d2s",
-                lambda permutations, n_jobs: ks2d2s(
-                    *coordinates,
-                    permutations=permutations,
-                    n_jobs=n_jobs,
-                    backend=args.backend,
-                ),
-            )
     for method in args.method:
-        # in two dimensions ks2d2s is the route that `auto` takes, timed above
-        if method != "auto" or args.dims != 2:
-            for limits in settings:
-                rows += route_rows(args, x1, x2, method, limits)
+        for limits in settings:
+            rows += route_rows(args, x1, x2, method, limits)
     return rows
 
 
@@ -366,7 +353,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--generic",
         action="store_true",
-        help="in two dimensions, also the matrix products of ksnd2s without its special case",
+        help="in two dimensions, also the matrix products of ksnd2s",
     )
     parser.add_argument(
         "--block-bytes",

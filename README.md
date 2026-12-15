@@ -4,28 +4,26 @@ ndtest holds two tests of whether two samples of points come from one distributi
 
 | Test | CPU | jax device |
 |---|---|---|
-| Kolmogorov–Smirnov | `ks2d2s` in two dimensions, `ksnd2s` in any number | `ksnd2s_jax` |
+| Kolmogorov–Smirnov | `ksnd2s` | `ksnd2s_jax` |
 | Energy | `energynd2s` | `energynd2s_jax` |
 
-Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `N` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (N + 1)` and it is never 0. Two modes give another p-value: `ks2d2s` without `permutations` uses an analytic approximation, and the energy tests without `permutations` the closed-form approximation of the null that their section describes. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
+Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `N` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (N + 1)` and it is never 0. Two modes give another p-value: `ksnd2s` in two dimensions without `permutations` uses an analytic approximation, and the energy tests without `permutations` the closed-form approximation of the null that their section describes. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
 
 ## Kolmogorov–Smirnov test
 
-`ks2d2s` is the test in two dimensions, with the Fortran kernel:
+`ksnd2s` runs the test in any number of dimensions; in two dimensions the Fortran kernel computes the statistic:
 
 ```python
 import numpy as np
-from ndtest.ks import ks2d2s
+from ndtest.ks import ksnd2s
 
 rng = np.random.default_rng(0)
-x1, y1 = rng.normal(size=(2, 1000))
-x2, y2 = rng.normal(size=(2, 1000))
-D, p = ks2d2s(x1, y1, x2, y2)
+x1 = rng.normal(size=(1000, 2))
+x2 = rng.normal(size=(1000, 2))
+D, p = ksnd2s(x1, x2)
 ```
 
-It takes the coordinates of the two samples and returns the statistic `D`, computed in double precision, and the two-tailed p-value `p`. The coordinates are one-dimensional array-likes of equal length within each sample, and the two samples may have different sizes. `permutations=N` selects the permutation p-value with `N` relabellings. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs) and `backend` the joblib backend that runs them, threads by default (see [Performance](docs/performance.md)). All four are keyword arguments.
-
-`ksnd2s` runs the test in any number of dimensions:
+Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the analytic approximation of the p-value, which exists for two dimensions only; `permutations=N` selects the permutation p-value with `N` relabellings, and `permutations=0` returns the statistic with a p-value of 1:
 
 ```python
 import numpy as np
@@ -37,9 +35,9 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p = ksnd2s(x1, x2, permutations=200, rng=0)
 ```
 
-Each sample is an array of shape (n, d), one row per point. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic of `ks2d2s` in d dimensions. In two dimensions `ksnd2s` calls the Fortran kernel by default and returns what `ks2d2s` returns. `permutations=None` is the analytic approximation, which exists for two dimensions only, and `permutations=0` returns the statistic with a p-value of 1. `n_jobs`, `rng` and `backend` are those of `ks2d2s`: with the kernels of three and four dimensions the jobs share the ranked plan and take the relabellings, and where the matrix products compute the statistic `n_jobs` splits the points into contiguous ranges over the jobs. Under `method="auto"`, three and four dimensions switch between the sub-quadratic Fortran kernels and matrix products by sample size; `method` (`"auto"`, `"kernel"` or `"matmul"`) lets a caller choose the route explicitly (`"kernel"` is available in two, three and four dimensions), and `block_bytes`, `count_entries` and `max_block_rows` adjust the memory and row limits of each origin block on the matrix-product route. In five or more dimensions the time grows with the square of the size of the pooled sample, and `ksnd2s_jax` is the faster choice for large samples there (see [docs/performance.md](docs/performance.md)).
+Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions; in five or more dimensions every pair of pooled points is compared once, so the time grows with the square of the size of the pooled sample, and `ksnd2s_jax` is the faster choice for large samples there. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs) and `backend` the joblib backend that runs them, threads by default: with the kernels the jobs share the ranked plan and take the relabellings, and where the matrix products compute the statistic `n_jobs` splits the points into contiguous ranges over the jobs. Under `method="auto"`, three and four dimensions switch between the sub-quadratic Fortran kernels and matrix products by sample size; `method` (`"auto"`, `"kernel"` or `"matmul"`) lets a caller choose the route explicitly (`"kernel"` is available in two, three and four dimensions), and `block_bytes`, `count_entries` and `max_block_rows` adjust the memory and row limits of each origin block on the matrix-product route (see [Performance](docs/performance.md)).
 
-`ksnd2s_jax` computes the test of `ksnd2s` on a jax device:
+`ksnd2s_jax` computes the test on a jax device:
 
 ```python
 import numpy as np
@@ -135,7 +133,7 @@ On Windows a [MinGW-w64](https://www.mingw-w64.org/) toolchain provides both the
 
 ## Performance
 
-In two, three and four dimensions `ks2d2s` and `ksnd2s` run sub-quadratic Fortran kernels (n log n, n log² n and n log³ n) that release the GIL, so the relabellings of `n_jobs` threads run at the same time and start no worker processes; outside those dimensions (and below the 3-D/4-D crossover with relabellings, or on a jax device) the Kolmogorov–Smirnov test compares every pair of pooled points once, in origin blocks of a fixed memory budget. The energy test computes the pooled distance matrix once, or estimates the statistic on sub-samples in chunked mode. Representative times on an Intel Xeon Gold 6248 CPU and a Tesla V100:
+In two, three and four dimensions `ksnd2s` runs sub-quadratic Fortran kernels (n log n, n log² n and n log³ n) that release the GIL, so the relabellings of `n_jobs` threads run at the same time and start no worker processes; outside those dimensions (and below the 3-D/4-D crossover with relabellings, or on a jax device) the Kolmogorov–Smirnov test compares every pair of pooled points once, in origin blocks of a fixed memory budget. The energy test computes the pooled distance matrix once, or estimates the statistic on sub-samples in chunked mode. Representative times on an Intel Xeon Gold 6248 CPU and a Tesla V100:
 
 | Test | Dimensions | Points per sample | CPU (numpy / Fortran) | Tesla V100 (`_jax`) |
 |---|---|---|---|---|
@@ -145,7 +143,7 @@ In two, three and four dimensions `ks2d2s` and `ksnd2s` run sub-quadratic Fortra
 | Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 9.5 ms |
 | Energy (chunked, `chunk_size=500`) | 3 | 100,000 | 9.7 s | 85 ms |
 
-Full timing tables across sample sizes, worker backends, 3-D/4-D route crossovers, GPU block budgets and peak VRAM, closed-form law costs, and the commands for `tools/benchmark_ks2d2s.py` and `tools/benchmark_energy.py` are in [docs/performance.md](docs/performance.md).
+Full timing tables across sample sizes, worker backends, 3-D/4-D route crossovers, GPU block budgets and peak VRAM, closed-form law costs, and the commands for `tools/benchmark_ks.py` and `tools/benchmark_energy.py` are in [docs/performance.md](docs/performance.md).
 
 ## Development
 
