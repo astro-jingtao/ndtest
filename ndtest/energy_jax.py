@@ -61,11 +61,11 @@ def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
 
 
 def _as_jax_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[jax.Array, jax.Array]:
-    """Validate and convert two energy-test samples to 2D floating jax arrays. The finite
-    check reads the samples on the host, so the entry points that call it are not traced
-    by `jax.jit`."""
-    x1 = _as_jax_float(x1)
-    x2 = _as_jax_float(x2)
+    """Validate two energy-test samples and convert them to 2D floating jax arrays. The checks
+    run on the host, on the samples as numpy arrays, before the transfer to the device, so the
+    entry points that call it are not traced by `jax.jit`; a sample that is already on the
+    device is copied back for them."""
+    x1, x2 = np.asarray(x1), np.asarray(x2)
     if x1.ndim != 2 or x2.ndim != 2:
         raise ValueError(f"x1 and x2 must be 2D (N, D), not {x1.shape} and {x2.shape}")
     if x1.shape[1:] != x2.shape[1:]:
@@ -74,9 +74,9 @@ def _as_jax_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[jax.Array, jax
         )
     if x1.shape[0] == 0 or x2.shape[0] == 0:
         raise ValueError("both samples must be non-empty")
-    if not (np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))):
+    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
-    return x1, x2
+    return _as_jax_float(x1), _as_jax_float(x2)
 
 
 def energy_distance_jax(x1: ArrayLike, x2: ArrayLike) -> jax.Array:
