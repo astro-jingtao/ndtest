@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
+from joblib import Parallel, delayed
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
@@ -286,7 +287,7 @@ def _chunk_energy_distance(a: np.ndarray, b: np.ndarray, scale_xx: float, scale_
     return float(2 * e_xy - scale_xx * e_xx - scale_yy * e_yy)
 
 
-def _energy_test_chunked(
+def _energy_test_chunked(  # noqa: PLR0913 - the options are those of the test
     x1: np.ndarray,
     x2: np.ndarray,
     z: np.ndarray,
@@ -296,6 +297,8 @@ def _energy_test_chunked(
     chunk_size: int,
     chunk_iter: int,
     chunk_unbiased: bool = False,
+    n_jobs: int = 1,
+    backend: str | None = "threading",
 ) -> tuple[float, int, int]:
     """Chunked permutation loop: every statistic is estimated on sub-samples.
 
@@ -304,28 +307,49 @@ def _energy_test_chunked(
     before re-estimating. When ``chunk_unbiased=True``, within-sample means exclude
     sub-sample self-pairs and scale by ``(N - 1) / N`` so the expectation equals the
     whole-sample V-statistic energy distance.
+
+    Every statistic, the observed one and that of every relabelling, draws its random
+    numbers from a generator that ``rng`` spawns for it, so a statistic depends on its
+    number alone: the relabellings run in ``n_jobs`` jobs of the joblib ``backend`` without
+    the result depending on them.
     """
     nx = len(x1)
     n_all = z.shape[0]
     scale_xx, scale_yy = _chunk_within_scales(nx, n_all - nx, chunk_size, chunk_unbiased)
 
-    def chunk_estimate(a: np.ndarray, b: np.ndarray) -> float:
+    def chunk_estimate(a: np.ndarray, b: np.ndarray, draws: np.random.Generator) -> float:
         est = 0.0
         for _ in range(chunk_iter):
-            idx_a = rng.choice(len(a), size=min(len(a), chunk_size), replace=False)
-            idx_b = rng.choice(len(b), size=min(len(b), chunk_size), replace=False)
+            idx_a = draws.choice(len(a), size=min(len(a), chunk_size), replace=False)
+            idx_b = draws.choice(len(b), size=min(len(b), chunk_size), replace=False)
             est += _chunk_energy_distance(a[idx_a], b[idx_b], scale_xx, scale_yy)
         return est / chunk_iter
 
-    test_stat = chunk_estimate(x1, x2)
-    count_ge = 0
-    count_le = 0
-    for _ in range(permutations):
-        zp = z[rng.permutation(n_all)]
-        stat = chunk_estimate(zp[:nx], zp[nx:])
-        count_ge += stat >= test_stat
-        count_le += stat <= test_stat
-    return test_stat, count_ge, count_le
+    def relabelled(draws: np.random.Generator) -> float:
+        zp = z[draws.permutation(n_all)]
+        return chunk_estimate(zp[:nx], zp[nx:], draws)
+
+    children = rng.spawn(permutations + 1)
+    test_stat = chunk_estimate(x1, x2, children[0])
+    if permutations == 0:
+        return test_stat, 0, 0
+    stats = np.asarray(
+        Parallel(n_jobs=n_jobs, backend=backend)(
+            delayed(relabelled)(child) for child in children[1:]
+        ),
+        dtype=float,
+    )
+    return test_stat, int(np.sum(stats >= test_stat)), int(np.sum(stats <= test_stat))
+
+
+def _check_chunk_jobs(n_jobs: int, backend: str | None, *, chunked: bool) -> tuple[int, str | None]:
+    """`chunk_n_jobs`, a non-zero integer, and `chunk_backend`; a value other than the
+    default of either is refused outside chunked mode."""
+    if isinstance(n_jobs, bool) or not isinstance(n_jobs, (int, np.integer)) or n_jobs == 0:
+        raise ValueError(f"chunk_n_jobs must be a non-zero int, not {n_jobs!r}")
+    if not chunked and (n_jobs != 1 or backend != "threading"):
+        raise ValueError("chunk_n_jobs and chunk_backend apply to chunked mode only in energynd2s")
+    return int(n_jobs), backend
 
 
 def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
@@ -1000,6 +1024,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
     chunk_unbiased: bool = False,
+    chunk_n_jobs: int = 1,
+    chunk_backend: str | None = "threading",
     two_tailed: bool = False,
     alpha: float = 0.05,
     law: str | None = None,
@@ -1063,6 +1089,16 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         V-statistic energy distance (individual draws can then be slightly negative).
         Requires ``chunk_size >= 2`` and both samples to have at least 2 points; refused
         outside chunked mode.
+    chunk_n_jobs : int, default=1
+        The number of jobs that evaluate the relabellings of the chunked test. Every
+        statistic draws its random numbers from a generator that ``rng`` spawns for it, so
+        the result does not depend on this option; -1 uses all CPUs. Any value but 1 is
+        refused outside chunked mode.
+    chunk_backend : str or None, default="threading"
+        The joblib backend that runs the jobs when ``chunk_n_jobs`` is not 1: threads of the
+        calling process by default, None the choice of joblib, so a
+        ``joblib.parallel_backend`` context of the caller applies. Any value but the
+        default is refused outside chunked mode.
     two_tailed : bool, default=False
         Return two-tailed p-value and lower-tail ``overfit`` flag. With
         ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
@@ -1111,8 +1147,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, ``permutations=None`` with ``two_tailed=True`` and a law other than
         ``'quadratic'``, ``batch_size`` with the chunk options or ``law='quadratic'``, a
-        non-default ``block_bytes`` outside the whole-sample permutation test, or a
-        non-default ``work_cap`` / ``inversion_bytes`` outside ``law='quadratic'``.
+        non-default ``block_bytes`` outside the whole-sample permutation test,
+        ``chunk_n_jobs`` as 0 or not an integer, a non-default ``chunk_n_jobs`` or
+        ``chunk_backend`` outside chunked mode, or a non-default ``work_cap`` /
+        ``inversion_bytes`` outside ``law='quadratic'``.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     if two_tailed and not 0 < alpha < 1:
@@ -1128,6 +1166,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             "block_bytes applies to the whole-sample permutation test only in energynd2s"
         ),
     )
+    chunk_n_jobs, chunk_backend = _check_chunk_jobs(chunk_n_jobs, chunk_backend, chunked=chunked)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     if two_tailed and law is None:
         _warn_if_flag_cannot_fire(permutations, alpha)
@@ -1177,6 +1216,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
             chunk_unbiased=chunk_unbiased,
+            n_jobs=chunk_n_jobs,
+            backend=chunk_backend,
         )
 
     return _assemble_pvalue(

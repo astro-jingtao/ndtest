@@ -7,8 +7,9 @@ are drawn; the second one is shifted by 0.1 along every coordinate. The script t
 (`--chunk-iter` draws) instead of the three. With `--batch-size N ...` every size is a row of
 its own next to the default, for `energynd2s` and `energy_null` (the latter under every law but
 the quadratic one, which needs the whole matrix). With `--jax` (or `--jax-only`) it also times
-the jax backend on `--device`: the same calls with `energynd2s_jax` and `energy_null_jax`.
-With `--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
+the jax backend on `--device`: the same calls with `energynd2s_jax` and `energy_null_jax`; with
+`--chunk-n-jobs J ...` every job count is a row of its own for the CPU chunked test, run by the
+joblib backend `--chunk-backend`. With `--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
 whole-sample mode (its `block_bytes`) and for `energynd2s_jax` in chunked mode (its
 `chunk_block_bytes`); `--work-cap` and
 `--inversion-bytes MIB ...` adjust the quadratic-law Imhof inversion when `--law quadratic` is
@@ -83,18 +84,25 @@ def cpu_measurements(
 ) -> list[tuple[str, Callable[[], object]]]:
     """Return the label and call of every CPU (numpy) measurement."""
     if args.chunk > 0:
-        return [
-            (
-                f"energynd2s chunk={args.chunk}",
-                lambda: energynd2s(
-                    x1,
-                    x2,
-                    permutations=args.permutations,
-                    chunk_size=args.chunk,
-                    chunk_iter=args.chunk_iter,
-                ),
+        rows = []
+        for jobs in [1] + [j for j in args.chunk_n_jobs if j != 1]:
+            suffix = "" if jobs == 1 else f" chunk_n_jobs={jobs}"
+            jobs_kwargs = {} if jobs == 1 else {"chunk_backend": args.chunk_backend}
+            rows.append(
+                (
+                    f"energynd2s chunk={args.chunk}{suffix}",
+                    lambda j=jobs, kw=jobs_kwargs: energynd2s(
+                        x1,
+                        x2,
+                        permutations=args.permutations,
+                        chunk_size=args.chunk,
+                        chunk_iter=args.chunk_iter,
+                        chunk_n_jobs=j,
+                        **kw,
+                    ),
+                )
             )
-        ]
+        return rows
     rows: list[tuple[str, Callable[[], object]]] = [
         ("energy_distance", lambda: energy_distance(x1, x2))
     ]
@@ -214,6 +222,10 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     """Reject incompatible CLI budget and mode combinations."""
     if args.batch_size is not None and args.chunk > 0:
         parser.error("--batch-size walks the pooled distance matrix: leave it out with --chunk")
+    if args.chunk == 0 and (
+        any(j != 1 for j in args.chunk_n_jobs) or args.chunk_backend != "threading"
+    ):
+        parser.error("--chunk-n-jobs and --chunk-backend need --chunk")
     if args.block_bytes is not None:
         if args.chunk > 0 and not args.jax:
             parser.error(
@@ -242,6 +254,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0, help="seed of the sample generation")
     parser.add_argument("--permutations", type=int, default=200, help="relabellings of the test")
     parser.add_argument("--chunk", type=int, default=0, help="sub-sample size of the chunked test")
+    parser.add_argument(
+        "--chunk-n-jobs",
+        type=int,
+        nargs="+",
+        default=[1],
+        help="job counts of the CPU chunked test, each a row of its own (the jax chunked test "
+        "takes none)",
+    )
+    parser.add_argument(
+        "--chunk-backend",
+        default="threading",
+        help="joblib backend of the CPU chunked rows with more than one job",
+    )
     parser.add_argument(
         "--chunk-iter", type=int, default=10, help="sub-sample draws per chunked estimate"
     )

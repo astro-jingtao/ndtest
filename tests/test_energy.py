@@ -881,6 +881,35 @@ class TestEnergyTestChunked:
         with pytest.raises(TypeError, match="bool"):
             energynd2s(x1, x2, permutations=5, chunk_size=5, chunk_iter=2, chunk_unbiased=1)
 
+    def test_chunk_n_jobs_does_not_change_the_result(self, energy_samples):
+        x1, x2 = energy_samples(n_x=60, n_y=50, shift=0.3)
+        options = {"permutations": 40, "chunk_size": 20, "chunk_iter": 3}
+        serial = energynd2s(x1, x2, rng=0, **options)
+        assert energynd2s(x1, x2, rng=0, chunk_n_jobs=2, **options) == serial
+        assert energynd2s(x1, x2, rng=0, chunk_n_jobs=-1, **options) == serial
+        # the relabellings draw from generators spawned for them, so the jobs of another
+        # backend evaluate the same statistics
+        assert energynd2s(x1, x2, rng=0, chunk_n_jobs=2, chunk_backend="loky", **options) == serial
+        assert energynd2s(x1, x2, rng=0, chunk_n_jobs=2, chunk_backend=None, **options) == serial
+        # a generator and its seed give the same spawned generators
+        from_generator = energynd2s(x1, x2, rng=np.random.default_rng(0), chunk_n_jobs=2, **options)
+        assert from_generator == serial
+
+    def test_chunk_n_jobs_and_backend_validation(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        chunked = {"permutations": 5, "chunk_size": 10, "chunk_iter": 2}
+        for bad in (0, True, 1.5, "2"):
+            with pytest.raises(ValueError, match="chunk_n_jobs must be a non-zero int"):
+                energynd2s(x1, x2, chunk_n_jobs=bad, **chunked)
+        # the defaults pass everywhere; another value needs chunked mode
+        energynd2s(x1, x2, permutations=5, chunk_n_jobs=1, chunk_backend="threading")
+        with pytest.raises(ValueError, match="apply to chunked mode only"):
+            energynd2s(x1, x2, permutations=5, chunk_n_jobs=2)
+        with pytest.raises(ValueError, match="apply to chunked mode only"):
+            energynd2s(x1, x2, permutations=5, chunk_backend=None)
+        with pytest.raises(ValueError, match="apply to chunked mode only"):
+            energynd2s(x1, x2, permutations=5, chunk_n_jobs=2, chunk_backend="loky")
+
 
 class TestEnergyTestClosedForm:
     """`permutations=None`: the p-value of the closed-form null, with no relabelling."""

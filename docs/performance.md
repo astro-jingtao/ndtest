@@ -224,6 +224,15 @@ For the chunked test with `chunk_size=500` and `chunk_iter=10` (the CPU columns 
 | 3 | 20,000 | 7.8 s | 1.6 s | 28 ms |
 | 3 | 100,000 | 9.7 s | 2.5 s | 85 ms |
 
+The relabellings of the CPU chunked test run in `chunk_n_jobs` joblib jobs of `chunk_backend` without changing the result: every statistic draws its random numbers from a generator that `rng` spawns for it. Measured with `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --chunk-iter 10 --permutations 200 --chunk-n-jobs 1 4 20 --repeats 3` in a 20-core job on the CPU above (minima of 3 batches; the default `chunk_backend="threading"`, and `loky` in brackets):
+
+| Dimensions | Points per sample | 1 job | 4 jobs | 20 jobs |
+|---|---|---|---|---|
+| 3 | 20,000 | 8.18 s (7.93 s) | 2.37 s (2.30 s) | 0.98 s (0.79 s) |
+| 3 | 100,000 | 11.5 s (9.66 s) | 2.77 s (2.85 s) | 0.91 s (0.97 s) |
+
+Threads scale like processes, because `cdist` and the draws release the GIL, so the default backend is `"threading"`. With 20 jobs the CPU test takes less time than the jax backend on the CPU device at 20,000 points per sample (0.98 s against 1.6 s) and at 100,000 (0.91 s against 2.5 s).
+
 ### The cost of the three laws
 
 Measured CPU times of `energy_null` on two samples of standard normal points in three dimensions, the second shifted by 0.1 in every coordinate (minima of 3 calls):
