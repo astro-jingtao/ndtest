@@ -623,18 +623,15 @@ def _check_chunk_options(
     return size_i, iter_i
 
 
-def _check_block_bytes(
-    block_bytes: int,
-    *,
-    default: int,
-    active: bool,
-    inactive_message: str,
+def _check_mode_budget(
+    name: str, value: int, *, default: int, active: bool, inactive_message: str
 ) -> int:
-    """Validate `block_bytes` and refuse non-default values when its loop does not run."""
-    block_bytes = _check_positive_int("block_bytes", block_bytes)
-    if not active and block_bytes != default:
+    """Validate the byte budget `name` and refuse a non-default value when its loop does not
+    run."""
+    value = _check_positive_int(name, value)
+    if not active and value != default:
         raise ValueError(inactive_message)
-    return block_bytes
+    return value
 
 
 def _check_quadratic_budgets(
@@ -1078,10 +1075,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
         accepted. With a number of relabellings it must be left None.
     block_bytes : int, default=2**28
-        Byte budget for one block of relabellings in the whole-sample permutation test
-        (three ``(block, N + M)`` 8-byte arrays: indices, masks and ``masks @ d``; default
-        256 MiB). Non-default values are refused in chunked mode and with
-        ``permutations=None``.
+        Byte budget of one block of relabellings of the whole-sample permutation test (three
+        ``(block, N + M)`` 8-byte arrays: indices, masks and ``masks @ d``; default 256 MiB).
+        Non-default values are refused in chunked mode, which draws one relabelling at a
+        time, and with ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated by Imhof's
         inversion under ``permutations=None`` and ``law='quadratic'`` before falling back
@@ -1122,7 +1119,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
     law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
-    block_bytes = _check_block_bytes(
+    block_bytes = _check_mode_budget(
+        "block_bytes",
         block_bytes,
         default=_PERM_BLOCK_BYTES,
         active=law is None and not chunked,

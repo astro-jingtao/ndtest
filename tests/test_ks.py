@@ -983,7 +983,7 @@ class TestMethod:
 
 
 class TestBlockBudget:
-    """Block sizing options (`block_bytes`, `count_entries`, `max_block_rows`) and workspace."""
+    """Block sizing options (`indicator_bytes`, `count_entries`, `max_block_rows`) and workspace."""
 
     def test_workspace_allocates_exact_indicator_slots(self):
         for dims in (1, 2, 3, 4, 5):
@@ -1006,16 +1006,16 @@ class TestBlockBudget:
             _COUNT_ENTRIES // (8 * 202),
         )
         # passing explicit 240 MiB total across 4 jobs matches the default exactly
-        assert _block_rows(6000, 4, 201, 4, block_bytes=4 * 4 * _INDICATOR_ENTRIES) == _block_rows(
-            6000, 4, 201, 4
-        )
+        assert _block_rows(
+            6000, 4, 201, 4, indicator_bytes=4 * 4 * _INDICATOR_ENTRIES
+        ) == _block_rows(6000, 4, 201, 4)
 
-    def test_block_bytes_scales_both_indicators_and_counts_and_overrides_work(self):
+    def test_indicator_bytes_scales_both_indicators_and_counts_and_overrides_work(self):
         # 4D n=6000 perms=200 (columns=201), 4 jobs: default is capped by _COUNT_ENTRIES at 162
         default_rows = _block_rows(6000, 4, 201, 4)
         assert default_rows == 162
-        # raising block_bytes to 512 MiB scales count_entries proportionally too, lifting rows
-        bigger = _block_rows(6000, 4, 201, 4, block_bytes=512 * 2**20)
+        # raising indicator_bytes to 512 MiB scales count_entries proportionally too, lifting rows
+        bigger = _block_rows(6000, 4, 201, 4, indicator_bytes=512 * 2**20)
         assert bigger > default_rows
         # explicit count_entries overrides the count limit independently
         override_cnt = _block_rows(6000, 4, 201, 4, count_entries=2**16)
@@ -1024,7 +1024,7 @@ class TestBlockBudget:
         # max_block_rows caps the block height directly
         assert _block_rows(6000, 4, 201, 4, max_block_rows=50) == 50
         # tiny budget never drops below 1 row
-        assert _block_rows(6000, 4, 201, 4, block_bytes=1) == 1
+        assert _block_rows(6000, 4, 201, 4, indicator_bytes=1) == 1
 
     def test_options_preserve_exact_results_while_changing_block_rows(self, monkeypatch):
         seen_rows = []
@@ -1038,7 +1038,10 @@ class TestBlockBudget:
         rng = np.random.default_rng(43)
         x1, x2 = rng.normal(size=(150, 3)), rng.normal(size=(150, 3)) + 0.1
         expected = ksnd2s(x1, x2, permutations=30, rng=0, method="matmul")
-        assert ksnd2s(x1, x2, permutations=30, rng=0, method="matmul", block_bytes=4096) == expected
+        assert (
+            ksnd2s(x1, x2, permutations=30, rng=0, method="matmul", indicator_bytes=4096)
+            == expected
+        )
         assert (
             ksnd2s(x1, x2, permutations=30, rng=0, method="matmul", count_entries=2048) == expected
         )
@@ -1052,7 +1055,7 @@ class TestBlockBudget:
     def test_validation_and_kernel_refusal(self):
         rng = np.random.default_rng(44)
         x1, x2 = rng.normal(size=(20, 3)), rng.normal(size=(20, 3))
-        for key in ("block_bytes", "count_entries", "max_block_rows"):
+        for key in ("indicator_bytes", "count_entries", "max_block_rows"):
             for bad in (0, -4, True, 1.5, "64"):
                 with pytest.raises(ValueError, match=key):
                     ksnd2s(x1, x2, permutations=5, rng=0, method="matmul", **{key: bad})

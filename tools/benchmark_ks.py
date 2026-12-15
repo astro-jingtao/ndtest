@@ -10,7 +10,7 @@ with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only
 calls on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
 route of `ksnd2s` (`auto`, `kernel`, `matmul`) is timed in any number of dimensions, alone
 and with the relabellings; `--generic` in two dimensions is `--method matmul`. With
-`--block-bytes B ...` every block budget of B MiB is a row of its own, on the jax device and
+`--indicator-bytes B ...` every indicator budget of B MiB is a row of its own, on the jax device and
 on the matrix products of `ksnd2s`, next to `--count-entries` and `--max-block-rows`, the
 other two limits of a block. With `--memory` every jax row also reports the rows of its
 block, the temporaries of its compiled executable and the peak device memory of its calls,
@@ -181,8 +181,8 @@ def block_label(limits: dict[str, int | None]) -> str:
     """Return the block limits of a row as the end of its label, with a leading space; an
     empty string when every limit is the default of the test function."""
     parts = []
-    if "block_bytes" in limits:
-        parts.append(f"block_bytes={limits['block_bytes'] // 2**20} MiB")
+    if "indicator_bytes" in limits:
+        parts.append(f"indicator_bytes={limits['indicator_bytes'] // 2**20} MiB")
     if "count_entries" in limits:
         parts.append(f"count_entries={limits['count_entries']}")
     if "max_block_rows" in limits:
@@ -192,13 +192,13 @@ def block_label(limits: dict[str, int | None]) -> str:
 
 
 def block_settings(args: argparse.Namespace) -> list[dict[str, int | None]]:
-    """Return the block limits of every setting of `--block-bytes`: one per budget, and the
+    """Return the block limits of every setting of `--indicator-bytes`: one per budget, and the
     default setting alone without it."""
     settings = []
-    for mib in args.block_bytes or [None]:
+    for mib in args.indicator_bytes or [None]:
         limits: dict[str, int | None] = {}
         if mib is not None:
-            limits["block_bytes"] = mib * 2**20
+            limits["indicator_bytes"] = mib * 2**20
         if args.count_entries is not None:
             limits["count_entries"] = args.count_entries
         if args.max_block_rows is not _UNGIVEN:
@@ -267,8 +267,8 @@ def run_isolated(
                 "--width",
                 str(width),
             ]
-            if "block_bytes" in limits:
-                command += ["--block-bytes", str(limits["block_bytes"] // 2**20)]
+            if "indicator_bytes" in limits:
+                command += ["--indicator-bytes", str(limits["indicator_bytes"] // 2**20)]
             subprocess.run(command, check=True)
 
 
@@ -356,7 +356,7 @@ def parse_args() -> argparse.Namespace:
         help="in two dimensions, also the matrix products of ksnd2s",
     )
     parser.add_argument(
-        "--block-bytes",
+        "--indicator-bytes",
         type=positive_int,
         nargs="+",
         default=None,
@@ -399,14 +399,14 @@ def parse_args() -> argparse.Namespace:
     if args.jax_only:
         args.jax = True
     limited = (
-        args.block_bytes is not None
+        args.indicator_bytes is not None
         or args.count_entries is not None
         or args.max_block_rows is not _UNGIVEN
     )
     takes_kernel = not args.jax_only and ("auto" in args.method or "kernel" in args.method)
     if limited and takes_kernel:
         parser.error(
-            "--block-bytes, --count-entries and --max-block-rows apply to the jax backend and "
+            "--indicator-bytes, --count-entries and --max-block-rows apply to the jax backend and "
             "to the matrix products of ksnd2s: give --method matmul or --jax-only"
         )
     if args.memory and not args.jax:

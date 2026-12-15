@@ -76,23 +76,23 @@ def _resolve_method(method: str, dims: int, n: int, permutations: int | None) ->
 
 
 def _check_route_options(
-    method: str, block_bytes: int | None, count_entries: int | None, max_block_rows: int | None
+    method: str, indicator_bytes: int | None, count_entries: int | None, max_block_rows: int | None
 ) -> tuple[str, int | None, int | None, int | None]:
     """`method` and the three block limits of the matrix-product route, checked: the limits
     are positive integers and are refused with `method='kernel'`."""
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
-    block_bytes = _check_optional_positive_int("block_bytes", block_bytes)
+    indicator_bytes = _check_optional_positive_int("indicator_bytes", indicator_bytes)
     count_entries = _check_optional_positive_int("count_entries", count_entries)
     max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
     if method == "kernel" and (
-        block_bytes is not None or count_entries is not None or max_block_rows is not None
+        indicator_bytes is not None or count_entries is not None or max_block_rows is not None
     ):
         raise ValueError(
-            "block_bytes, count_entries and max_block_rows apply to the matrix-product route "
+            "indicator_bytes, count_entries and max_block_rows apply to the matrix-product route "
             "only, not method='kernel'"
         )
-    return method, block_bytes, count_entries, max_block_rows
+    return method, indicator_bytes, count_entries, max_block_rows
 
 
 def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
@@ -104,7 +104,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     rng: np.random.Generator | int | None = None,
     backend: str | None = "threading",
     method: str = "auto",
-    block_bytes: int | None = None,
+    indicator_bytes: int | None = None,
     count_entries: int | None = None,
     max_block_rows: int | None = None,
     two_tailed: bool = False,
@@ -151,19 +151,20 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         everywhere else. `"kernel"` forces the Fortran kernel (available in two, three and
         four dimensions only). `"matmul"` forces the matrix products in any number of
         dimensions.
-    block_bytes : int or None, optional
+    indicator_bytes : int or None, optional
         Total byte budget across all jobs for the float32 indicator matrices of the
-        matrix-product route. None keeps the default (`60 MiB` per job up to 4 jobs, capped
+        matrix-product route, which count the orthants of a block of origins. None keeps the
+        default (`60 MiB` per job up to 4 jobs, capped
         around `240 MiB` across more jobs). When given without `count_entries`, the count-array
         entry limit scales proportionally with the per-job indicator budget. Refused with
         `method='kernel'`.
     count_entries : int or None, optional
         Maximum number of entries in each int64 count buffer (`corner` and `terms`) of one
         block in the matrix-product route. None keeps the default (`2^19`, or scaled with
-        `block_bytes` when `block_bytes` is given). Refused with `method='kernel'`.
+        `indicator_bytes` when `indicator_bytes` is given). Refused with `method='kernel'`.
     max_block_rows : int or None, optional
         Hard upper bound on the number of origins per block in the matrix-product route. None
-        applies no row cap beyond `block_bytes` and `count_entries`. Refused with
+        applies no row cap beyond `indicator_bytes` and `count_entries`. Refused with
         `method='kernel'`.
     two_tailed : bool, default=False
         Return the two-tailed p-value and the lower-tail `overfit` flag, as
@@ -224,7 +225,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         or a boolean, `permutations` is None for a number of dimensions other than two,
         `n_jobs` is 0, `method` is not one of `'auto'`, `'kernel'`, `'matmul'`,
         `method='kernel'` is requested outside two, three and four dimensions, or any of
-        `block_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
+        `indicator_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
         passed together with `method='kernel'`), `two_tailed=True` with `alpha` outside
         `(0, 1)` or with `permutations=None`.
 
@@ -244,8 +245,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
             "two_tailed=True needs the permutation p-value: the analytic approximation has no "
             "lower tail; give a number of permutations"
         )
-    method, block_bytes, count_entries, max_block_rows = _check_route_options(
-        method, block_bytes, count_entries, max_block_rows
+    method, indicator_bytes, count_entries, max_block_rows = _check_route_options(
+        method, indicator_bytes, count_entries, max_block_rows
     )
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
@@ -264,7 +265,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         n_jobs=n_jobs,
         rng=rng,
         backend=backend,
-        block_bytes=block_bytes,
+        indicator_bytes=indicator_bytes,
         count_entries=count_entries,
         max_block_rows=max_block_rows,
     )
@@ -287,7 +288,7 @@ def _permutation_counts(  # noqa: PLR0913 - the options are those of the test
     n_jobs: int,
     rng: np.random.Generator | int | None,
     backend: str | None,
-    block_bytes: int | None,
+    indicator_bytes: int | None,
     count_entries: int | None,
     max_block_rows: int | None,
 ) -> tuple[np.floating, int, int]:
@@ -325,7 +326,7 @@ def _permutation_counts(  # noqa: PLR0913 - the options are those of the test
                 n1,
                 n_jobs=n_jobs,
                 backend=backend,
-                block_bytes=block_bytes,
+                indicator_bytes=indicator_bytes,
                 count_entries=count_entries,
                 max_block_rows=max_block_rows,
             ),
@@ -501,7 +502,7 @@ def _block_rows(
     columns: int,
     jobs: int,
     *,
-    block_bytes: int | None = None,
+    indicator_bytes: int | None = None,
     count_entries: int | None = None,
     max_block_rows: int | None = None,
 ) -> int:
@@ -509,16 +510,16 @@ def _block_rows(
 
     By default the indicator matrices of all jobs together hold at most four times
     `_INDICATOR_ENTRIES` float32 entries and every array of orthant counts of a block at most
-    `_COUNT_ENTRIES` entries. `block_bytes` overrides the total indicator byte budget across
+    `_COUNT_ENTRIES` entries. `indicator_bytes` overrides the total indicator byte budget across
     all jobs (and scales the count-entry limit proportionally unless `count_entries` is given);
     `max_block_rows` caps the rows per block directly.
     """
     orthants = 2**dims
-    if block_bytes is None:
+    if indicator_bytes is None:
         entries = _INDICATOR_ENTRIES // max(1, -(-jobs // 4))
         counts = _COUNT_ENTRIES if count_entries is None else count_entries
     else:
-        entries = max(1, (block_bytes // 4) // jobs)
+        entries = max(1, (indicator_bytes // 4) // jobs)
         if count_entries is None:
             counts = max(1, round(_COUNT_ENTRIES * entries / _INDICATOR_ENTRIES))
         else:
@@ -542,7 +543,7 @@ def _product_numerators(
     *,
     n_jobs: int,
     backend: str | None,
-    block_bytes: int | None = None,
+    indicator_bytes: int | None = None,
     count_entries: int | None = None,
     max_block_rows: int | None = None,
 ) -> np.ndarray:
@@ -561,7 +562,7 @@ def _product_numerators(
         ranks.shape[1],
         labels.shape[1],
         workers,
-        block_bytes=block_bytes,
+        indicator_bytes=indicator_bytes,
         count_entries=count_entries,
         max_block_rows=max_block_rows,
     )

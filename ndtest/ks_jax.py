@@ -30,7 +30,7 @@ __all__ = ["ksnd2s_jax"]
 # float32 entries, so the memory of a block does not grow with the sample. A block of few
 # rows makes the matrix products narrow, which costs time on a CPU: at 10,000 points per
 # sample in two dimensions, 52 rows take five times the time of 838.
-_BLOCK_BYTES = 2**29
+_INDICATOR_BYTES = 2**29
 _MAX_BLOCK_ROWS = 1024
 
 
@@ -39,13 +39,13 @@ def _jax_block_rows(
     dims: int,
     columns: int,
     *,
-    block_bytes: int = _BLOCK_BYTES,
+    indicator_bytes: int = _INDICATOR_BYTES,
     count_entries: int | None = None,
     max_block_rows: int | None = _MAX_BLOCK_ROWS,
 ) -> int:
     """The number of origins of one device block in :func:`ksnd2s_jax`."""
     orthants = 2**dims
-    limit = max(1, block_bytes // 4) // (n * (orthants - 1))
+    limit = max(1, indicator_bytes // 4) // (n * (orthants - 1))
     if count_entries is not None:
         limit = min(limit, count_entries // (orthants * (columns + 1)))
     rows = min(max(1, limit), n)
@@ -60,7 +60,7 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
     *,
     permutations: int | None = None,
     seed: int | None = None,
-    block_bytes: int = _BLOCK_BYTES,
+    indicator_bytes: int = _INDICATOR_BYTES,
     count_entries: int | None = None,
     max_block_rows: int | None = _MAX_BLOCK_ROWS,
     two_tailed: bool = False,
@@ -87,16 +87,16 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
         are the ranks of random keys that `jax.random` draws for it, so the same seed does
         not give the relabellings of the CPU tests. None draws a fresh seed.
-    block_bytes : int, optional
+    indicator_bytes : int, optional
         Byte budget for the float32 indicator matrices of one device block. The default is
         `512 MiB` (`2^29` bytes, `2^27` float32 entries).
     count_entries : int or None, optional
         Maximum number of entries in the int32 orthant-count tensor of one device block.
-        None, the default, applies no count-entry cap beyond `block_bytes` and
+        None, the default, applies no count-entry cap beyond `indicator_bytes` and
         `max_block_rows`.
     max_block_rows : int or None, optional
         Hard upper bound on the number of origins per device block. Defaults to `1024`; None
-        removes the row cap so `block_bytes`, `count_entries` and the pooled size decide the
+        removes the row cap so `indicator_bytes`, `count_entries` and the pooled size decide the
         block height alone.
     two_tailed : bool, default=False
         Return the two-tailed p-value and the lower-tail `overfit` flag, as
@@ -133,7 +133,7 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
         empty or holds a value that is not finite, `permutations` is None for a number
         of dimensions other than two or is negative, not an integer or a boolean,
-        `block_bytes` is None, any of `block_bytes`, `count_entries`, `max_block_rows`
+        `indicator_bytes` is None, any of `indicator_bytes`, `count_entries`, `max_block_rows`
         is not a positive integer, or `two_tailed=True` with `alpha` outside `(0, 1)` or
         with `permutations=None`.
     """
@@ -145,7 +145,7 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
             "two_tailed=True needs the permutation p-value: the analytic approximation has no "
             "lower tail; give a number of permutations"
         )
-    block_bytes = _check_positive_int("block_bytes", block_bytes)
+    indicator_bytes = _check_positive_int("indicator_bytes", indicator_bytes)
     count_entries = _check_optional_positive_int("count_entries", count_entries)
     max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
     x1, x2 = _as_samples(x1, x2)
@@ -161,7 +161,7 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
         n1 + n2,
         x1.shape[1],
         labels.shape[1],
-        block_bytes=block_bytes,
+        indicator_bytes=indicator_bytes,
         count_entries=count_entries,
         max_block_rows=max_block_rows,
     )

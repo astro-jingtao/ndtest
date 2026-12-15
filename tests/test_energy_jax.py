@@ -621,7 +621,7 @@ class TestEnergyTestChunkedJax:
             seed=0,
             chunk_size=50,
             chunk_iter=5,
-            block_bytes=4 * 2 * (len(x1) + len(x2)),
+            chunk_block_bytes=4 * 2 * (len(x1) + len(x2)),
         )
         assert blocked == whole
 
@@ -715,20 +715,20 @@ class TestEnergyTestChunkedJax:
 
 
 class TestBudgets:
-    """Budget options (`block_bytes`, `work_cap`, `inversion_bytes`) of `energynd2s_jax`."""
+    """Budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) of `energynd2s_jax`."""
 
     def test_defaults_are_declared_in_signature(self):
         params = inspect.signature(energynd2s_jax).parameters
         assert params["batch_size"].default is None
-        assert params["block_bytes"].default == _CHUNK_BLOCK_BYTES == 2**26
+        assert params["chunk_block_bytes"].default == _CHUNK_BLOCK_BYTES == 2**26
         assert params["work_cap"].default == _QF_WORK == 20_000_000
         assert params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
 
     def test_chunk_block_size_helper(self):
         assert _chunk_block_size(1000) == _CHUNK_BLOCK_BYTES // (4 * 1000)
-        assert _chunk_block_size(1000, block_bytes=1) == 1
+        assert _chunk_block_size(1000, chunk_block_bytes=1) == 1
 
-    def test_block_bytes_changes_chunked_order_blocks_without_changing_results(
+    def test_chunk_block_bytes_changes_chunked_order_blocks_without_changing_results(
         self, monkeypatch, energy_samples
     ):
         batch_sizes = []
@@ -743,7 +743,7 @@ class TestBudgets:
         expected = energynd2s_jax(x1, x2, permutations=12, seed=0, chunk_size=30, chunk_iter=3)
         # 4 * 120 = 480 bytes per relabelling -> 1440 bytes gives blocks of 3 relabellings
         got = energynd2s_jax(
-            x1, x2, permutations=12, seed=0, chunk_size=30, chunk_iter=3, block_bytes=1440
+            x1, x2, permutations=12, seed=0, chunk_size=30, chunk_iter=3, chunk_block_bytes=1440
         )
         assert got == expected
         # first call per run is observed split (1), followed by relabelling blocks
@@ -785,21 +785,27 @@ class TestBudgets:
     def test_validation_and_mode_refusals(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
         for bad in (None, 0, -4, True, False, 1.5, "64"):
-            with pytest.raises(ValueError, match="block_bytes"):
+            with pytest.raises(ValueError, match="chunk_block_bytes"):
                 energynd2s_jax(
-                    x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2, block_bytes=bad
+                    x1,
+                    x2,
+                    permutations=5,
+                    seed=0,
+                    chunk_size=10,
+                    chunk_iter=2,
+                    chunk_block_bytes=bad,
                 )
             with pytest.raises(ValueError, match="inversion_bytes"):
                 energynd2s_jax(x1, x2, permutations=None, law="quadratic", inversion_bytes=bad)
         for bad in (0, -4, True, False, 1.5, "64"):
             with pytest.raises(ValueError, match="work_cap"):
                 energynd2s_jax(x1, x2, permutations=None, law="quadratic", work_cap=bad)
-        # block_bytes refused outside chunked mode
+        # chunk_block_bytes refused outside chunked mode
         with pytest.raises(ValueError, match="chunked mode only"):
-            energynd2s_jax(x1, x2, permutations=5, seed=0, block_bytes=4096)
+            energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_block_bytes=4096)
         for law in ("rank_one", "three_moment", "quadratic"):
             with pytest.raises(ValueError, match="chunked mode only"):
-                energynd2s_jax(x1, x2, permutations=None, law=law, block_bytes=4096)
+                energynd2s_jax(x1, x2, permutations=None, law=law, chunk_block_bytes=4096)
         # work_cap (including None) and inversion_bytes refused outside law='quadratic'
         for bad_cap in (100, None):
             with pytest.raises(ValueError, match="law='quadratic' only"):

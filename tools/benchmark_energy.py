@@ -9,7 +9,8 @@ its own next to the default, for `energynd2s` and `energy_null` (the latter unde
 the quadratic one, which needs the whole matrix). With `--jax` (or `--jax-only`) it also times
 the jax backend on `--device`: the same calls with `energynd2s_jax` and `energy_null_jax`.
 With `--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
-whole-sample mode and for `energynd2s_jax` in chunked mode; `--work-cap` and
+whole-sample mode (its `block_bytes`) and for `energynd2s_jax` in chunked mode (its
+`chunk_block_bytes`); `--work-cap` and
 `--inversion-bytes MIB ...` adjust the quadratic-law Imhof inversion when `--law quadratic` is
 timed, every inversion budget a row of its own.
 """
@@ -138,8 +139,8 @@ def jax_measurements(
     if args.chunk > 0:
         rows: list[tuple[str, Callable[[], object]]] = []
         for mib in args.block_bytes or [None]:
-            kwargs = {} if mib is None else {"block_bytes": mib * 2**20}
-            suffix = "" if mib is None else f" block_bytes={mib} MiB"
+            kwargs = {} if mib is None else {"chunk_block_bytes": mib * 2**20}
+            suffix = "" if mib is None else f" chunk_block_bytes={mib} MiB"
             rows.append(
                 (
                     f"energynd2s_jax chunk={args.chunk}{suffix}",
@@ -265,8 +266,8 @@ def parse_args() -> argparse.Namespace:
         nargs="+",
         default=None,
         metavar="MIB",
-        help="relabelling block budgets in MiB, each a row of its own (CPU whole-sample or jax "
-        "chunked mode)",
+        help="relabelling block budgets in MiB, each a row of its own (block_bytes of the CPU "
+        "whole-sample test or chunk_block_bytes of the jax chunked test)",
     )
     parser.add_argument(
         "--work-cap",

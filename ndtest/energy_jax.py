@@ -21,9 +21,9 @@ from ndtest.energy import (
     DEFAULT_NULL_LAW,
     EnergyNull,
     _assemble_energy_null,
-    _check_block_bytes,
     _check_law,
     _check_layout,
+    _check_mode_budget,
     _check_quadratic_budgets,
     _chunk_within_scales,
     _closed_form_two_tailed,
@@ -402,9 +402,9 @@ def energy_null_jax(
 _CHUNK_BLOCK_BYTES = 2**26
 
 
-def _chunk_block_size(n: int, block_bytes: int = _CHUNK_BLOCK_BYTES) -> int:
+def _chunk_block_size(n: int, chunk_block_bytes: int = _CHUNK_BLOCK_BYTES) -> int:
     """Number of relabellings per block in :func:`_energy_test_chunked_jax`."""
-    return max(1, block_bytes // (4 * n))
+    return max(1, chunk_block_bytes // (4 * n))
 
 
 @partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter", "chunk_unbiased"))
@@ -457,12 +457,12 @@ def _energy_test_chunked_jax(
     chunk_size: int,
     chunk_iter: int,
     chunk_unbiased: bool = False,
-    block_bytes: int = _CHUNK_BLOCK_BYTES,
+    chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
 ) -> tuple[jax.Array, int, int]:
     """Observed statistic and the two tail counts of the chunked test on the device.
 
     The relabellings are the rows of :func:`_permutation_rows` under `seed`, drawn in blocks
-    whose int32 orders stay within `block_bytes`; a row depends on the seed and on its number
+    whose int32 orders stay within `chunk_block_bytes`; a row depends on the seed and on its number
     only, so the blocks change no statistic. The observed statistic keeps the split and gives
     each sample a random order of its own, so that its sub-samples are drawn like those of the
     relabellings.
@@ -487,7 +487,7 @@ def _energy_test_chunked_jax(
     )
     test_stat = kernel(z, observed[None], key_observed_starts[None])[0]
     count_ge = count_le = 0
-    block = _chunk_block_size(n, block_bytes)
+    block = _chunk_block_size(n, chunk_block_bytes)
     for begin in range(0, permutations, block):
         end = min(begin + block, permutations)
         orders = _permutation_rows(key_relabelled, end - begin, n, first=begin)
@@ -514,7 +514,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     chunk_iter: int | None = None,
     chunk_unbiased: bool = False,
     law: str | None = None,
-    block_bytes: int = _CHUNK_BLOCK_BYTES,
+    chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
 ) -> tuple[float, float] | tuple[float, float, bool]:
@@ -569,10 +569,11 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
         None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
         accepted. With a number of relabellings it must be left None.
-    block_bytes : int, default=2**26
-        Byte budget for one block of int32 relabelling orders in chunked mode (64 MiB by
+    chunk_block_bytes : int, default=2**26
+        Byte budget of one block of int32 relabelling orders in chunked mode (64 MiB by
         default, holding ``2^24`` order indices). Non-default values are refused outside
-        chunked mode; use ``batch_size`` to block the pooled distance matrix.
+        chunked mode: the test on the whole samples draws all its relabelling masks at once,
+        and ``batch_size`` blocks the pooled distance matrix there.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated on the host by
         Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` before
@@ -600,12 +601,12 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``permutations`` is negative, not an
         integer or a boolean, `scale`, `batch_size`, the chunk options, or the
-        budget options (`block_bytes`, `work_cap`, `inversion_bytes`) are invalid,
+        budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) are invalid,
         ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, ``permutations=None`` with ``two_tailed=True`` and a law other than
         ``'quadratic'``, `batch_size` with the chunk options, the quadratic law with
-        `batch_size`, a non-default `block_bytes` outside chunked mode, or a non-default
+        `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, or a non-default
         `work_cap` / `inversion_bytes` outside ``law='quadratic'``.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
@@ -613,12 +614,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
     law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
-    block_bytes = _check_block_bytes(
-        block_bytes,
+    chunk_block_bytes = _check_mode_budget(
+        "chunk_block_bytes",
+        chunk_block_bytes,
         default=_CHUNK_BLOCK_BYTES,
         active=law is None and chunked,
         inactive_message=(
-            "block_bytes applies to chunked mode only in energynd2s_jax; "
+            "chunk_block_bytes applies to chunked mode only in energynd2s_jax; "
             "use batch_size to block the pooled distance matrix"
         ),
     )
@@ -658,7 +660,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
             chunk_unbiased=chunk_unbiased,
-            block_bytes=block_bytes,
+            chunk_block_bytes=chunk_block_bytes,
         )
     else:
         masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)

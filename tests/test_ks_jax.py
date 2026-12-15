@@ -9,7 +9,7 @@ jax = pytest.importorskip("jax")
 
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
-from ndtest.ks_jax import _BLOCK_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
+from ndtest.ks_jax import _INDICATOR_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
 from ndtest.permutation_jax import _permutation_rows
 
 
@@ -218,24 +218,24 @@ class TestInputs:
 
 
 class TestBlockBudget:
-    """Block sizing options (`block_bytes`, `count_entries`, `max_block_rows`) on a jax device."""
+    """Block sizing options (`indicator_bytes`, `count_entries`, `max_block_rows`) on a jax device."""
 
     def test_defaults_match_standing_constants_and_overrides_change_block_size(self):
         assert _jax_block_rows(20_000, 3, 201) == min(
-            _MAX_BLOCK_ROWS, _BLOCK_BYTES // 4 // (20_000 * 7)
+            _MAX_BLOCK_ROWS, _INDICATOR_BYTES // 4 // (20_000 * 7)
         )
         # in 2D n=20_000 the default hits the 1024 row cap; max_block_rows=None removes it
         assert _jax_block_rows(20_000, 2, 201) == 1024
         uncapped = _jax_block_rows(20_000, 2, 201, max_block_rows=None)
-        assert uncapped == _BLOCK_BYTES // 4 // (20_000 * 3)
+        assert uncapped == _INDICATOR_BYTES // 4 // (20_000 * 3)
         assert uncapped > 1024
-        # raising block_bytes raises block height in 4D n=20_000
-        assert _jax_block_rows(20_000, 4, 201, block_bytes=2 * _BLOCK_BYTES) == 2 * _jax_block_rows(
-            20_000, 4, 201
-        )
+        # raising indicator_bytes raises block height in 4D n=20_000
+        assert _jax_block_rows(
+            20_000, 4, 201, indicator_bytes=2 * _INDICATOR_BYTES
+        ) == 2 * _jax_block_rows(20_000, 4, 201)
         # count_entries limits the count tensor directly
         assert _jax_block_rows(20_000, 3, 201, count_entries=2**16) == 2**16 // (8 * 202)
-        assert _jax_block_rows(20_000, 3, 201, block_bytes=1) == 1
+        assert _jax_block_rows(20_000, 3, 201, indicator_bytes=1) == 1
 
     def test_options_preserve_exact_results_while_changing_block_rows(self, monkeypatch):
         seen_blocks = []
@@ -249,7 +249,7 @@ class TestBlockBudget:
         rng = np.random.default_rng(15)
         x1, x2 = sample(rng, 80, 3), sample(rng, 100, 3, center=0.2)
         expected = ksnd2s_jax(x1, x2, permutations=30, seed=0)
-        assert ksnd2s_jax(x1, x2, permutations=30, seed=0, block_bytes=4096) == expected
+        assert ksnd2s_jax(x1, x2, permutations=30, seed=0, indicator_bytes=4096) == expected
         assert ksnd2s_jax(x1, x2, permutations=30, seed=0, count_entries=2048) == expected
         assert ksnd2s_jax(x1, x2, permutations=30, seed=0, max_block_rows=19) == expected
         assert ksnd2s_jax(x1, x2, permutations=30, seed=0, max_block_rows=None) == expected
@@ -259,21 +259,21 @@ class TestBlockBudget:
         assert seen_blocks[4] == 180
 
     def test_the_byte_budget_is_declared_in_the_signature(self):
-        # 512 MiB of float32 entries: an omitted block_bytes is the constant itself
+        # 512 MiB of float32 entries: an omitted indicator_bytes is the constant itself
         parameters = inspect.signature(ksnd2s_jax).parameters
-        assert parameters["block_bytes"].default == _BLOCK_BYTES == 2**29
+        assert parameters["indicator_bytes"].default == _INDICATOR_BYTES == 2**29
         assert parameters["max_block_rows"].default == _MAX_BLOCK_ROWS == 1024
-        # None means no cap for the count entries and the rows, and nothing for block_bytes
+        # None means no cap for the count entries and the rows, and nothing for indicator_bytes
         assert parameters["count_entries"].default is None
         rng = np.random.default_rng(17)
         x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
-        with pytest.raises(ValueError, match="block_bytes"):
-            ksnd2s_jax(x1, x2, permutations=5, seed=0, block_bytes=None)
+        with pytest.raises(ValueError, match="indicator_bytes"):
+            ksnd2s_jax(x1, x2, permutations=5, seed=0, indicator_bytes=None)
 
     def test_validation(self):
         rng = np.random.default_rng(16)
         x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
-        for key in ("block_bytes", "count_entries", "max_block_rows"):
+        for key in ("indicator_bytes", "count_entries", "max_block_rows"):
             for bad in (0, -4, True, 1.5, "64"):
                 with pytest.raises(ValueError, match=key):
                     ksnd2s_jax(x1, x2, permutations=5, seed=0, **{key: bad})
