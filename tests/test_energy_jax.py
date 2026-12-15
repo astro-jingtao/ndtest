@@ -79,15 +79,20 @@ class TestEnergyDistance:
         )
         assert e == pytest.approx(0.0, abs=1e-4)
 
-    def test_lists_and_jit_are_accepted(self):
+    def test_lists_are_accepted(self):
         dist = float(energy_distance_jax([[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]]))
         assert dist == pytest.approx(
             energy_distance([[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]]), rel=RTOL_JAX
         )
-        jitted = jax.jit(energy_distance_jax)(
-            jnp.asarray([[0.0, 0.0], [1.0, 1.0]]), jnp.asarray([[0.5, 0.5], [2.0, 2.0]])
-        )
-        assert float(jitted) == pytest.approx(dist, rel=1e-6)
+
+    def test_nan_and_inf_are_refused(self):
+        for bad in (np.nan, np.inf, -np.inf):
+            x1 = np.ones((10, 2))
+            x1[3, 1] = bad
+            with pytest.raises(ValueError, match="NaN or Inf"):
+                energy_distance_jax(jnp.asarray(x1), jnp.zeros((10, 2)))
+            with pytest.raises(ValueError, match="NaN or Inf"):
+                energy_distance_jax(np.zeros((10, 2)), x1)
 
     def test_feature_shape_mismatch(self):
         with pytest.raises(ValueError, match="feature shape"):

@@ -60,10 +60,10 @@ def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
     return jnp.sqrt(jnp.maximum(_jax_cdist_sq(x, y), 0.0))
 
 
-def _as_jax_energy_samples(
-    x1: ArrayLike, x2: ArrayLike, *, check_finite: bool = True
-) -> tuple[jax.Array, jax.Array]:
-    """Validate and convert two energy-test samples to 2D floating jax arrays."""
+def _as_jax_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[jax.Array, jax.Array]:
+    """Validate and convert two energy-test samples to 2D floating jax arrays. The finite
+    check reads the samples on the host, so the entry points that call it are not traced
+    by `jax.jit`."""
     x1 = _as_jax_float(x1)
     x2 = _as_jax_float(x2)
     if x1.ndim != 2 or x2.ndim != 2:
@@ -74,9 +74,7 @@ def _as_jax_energy_samples(
         )
     if x1.shape[0] == 0 or x2.shape[0] == 0:
         raise ValueError("both samples must be non-empty")
-    if check_finite and not (
-        np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))
-    ):
+    if not (np.all(np.isfinite(np.asarray(x1))) and np.all(np.isfinite(np.asarray(x2)))):
         raise ValueError("Input contains NaN or Inf")
     return x1, x2
 
@@ -87,15 +85,18 @@ def energy_distance_jax(x1: ArrayLike, x2: ArrayLike) -> jax.Array:
     :func:`ndtest.energy.energynd2s`.
 
     The zero distances on the diagonal make a gradient with respect to the sample values
-    infinite: the statistic is for a test, not for a fit.
+    infinite: the statistic is for a test, not for a fit. It takes array-likes; it is not
+    traced by `jax.jit`, because it reads the samples on the host to refuse values that
+    are not finite.
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the two samples have different numbers of
-        features, or a sample is empty.
+        features, a sample is empty, or a sample holds a value that is not finite: a NaN
+        or an Inf in a coordinate makes every distance that touches it meaningless.
     """
-    x1, x2 = _as_jax_energy_samples(x1, x2, check_finite=False)
+    x1, x2 = _as_jax_energy_samples(x1, x2)
     d_xx = _jax_cdist(x1, x1)
     d_yy = _jax_cdist(x2, x2)
     d_xy = _jax_cdist(x1, x2)

@@ -61,9 +61,7 @@ _QF_WORK = 20_000_000
 _INVERSION_BYTES = 2**24
 
 
-def _as_energy_samples(
-    x1: ArrayLike, x2: ArrayLike, *, check_finite: bool = True
-) -> tuple[np.ndarray, np.ndarray]:
+def _as_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
     """Validate and convert two energy-test samples to 2D float64 arrays."""
     x1 = np.asarray(x1, dtype=float)
     x2 = np.asarray(x2, dtype=float)
@@ -75,7 +73,7 @@ def _as_energy_samples(
         )
     if len(x1) == 0 or len(x2) == 0:
         raise ValueError("both samples must be non-empty")
-    if check_finite and not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
+    if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
     return x1, x2
 
@@ -92,9 +90,10 @@ def energy_distance(x1: ArrayLike, x2: ArrayLike) -> float:
     ------
     ValueError
         If a sample is not two-dimensional, the two samples have different numbers of
-        features, or a sample is empty.
+        features, a sample is empty, or a sample holds a value that is not finite: a NaN
+        or an Inf in a coordinate makes every distance that touches it meaningless.
     """
-    x1, x2 = _as_energy_samples(x1, x2, check_finite=False)
+    x1, x2 = _as_energy_samples(x1, x2)
     z = np.concatenate((x1, x2), axis=0)
     d = cdist(z, z)
     nx = len(x1)

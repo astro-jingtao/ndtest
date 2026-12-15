@@ -65,6 +65,15 @@ class TestEnergyDistance:
     def test_lists_are_accepted(self):
         assert energy_distance([[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]]) > 0
 
+    def test_nan_and_inf_are_refused(self):
+        for bad in (np.nan, np.inf, -np.inf):
+            x1 = np.ones((10, 2))
+            x1[3, 1] = bad
+            with pytest.raises(ValueError, match="NaN or Inf"):
+                energy_distance(x1, np.zeros((10, 2)))
+            with pytest.raises(ValueError, match="NaN or Inf"):
+                energy_distance(np.zeros((10, 2)), x1)
+
     def test_feature_shape_mismatch(self):
         with pytest.raises(ValueError, match="feature shape"):
             energy_distance(np.zeros((10, 2)), np.zeros((10, 3)))
