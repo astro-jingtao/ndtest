@@ -37,6 +37,8 @@ D, p = ksnd2s(x1, x2, permutations=200, rng=0)
 
 Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions; in five or more dimensions every pair of pooled points is compared once, so the time grows with the square of the size of the pooled sample, and `ksnd2s_jax` is the faster choice for large samples there. `n_jobs` sets the number of parallel jobs (`-1` uses all CPUs) and `backend` the joblib backend that runs them, threads by default: with the kernels the jobs share the ranked plan and take the relabellings, and where the matrix products compute the statistic `n_jobs` splits the points into contiguous ranges over the jobs. Under `method="auto"`, three and four dimensions switch between the sub-quadratic Fortran kernels and matrix products by sample size; `method` (`"auto"`, `"kernel"` or `"matmul"`) lets a caller choose the route explicitly (`"kernel"` is available in two, three and four dimensions), and `block_bytes`, `count_entries` and `max_block_rows` adjust the memory and row limits of each origin block on the matrix-product route (see [Performance](docs/performance.md)).
 
+With `two_tailed=True` the permutation p-value doubles the smaller of the two tails of the permutation null, and a third value `overfit` reports whether the observed statistic lies in its lower tail at level `alpha` (`0.05` by default): the two samples are closer together than random relabellings of the pooled sample make them. The analytic approximation has no lower tail, so the mode needs a number of relabellings. `ksnd2s_jax` takes the same two options.
+
 `ksnd2s_jax` computes the test on a jax device:
 
 ```python

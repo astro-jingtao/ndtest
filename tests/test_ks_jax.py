@@ -277,3 +277,42 @@ class TestBlockBudget:
             for bad in (0, -4, True, 1.5, "64"):
                 with pytest.raises(ValueError, match=key):
                     ksnd2s_jax(x1, x2, permutations=5, seed=0, **{key: bad})
+
+
+class TestTwoTailed:
+    """Two-tailed mode on the device: the smaller tail doubles and the lower tail raises
+    the `overfit` flag, as in `ksnd2s` and `energynd2s_jax`."""
+
+    def test_identical_samples_flag_overfit(self):
+        rng = np.random.default_rng(18)
+        x = rng.normal(size=(80, 3))
+        statistic, p, overfit = ksnd2s_jax(x, x, permutations=200, seed=0, two_tailed=True)
+        assert statistic == 0.0
+        assert p == pytest.approx(1 / 201)
+        assert overfit is True
+        # the one-tailed call returns two values
+        assert len(ksnd2s_jax(x, x, permutations=200, seed=0)) == 2
+
+    def test_shifted_and_null_samples(self):
+        rng = np.random.default_rng(19)
+        x1 = rng.normal(size=(100, 2))
+        x2 = rng.normal(size=(100, 2)) + 0.5
+        _, p, overfit = ksnd2s_jax(x1, x2, permutations=99, seed=1, two_tailed=True)
+        assert overfit is False
+        _, p, overfit = ksnd2s_jax(x1, x1 + 1e-3, permutations=99, seed=1, two_tailed=True)
+        assert 0 < p <= 1
+        assert isinstance(overfit, bool)
+
+    def test_alpha_validated_and_the_analytic_mode_refused(self):
+        rng = np.random.default_rng(20)
+        x1, x2 = sample(rng, 20, 2), sample(rng, 20, 2)
+        with pytest.raises(ValueError, match="alpha"):
+            ksnd2s_jax(x1, x2, permutations=5, two_tailed=True, alpha=0.0)
+        with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
+            ksnd2s_jax(x1, x2, two_tailed=True)
+
+    def test_too_few_permutations_for_alpha_warns(self):
+        rng = np.random.default_rng(21)
+        x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
+        with pytest.warns(UserWarning, match=r"permutations=18 .*>= 19"):
+            ksnd2s_jax(x1, x2, permutations=18, seed=0, two_tailed=True)

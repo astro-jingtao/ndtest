@@ -106,6 +106,16 @@ Under the null hypothesis the two samples come from one distribution, the pooled
 - The smallest p-value is $1/(1 + N)$: 0.005 at `N = 199`. A smaller p-value needs more relabellings.
 - The p-value is a multiple of $1/(1 + N)$ and never 0. The relabellings are compared with the observed statistic as whole numbers, so a relabelling whose statistic equals the observed one counts.
 
+### The two-tailed mode and the overfit flag
+
+The statistic is 0 for two identical samples and positive for two random samples of one distribution, so an observed statistic below the relabelled ones is also evidence against the exchangeability: it says that the two samples are closer together than chance would produce. With `two_tailed=True` `ksnd2s` and `ksnd2s_jax` double the smaller tail,
+
+$$
+p = \frac{1 + \min\bigl(2 \min(c_{\ge}, c_{\le}),\, P\bigr)}{1 + P},
+$$
+
+with $c_{\ge}$ and $c_{\le}$ the numbers of relabellings with a statistic at least and at most the observed one, and return a third value `overfit`, true when the lower-tail p-value $(1 + c_{\le})/(1 + P)$ is at most `alpha`. Under the null hypothesis that happens with probability at most `alpha`; it happens for two samples that are not independent, such as a sample drawn from a model that was fitted to the other. The lower-tail p-value is bounded below by $1/(1 + P)$, so the flag can fire only from $P \ge 1/\alpha - 1$ relabellings on, 19 at `alpha = 0.05`; with fewer, the test warns. The analytic approximation of the two-dimensional p-value has no lower tail, so it takes no `two_tailed`. The mode is the one of the energy test ([energy_theory.md](energy_theory.md#two-tailed-mode-and-the-overfit-flag)); it is distinct from the two-sidedness of the statistic of Section 1, which counts deviations of either sign and is judged by one upper tail.
+
 ## 4. How the backends compute
 
 **The Fortran kernel, two dimensions.** `ksnd2s` in two dimensions sorts both samples by $x$, ranks the $y$ coordinates over the pooled sample, and sweeps the points in the order of $x$: the quadrant counts of an origin are the sums of the numbers of points so far in the two halves of the $y$ ranks, which two Fenwick trees keep up to date. One evaluation takes $(n_1 + n_2) \log(n_1 + n_2)$ steps. For a permutation p-value the pooled sample is sorted and ranked once, and a relabelling only splits it.

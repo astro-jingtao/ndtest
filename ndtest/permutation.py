@@ -1,6 +1,6 @@
 """The infrastructure that the permutation tests of the package share.
 
-A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)` is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return.
+A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)` is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return. The two-tailed mode doubles the smaller of the two tails and reports a statistic in the lower tail, the two samples closer together than random relabellings make them, as an `overfit` flag at a level `alpha`.
 
 The tests that use this module are :func:`ndtest.ks.ksnd2s` and :func:`ndtest.energy.energynd2s` on the CPU. The backends on a jax device draw their relabellings on the device.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from typing import NamedTuple
+import warnings
 
 import numpy as np
 
@@ -102,6 +103,45 @@ def _two_tailed_p_value(count_ge: int, count_le: int, permutations: int) -> floa
     if permutations < 0:
         raise ValueError(f"permutations must be non-negative, not {permutations}")
     return (1 + min(2 * min(count_ge, count_le), permutations)) / (1 + permutations)
+
+
+def _assemble_pvalue(
+    test_stat: float,
+    count_ge: int,
+    count_le: int,
+    *,
+    permutations: int,
+    two_tailed: bool,
+    alpha: float,
+) -> tuple[float, float] | tuple[float, float, bool]:
+    """Permutation p-value from the two tail counts, one- or two-tailed, with the ``overfit``
+    flag of the two-tailed mode: the observed statistic lies in the lower tail of the
+    permutation null at level ``alpha``. Below
+    ``permutation_resolution(alpha=alpha).permutations`` the flag is always False; the public
+    tests warn there (:func:`_warn_if_flag_cannot_fire`)."""
+    if not two_tailed:
+        return float(test_stat), _p_value(count_ge, permutations)
+    return (
+        float(test_stat),
+        _two_tailed_p_value(count_ge, count_le, permutations),
+        _p_value(count_le, permutations) <= alpha,
+    )
+
+
+def _warn_if_flag_cannot_fire(permutations: int, alpha: float) -> None:
+    """UserWarning when the overfit flag cannot fire at ``alpha``: the
+    lower-tail p-value is bounded below by ``1 / (1 + permutations)``, so
+    fewer than ``permutation_resolution(alpha=alpha).permutations``
+    permutations keep the flag False whatever the samples."""
+    needed = permutation_resolution(alpha=alpha).permutations
+    if permutations < needed:
+        warnings.warn(
+            f"permutations={permutations} cannot raise the overfit flag at "
+            f"alpha={alpha}: the smallest lower-tail p-value is "
+            f"1 / (1 + permutations) = {1 / (1 + permutations):.3g} > alpha. "
+            f"Use permutations >= {needed} (permutation_resolution gives the count).",
+            stacklevel=3,
+        )
 
 
 def _relabellings(n: int, count: int, rng: np.random.Generator) -> np.ndarray:

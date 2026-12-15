@@ -22,10 +22,11 @@ from scipy.stats import kstwobign
 
 from ndtest.maxdist import ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
 from ndtest.permutation import (
+    _assemble_pvalue,
     _check_optional_nonnegative_int,
     _check_optional_positive_int,
-    _p_value,
     _relabellings,
+    _warn_if_flag_cannot_fire,
 )
 
 __all__ = ["ksnd2s"]
@@ -74,6 +75,26 @@ def _resolve_method(method: str, dims: int, n: int, permutations: int | None) ->
     return "matmul"
 
 
+def _check_route_options(
+    method: str, block_bytes: int | None, count_entries: int | None, max_block_rows: int | None
+) -> tuple[str, int | None, int | None, int | None]:
+    """`method` and the three block limits of the matrix-product route, checked: the limits
+    are positive integers and are refused with `method='kernel'`."""
+    if method not in _METHODS:
+        raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
+    block_bytes = _check_optional_positive_int("block_bytes", block_bytes)
+    count_entries = _check_optional_positive_int("count_entries", count_entries)
+    max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
+    if method == "kernel" and (
+        block_bytes is not None or count_entries is not None or max_block_rows is not None
+    ):
+        raise ValueError(
+            "block_bytes, count_entries and max_block_rows apply to the matrix-product route "
+            "only, not method='kernel'"
+        )
+    return method, block_bytes, count_entries, max_block_rows
+
+
 def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
     x1: ArrayLike,
     x2: ArrayLike,
@@ -86,7 +107,9 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     block_bytes: int | None = None,
     count_entries: int | None = None,
     max_block_rows: int | None = None,
-) -> tuple[np.floating, np.floating]:
+    two_tailed: bool = False,
+    alpha: float = 0.05,
+) -> tuple[np.floating, np.floating] | tuple[np.floating, np.floating, bool]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions.
 
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
@@ -107,7 +130,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         Number of random relabellings of the pooled sample that estimate the p-value: the
         p-value is a multiple of `1 / (permutations + 1)` and is never 0. 0 returns the
         statistic with a p-value of 1. If None, the analytic approximation is used, which
-        exists for two dimensions only.
+        exists for two dimensions only and has no lower tail, so it takes no `two_tailed`.
     n_jobs : int, optional
         The number of jobs. With the kernels each job runs relabellings; with the matrix
         products each job walks a contiguous range of the pooled points, for the observed
@@ -142,6 +165,15 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         Hard upper bound on the number of origins per block in the matrix-product route. None
         applies no row cap beyond `block_bytes` and `count_entries`. Refused with
         `method='kernel'`.
+    two_tailed : bool, default=False
+        Return the two-tailed p-value and the lower-tail `overfit` flag, as
+        :func:`ndtest.energy.energynd2s` does: the p-value doubles the smaller of the two tails
+        of the permutation null, and `overfit` reports an observed statistic in the lower tail
+        at level `alpha`, the two samples closer together than random relabellings of the
+        pooled sample make them. Refused with `permutations=None`.
+    alpha : float, default=0.05
+        Lower-tail level for `overfit` (two-tailed mode; with a permutation count, warns if
+        `permutations < 1 / alpha - 1`).
 
     Returns
     -------
@@ -149,7 +181,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         KS statistic.
     p : float
         The p-value of the upper tail: the probability, under the null hypothesis, of a
-        statistic at least as large as `D`.
+        statistic at least as large as `D`; with `two_tailed=True` twice the smaller of the two
+        tails, capped at 1.
+    overfit : bool, optional
+        Returned only when `two_tailed=True`.
 
     Notes
     -----
@@ -165,7 +200,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     samples, so a deviation of either sign counts, the first sample above the second in an
     orthant or below it: the test detects that either sample lies above the other, and that
     is the sense in which the test is two-sided. Its p-value is the one upper tail of the
-    null, the probability of a statistic at least as large as the observed one.
+    null, the probability of a statistic at least as large as the observed one. The
+    two-tailed mode is another matter: with `two_tailed=True` the p-value of the permutation
+    null doubles the smaller of its two tails, and the lower tail, a statistic smaller than
+    random relabellings give, is the signal of the `overfit` flag.
 
     With `permutations=N`, N random relabellings of the pooled sample split it again into two
     samples of the sizes n1 and n2. The p-value is `(1 + number of relabellings whose statistic
@@ -187,7 +225,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         `n_jobs` is 0, `method` is not one of `'auto'`, `'kernel'`, `'matmul'`,
         `method='kernel'` is requested outside two, three and four dimensions, or any of
         `block_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
-        passed together with `method='kernel'`).
+        passed together with `method='kernel'`), `two_tailed=True` with `alpha` outside
+        `(0, 1)` or with `permutations=None`.
 
     References
     ----------
@@ -198,18 +237,16 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
 
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
-    if method not in _METHODS:
-        raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
-    block_bytes = _check_optional_positive_int("block_bytes", block_bytes)
-    count_entries = _check_optional_positive_int("count_entries", count_entries)
-    max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
-    if method == "kernel" and (
-        block_bytes is not None or count_entries is not None or max_block_rows is not None
-    ):
+    if two_tailed and not 0 < alpha < 1:
+        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+    if permutations is None and two_tailed:
         raise ValueError(
-            "block_bytes, count_entries and max_block_rows apply to the matrix-product route "
-            "only, not method='kernel'"
+            "two_tailed=True needs the permutation p-value: the analytic approximation has no "
+            "lower tail; give a number of permutations"
         )
+    method, block_bytes, count_entries, max_block_rows = _check_route_options(
+        method, block_bytes, count_entries, max_block_rows
+    )
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
     dims = x1.shape[1]
@@ -219,15 +256,56 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
             "give a number of permutations"
         )
     route = _resolve_method(method, dims, n1 + n2, permutations)
+    D, count_ge, count_le = _permutation_counts(
+        x1,
+        x2,
+        route,
+        0 if permutations is None else permutations,
+        n_jobs=n_jobs,
+        rng=rng,
+        backend=backend,
+        block_bytes=block_bytes,
+        count_entries=count_entries,
+        max_block_rows=max_block_rows,
+    )
+    if permutations is None:
+        return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
+    if two_tailed:
+        _warn_if_flag_cannot_fire(permutations, alpha)
+    stat, p, *flag = _assemble_pvalue(
+        D, count_ge, count_le, permutations=permutations, two_tailed=two_tailed, alpha=alpha
+    )
+    return (np.float64(stat), np.float64(p), *flag)
+
+
+def _permutation_counts(  # noqa: PLR0913 - the options are those of the test
+    x1: np.ndarray,
+    x2: np.ndarray,
+    route: str,
+    permutations: int,
+    *,
+    n_jobs: int,
+    rng: np.random.Generator | int | None,
+    backend: str | None,
+    block_bytes: int | None,
+    count_entries: int | None,
+    max_block_rows: int | None,
+) -> tuple[np.floating, int, int]:
+    """The statistic of the observed split and the numbers of relabellings whose statistic is
+    at least and at most it, as whole numbers over n1 n2, over `permutations` relabellings
+    (0 gives the statistic alone, with counts of 0). The two-dimensional kernel route draws its
+    relabellings one at a time; every other route holds the labels of all the splits at once."""
+    n1, n2 = len(x1), len(x2)
+    dims = x1.shape[1]
     if dims == 2 and route == "kernel":
         D = avgmaxdist(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
-        if permutations is None:
-            return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
+        if not permutations:
+            return D, 0, 0
         pooled = _sorted_pooled(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1])
-        observed = round(D * 2 * n1 * n2)
-        return D, _relabelling_p_value(
-            pooled, observed, permutations, n_jobs=n_jobs, rng=rng, backend=backend
+        count_ge, count_le = _relabelling_counts(
+            pooled, round(D * 2 * n1 * n2), permutations, n_jobs=n_jobs, rng=rng, backend=backend
         )
+        return D, count_ge, count_le
     labels = _split_labels(n1, n2, permutations, rng)
     ranks = _ranks(x1, x2)
     if route == "kernel":
@@ -255,13 +333,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         )
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
-    if permutations is None:
-        return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
-    count = np.sum(total[1:] >= total[0])
-    return D, np.float64(_p_value(int(count), permutations))
+    return D, int(np.sum(total[1:] >= total[0])), int(np.sum(total[1:] <= total[0]))
 
 
-def _relabelling_p_value(
+def _relabelling_counts(
     pooled: _SortedPooled,
     observed: int,
     permutations: int,
@@ -269,8 +344,9 @@ def _relabelling_p_value(
     n_jobs: int,
     rng: np.random.Generator | int | None,
     backend: str | None,
-) -> np.floating:
-    """The permutation p-value of the two-dimensional kernel: every relabelling is one
+) -> tuple[int, int]:
+    """The numbers of relabellings whose numerator is at least and at most the observed one,
+    for the permutation p-value of the two-dimensional kernel: every relabelling is one
     `_relabeled_numerator`, drawn from `rng` one at a time so that the jobs never hold the
     relabellings of the whole count."""
     rng = np.random.default_rng(rng)
@@ -279,8 +355,8 @@ def _relabelling_p_value(
         numerators = parallel(
             delayed(_relabeled_numerator)(pooled, relabelling) for relabelling in relabellings
         )
-    count = int(np.sum(np.asarray(numerators, dtype=np.int64) >= observed))
-    return np.float64(_p_value(count, permutations))
+    numerators = np.asarray(numerators, dtype=np.int64)
+    return int(np.sum(numerators >= observed)), int(np.sum(numerators <= observed))
 
 
 class _SortedPooled(NamedTuple):

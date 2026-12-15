@@ -21,7 +21,6 @@ from ndtest.energy import (
     DEFAULT_NULL_LAW,
     EnergyNull,
     _assemble_energy_null,
-    _assemble_pvalue,
     _check_block_bytes,
     _check_law,
     _check_layout,
@@ -31,9 +30,13 @@ from ndtest.energy import (
     _law_of_test,
     _NullSums,
     _resolve_scale,
+)
+from ndtest.permutation import (
+    _assemble_pvalue,
+    _check_optional_nonnegative_int,
+    _fresh_seed,
     _warn_if_flag_cannot_fire,
 )
-from ndtest.permutation import _check_optional_nonnegative_int, _fresh_seed
 from ndtest.permutation_jax import _permutation_rows
 
 __all__ = ["energy_distance_jax", "energy_null_jax", "energynd2s_jax"]

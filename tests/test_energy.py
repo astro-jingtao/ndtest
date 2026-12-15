@@ -14,7 +14,6 @@ from ndtest.energy import (
     _INVERSION_BYTES,
     _PERM_BLOCK_BYTES,
     _QF_WORK,
-    _assemble_pvalue,
     _chunk_energy_distance,
     _chunk_within_scales,
     _inversion_chunk_panels,
@@ -30,7 +29,7 @@ from ndtest.energy import (
     energy_null,
     energynd2s,
 )
-from ndtest.permutation import permutation_resolution
+from ndtest.permutation import _assemble_pvalue, permutation_resolution
 
 
 class TestDocumentedUsage:

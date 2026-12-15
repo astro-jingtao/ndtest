@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import math
 from typing import NamedTuple
-import warnings
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -24,13 +23,12 @@ from scipy.spatial.distance import cdist
 from scipy.stats import chi2
 
 from ndtest.permutation import (
+    _assemble_pvalue,
     _check_optional_nonnegative_int,
     _check_optional_positive_int,
     _check_positive_int,
-    _p_value,
     _relabellings,
-    _two_tailed_p_value,
-    permutation_resolution,
+    _warn_if_flag_cannot_fire,
 )
 
 __all__ = [
@@ -328,45 +326,6 @@ def _energy_test_chunked(
         count_ge += stat >= test_stat
         count_le += stat <= test_stat
     return test_stat, count_ge, count_le
-
-
-def _assemble_pvalue(
-    test_stat: float,
-    count_ge: int,
-    count_le: int,
-    *,
-    permutations: int,
-    two_tailed: bool,
-    alpha: float,
-) -> tuple[float, float] | tuple[float, float, bool]:
-    """Permutation p-value from the two tail counts, one- or two-tailed, with the ``overfit``
-    flag of the two-tailed mode: the observed statistic lies in the lower tail of the
-    permutation null at level ``alpha``. Below
-    ``permutation_resolution(alpha=alpha).permutations`` the flag is always False; the public
-    tests warn there (:func:`_warn_if_flag_cannot_fire`)."""
-    if not two_tailed:
-        return float(test_stat), _p_value(count_ge, permutations)
-    return (
-        float(test_stat),
-        _two_tailed_p_value(count_ge, count_le, permutations),
-        _p_value(count_le, permutations) <= alpha,
-    )
-
-
-def _warn_if_flag_cannot_fire(permutations: int, alpha: float) -> None:
-    """UserWarning when the overfit flag cannot fire at ``alpha``: the
-    lower-tail p-value is bounded below by ``1 / (1 + permutations)``, so
-    fewer than ``permutation_resolution(alpha=alpha).permutations``
-    permutations keep the flag False whatever the samples."""
-    needed = permutation_resolution(alpha=alpha).permutations
-    if permutations < needed:
-        warnings.warn(
-            f"permutations={permutations} cannot raise the overfit flag at "
-            f"alpha={alpha}: the smallest lower-tail p-value is "
-            f"1 / (1 + permutations) = {1 / (1 + permutations):.3g} > alpha. "
-            f"Use permutations >= {needed} (permutation_resolution gives the count).",
-            stacklevel=3,
-        )
 
 
 def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:

@@ -1,8 +1,10 @@
 """Tests of the two-sample Kolmogorov-Smirnov test on the CPU: the two-dimensional kernel, the
 test of any number of dimensions and its routes."""
 
+import itertools
 import threading
 import time
+import warnings
 
 from joblib import Parallel
 import numpy as np
@@ -319,6 +321,151 @@ class TestPermutationStatistic:
                 * 80
             )
             assert _relabeled_numerator(pooled, relabelling) == expected
+
+
+class TestTwoTailed:
+    """Two-tailed mode of the permutation p-value: the smaller tail doubles and the lower
+    tail raises the `overfit` flag at level alpha, as in `energynd2s`."""
+
+    @staticmethod
+    def _relabelling_numerators(monkeypatch, numerators) -> None:
+        """Make the relabellings of the two-dimensional kernel return the statistics
+        `numerators` in turn, starting again at the first in every call."""
+        following = itertools.cycle(numerators)
+        monkeypatch.setattr(ndtest.ks, "_relabeled_numerator", lambda *args: next(following))
+
+    def test_counts_to_pvalue_and_flag(self, monkeypatch, two_samples):
+        (x1, y1), (x2, y2) = two_samples
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
+        d, _ = ksnd2s(first, second, permutations=0)
+        observed = round(d * 2 * 300 * 350)
+        P = 99
+        # observed above 79 of 99 relabelled statistics
+        self._relabelling_numerators(monkeypatch, [observed - 1] * 79 + [observed + 1] * 20)
+        stat, p, overfit = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
+        assert stat == d
+        assert p == pytest.approx((1 + 2 * 20) / (1 + P))
+        assert overfit is False
+        assert p.dtype == np.float64
+        assert ksnd2s(first, second, permutations=P, rng=0) == (
+            stat,
+            pytest.approx((1 + 20) / (1 + P)),
+        )
+        # both tails sizable
+        self._relabelling_numerators(monkeypatch, [observed - 1] * 49 + [observed + 1] * 50)
+        _, p, overfit = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
+        assert p == pytest.approx((1 + 2 * 49) / (1 + P))
+        assert overfit is False
+        # observed at the bottom of the null: the overfit flag
+        self._relabelling_numerators(monkeypatch, [observed + 1] * P)
+        _, p, overfit = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
+        assert p == pytest.approx(1 / (1 + P))
+        assert overfit is True
+        # ties count in both tails: the doubled tail is capped at P
+        self._relabelling_numerators(monkeypatch, [observed] * P)
+        _, p, overfit = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
+        assert p == pytest.approx(1.0)
+        assert overfit is False
+
+    def test_matrix_products_route_counts_both_tails(self, monkeypatch):
+        rng = np.random.default_rng(40)
+        x1, x2 = rng.normal(size=(30, 5)), rng.normal(size=(40, 5)) + 0.5
+        P = 99
+        # the statistic of every split as two whole numbers over n1 n2 whose sum is the
+        # numerator: the observed split, then 98 relabellings above it and one below it
+        half = 50
+        numerators = np.full((2, 1 + P), half, dtype=np.int64)
+        numerators[:, 1:] = half + 1
+        numerators[:, P] = half - 1
+        monkeypatch.setattr(ndtest.ks, "_product_numerators", lambda *args, **kwargs: numerators)
+        stat, p, overfit = ksnd2s(x1, x2, permutations=P, rng=0, two_tailed=True)
+        assert stat == np.float64(2 * half / (2 * 30 * 40))
+        assert p == pytest.approx((1 + 2 * 1) / (1 + P))
+        assert overfit is True
+
+    def test_flag_follows_alpha(self, monkeypatch, two_samples):
+        (x1, y1), (x2, y2) = two_samples
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
+        d, _ = ksnd2s(first, second, permutations=0)
+        observed = round(d * 2 * 300 * 350)
+        # lower-tail p-value (1 + 9) / (1 + 99) = 0.1
+        self._relabelling_numerators(monkeypatch, [observed - 1] * 9 + [observed + 1] * 90)
+        assert ksnd2s(first, second, permutations=99, two_tailed=True, alpha=0.05)[2] is False
+        assert ksnd2s(first, second, permutations=99, two_tailed=True, alpha=0.1)[2] is True
+
+    def test_alpha_validated_in_two_tailed_mode(self, two_samples):
+        (x1, y1), (x2, y2) = two_samples
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
+        with pytest.raises(ValueError, match="alpha"):
+            ksnd2s(first, second, two_tailed=True, permutations=10, alpha=1.0)
+        ksnd2s(first, second, alpha=1.0)  # unused one-tailed: accepted
+
+    def test_analytic_p_value_takes_no_two_tailed_mode(self, two_samples):
+        (x1, y1), (x2, y2) = two_samples
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
+        with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
+            ksnd2s(first, second, two_tailed=True)
+
+    def test_too_few_permutations_for_alpha_warns(self, monkeypatch, two_samples):
+        (x1, y1), (x2, y2) = two_samples
+        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
+        d, _ = ksnd2s(first, second, permutations=0)
+        observed = round(d * 2 * 300 * 350)
+        # the smallest lower-tail p-value is 1 / (1 + P): at alpha = 0.05 the flag can fire
+        # from P = 19 on; below that it cannot, and a warning says so
+        self._relabelling_numerators(monkeypatch, [observed + 1] * 30)
+        with pytest.warns(UserWarning, match=r"permutations=18 .*>= 19"):
+            _, _, overfit = ksnd2s(first, second, permutations=18, two_tailed=True)
+        assert overfit is False
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _, _, overfit = ksnd2s(first, second, permutations=19, two_tailed=True)
+            assert overfit is True
+            # one-tailed mode computes no flag: no requirement on P
+            ksnd2s(first, second, permutations=1)
+        with pytest.warns(UserWarning, match=r"permutations=8 .*>= 9"):
+            ksnd2s(first, second, permutations=8, two_tailed=True, alpha=0.1)
+
+    def test_identical_samples_flag_overfit(self):
+        rng = np.random.default_rng(41)
+        x = rng.normal(size=(120, 2))
+        stat, p, overfit = ksnd2s(x, x, permutations=200, rng=0, two_tailed=True)
+        assert stat == 0.0
+        assert p == pytest.approx(1 / 201)
+        assert overfit is True
+        # the same in the matrix-product route and in five dimensions
+        assert ksnd2s(x, x, permutations=200, rng=0, two_tailed=True, method="matmul")[2] is True
+        x5 = rng.normal(size=(60, 5))
+        assert ksnd2s(x5, x5, permutations=99, rng=0, two_tailed=True)[2] is True
+
+    def test_shifted_samples_small_p_no_overfit(self):
+        rng = np.random.default_rng(42)
+        x1 = rng.normal(size=(200, 2))
+        x2 = rng.normal(size=(200, 2)) + 2.0
+        _, p, overfit = ksnd2s(x1, x2, permutations=200, rng=0, two_tailed=True)
+        assert p == pytest.approx(1 / 201)
+        assert overfit is False
+
+    def test_routes_and_job_counts_agree(self):
+        rng = np.random.default_rng(43)
+        x1, x2 = rng.normal(size=(60, 2)), rng.normal(size=(80, 2)) + 0.3
+        kernel = ksnd2s(x1, x2, permutations=40, rng=7, two_tailed=True, method="kernel")
+        products = ksnd2s(x1, x2, permutations=40, rng=7, two_tailed=True, method="matmul")
+        assert kernel[0] == pytest.approx(products[0], rel=1e-12)
+        assert kernel[1:] == products[1:]
+        parallel = ksnd2s(x1, x2, permutations=40, rng=7, two_tailed=True, n_jobs=2)
+        assert parallel[1:] == kernel[1:]
+
+    def test_overfit_flag_false_positive_rate_under_null(self):
+        # under H0 the lower tail rejects at level alpha; 100 replicates give a binomial sd
+        # of about 2 percentage points
+        rng = np.random.default_rng(44)
+        flagged = 0
+        for _ in range(100):
+            x1 = rng.normal(size=(100, 2))
+            x2 = rng.normal(size=(100, 2))
+            flagged += ksnd2s(x1, x2, permutations=99, rng=rng, two_tailed=True)[2]
+        assert 0 <= flagged <= 12
 
 
 class TestKsnd2s:
