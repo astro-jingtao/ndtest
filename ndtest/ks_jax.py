@@ -101,7 +101,8 @@ def ksnd2s_jax(
     D : float
         KS statistic.
     p : float
-        Two-tailed p-value.
+        The p-value of the upper tail: the probability, under the null hypothesis, of a
+        statistic at least as large as `D`.
 
     Notes
     -----

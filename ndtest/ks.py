@@ -148,7 +148,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     D : float
         KS statistic.
     p : float
-        Two-tailed p-value.
+        The p-value of the upper tail: the probability, under the null hypothesis, of a
+        statistic at least as large as `D`.
 
     Notes
     -----
@@ -159,6 +160,12 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     dimensions use the matrix-product route, whose time grows with the square of the size of
     the pooled sample. The origins are walked in blocks, so the memory of the matrix-product
     route is that of one block per job whatever the sample.
+
+    The statistic is the largest absolute difference between the fractions of the two
+    samples, so a deviation of either sign counts, the first sample above the second in an
+    orthant or below it: the test detects that either sample lies above the other, and that
+    is the sense in which the test is two-sided. Its p-value is the one upper tail of the
+    null, the probability of a statistic at least as large as the observed one.
 
     With `permutations=N`, N random relabellings of the pooled sample split it again into two
     samples of the sizes n1 and n2. The p-value is `(1 + number of relabellings whose statistic
