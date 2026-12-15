@@ -222,10 +222,10 @@ def _masked_energy_stats_blocked(
 def _energy_null_jax_kernel(z: jax.Array, nx: int, batch_size: int | None, law: str) -> jax.Array:
     """The ingredients of the closed-form null in one jitted call: the observed statistic,
     then the trace, the sum of the squared entries and the sum of the squared diagonal of
-    the centered matrix ``A = -C d C``, then what the law adds, the trace of its cube for
-    the three-moment law and its eigenvalues, largest first, for the quadratic law. With
-    `batch_size` the pooled distance matrix is walked in slabs that are never held
-    together; the trace of the cube is then the sum over the pairs of slabs of the product
+    the centered matrix ``A = -C d C``, then what the law adds, the traces of its cube and
+    of its fourth power for the three-moment law and its eigenvalues, largest first, for the
+    quadratic law. With `batch_size` the pooled distance matrix is walked in slabs that are
+    never held together; the two traces are then sums over the pairs of slabs of the product
     of two slabs, so every slab is built once more per slab."""
     n = z.shape[0]
     if batch_size is None:
@@ -241,8 +241,10 @@ def _energy_null_jax_kernel(z: jax.Array, nx: int, batch_size: int | None, law: 
         if law == "rank_one":
             return sums
         if law == "three_moment":
-            cube = jnp.sum(_exact_dot(centered, centered) * centered)
-            return jnp.concatenate([sums, cube[None]])
+            squared = _exact_dot(centered, centered)
+            cube = jnp.sum(squared * centered)
+            fourth = jnp.sum(squared * squared)
+            return jnp.concatenate([sums, cube[None], fourth[None]])
         return jnp.concatenate([sums, jnp.linalg.eigvalsh(centered)[::-1]])
 
     z_padded, valid, b, n_blocks = _pad_rows(z, batch_size)
@@ -278,40 +280,42 @@ def _energy_null_jax_kernel(z: jax.Array, nx: int, batch_size: int | None, law: 
             * valid_i[:, None]
         )
 
-    def cube_share(a_ij: jax.Array) -> jax.Array:
-        """The share of a slab ``a_ij = A[I, :]`` in the trace of the cube: the blocks
-        ``A[I, :] @ A[:, J]`` against ``A[I, J]``, one block of columns at a time."""
+    def power_shares(a_ij: jax.Array) -> jax.Array:
+        """The shares of a slab ``a_ij = A[I, :]`` in the traces of the cube and of the fourth
+        power of ``A``: the blocks ``A[I, :] @ A[:, J]`` against ``A[I, J]`` and against
+        themselves, one block of columns at a time."""
 
         def columns(j: jax.Array) -> jax.Array:
+            product = _exact_dot(a_ij, centered_slab(j).T)
             a_block = jax.lax.dynamic_slice(a_ij, (0, j * b), (b, b))
-            return jnp.sum(_exact_dot(a_ij, centered_slab(j).T) * a_block)
+            return jnp.stack([jnp.sum(product * a_block), jnp.sum(product * product)])
 
-        return jnp.sum(jax.lax.map(columns, jnp.arange(n_blocks)))
+        return jnp.sum(jax.lax.map(columns, jnp.arange(n_blocks)), axis=0)
 
     zero = jnp.zeros((), dtype=z.dtype)
 
     def slab_sums(
         carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array], i: jax.Array
     ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array], None]:
-        """Add the contributions of slab `i` to the three sums, and to the trace of the
-        cube when the three-moment law asks for it."""
+        """Add the contributions of slab `i` to the three sums, and to the traces of the
+        cube and of the fourth power when the three-moment law asks for them."""
         a_ij = centered_slab(i)
         diagonal = jnp.diagonal(jax.lax.dynamic_slice(a_ij, (0, i * b), (b, b)))
-        trace, sq_sum, diag_sq, cube = carry
+        trace, sq_sum, diag_sq, powers = carry
         if law == "three_moment":
-            cube = cube + cube_share(a_ij)
+            powers = powers + power_shares(a_ij)
         return (
             trace + jnp.sum(diagonal),
             sq_sum + jnp.sum(a_ij**2),
             diag_sq + jnp.sum(diagonal**2),
-            cube,
+            powers,
         ), None
 
-    (trace, sq_sum, diag_sq, cube), _ = jax.lax.scan(
-        slab_sums, (zero, zero, zero, zero), jnp.arange(n_blocks)
+    (trace, sq_sum, diag_sq, powers), _ = jax.lax.scan(
+        slab_sums, (zero, zero, zero, jnp.zeros((2,), z.dtype)), jnp.arange(n_blocks)
     )
     sums = jnp.stack([stat, trace, sq_sum, diag_sq])
-    return sums if law == "rank_one" else jnp.concatenate([sums, cube[None]])
+    return sums if law == "rank_one" else jnp.concatenate([sums, powers])
 
 
 def _energy_null_jax(
@@ -324,8 +328,9 @@ def _energy_null_jax(
     inversion_bytes: int = _INVERSION_BYTES,
 ) -> tuple[EnergyNull, float | None]:
     """The closed-form null of `law` on the device: the device gives the sums of the
-    centered matrix, the host turns them into the exact mean and standard deviation, the
-    standardized statistic and the p-value, in float64. Returns the :class:`EnergyNull`
+    centered matrix, and under the three-moment law the traces of its cube and of its fourth
+    power; the host turns them into the exact mean and standard deviation, the standardized
+    statistic and the p-value, in float64. Returns the :class:`EnergyNull`
     and, for the quadratic law, its lower-tail probability (None otherwise)."""
     nx = x1.shape[0]
     n = nx + x2.shape[0]
@@ -345,7 +350,7 @@ def _energy_null_jax(
             nx,
             n,
             float(out[4]) if law == "three_moment" else None,
-            None,
+            float(out[5]) if law == "three_moment" else None,
             out[4:] if law == "quadratic" else None,
         ),
         law=law,
