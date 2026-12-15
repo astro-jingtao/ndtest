@@ -94,6 +94,34 @@ It takes the options of `energynd2s` but `rng`, which `seed` replaces: the relab
 
 The whole-sample test holds the pooled distance matrix (8 bytes per pair with numpy, 4 bytes per pair in float32 on a jax device), while the chunked test holds none of it and `batch_size` holds one row block of it at a time. CPU and GPU timings for the whole-sample, chunked, blocked (`batch_size`) and closed-form modes are in [docs/performance.md](docs/performance.md#2-energy-test).
 
+## The options side by side
+
+Every option has one meaning across the four test functions; a cell holds the default value, or the reason why the function takes no such option. The docstrings give the details of each option.
+
+| Option | Meaning | `ksnd2s` | `ksnd2s_jax` | `energynd2s` | `energynd2s_jax` |
+|---|---|---|---|---|---|
+| `x1, x2` | the two samples, arrays of shape (n, d) | taken | taken | taken | taken |
+| `permutations` | number of random relabellings behind the p-value; None draws none and takes the p-value from the analytic approximation of the null | `None` | `None` | `200` | `200` |
+| `rng` | seed or generator of the relabellings, as `numpy.random.default_rng` takes one | `None` | drawn from `seed` | `None` | drawn from `seed` |
+| `seed` | integer seed of the relabellings that `jax.random` draws | drawn from `rng` | `None` | drawn from `rng` | `None` |
+| `n_jobs`, `backend` | joblib jobs that share the relabellings (kernels) or the origins (matrix products), and their backend | `1`, `"threading"` | one call on the device | the matrix products run in the threads of the BLAS | one call on the device |
+| `method` | route of the statistic | `"auto"` | matrix products only | one route | one route |
+| `indicator_bytes` | byte budget of the indicator matrices of a block of origins | `None` (60 MiB per job, 240 MiB at most) | `2**29` | no indicator matrices: one matrix product with the distance matrix | no indicator matrices |
+| `count_entries` | entry cap of the count buffers of a block of origins | `None` (`2**19`, scaled with `indicator_bytes`) | `None` (no cap) | no count buffers | no count buffers |
+| `max_block_rows` | row cap of a block of origins | `None` (no cap) | `1024` | no blocks of origins | no blocks of origins |
+| `two_tailed`, `alpha` | two-tailed p-value, and the level of the `overfit` flag in the lower tail | `False`, `0.05` | `False`, `0.05` | `False`, `0.05` | `False`, `0.05` |
+| `scale` | per-feature multipliers applied before the distances | the statistic depends on the ranks alone | the statistic depends on the ranks alone | `None` | `None` |
+| `batch_size` | rows of one slab of the pooled distance matrix, held one slab at a time | no distance matrix | no distance matrix | `None` (whole matrix) | `None` (whole matrix) |
+| `chunk_size`, `chunk_iter` | points of a sub-sample and draws per Monte Carlo estimate of the statistic | the statistic is exact at every size, no estimate | the statistic is exact at every size, no estimate | `None`, `None` | `None`, `None` |
+| `chunk_unbiased` | drop the self-pairs of the sub-samples from the estimate | no chunked mode | no chunked mode | `False` | `False` |
+| `chunk_n_jobs`, `chunk_backend` | joblib jobs that evaluate the relabellings of the chunked test, and their backend | no chunked mode | one jitted call per block of relabellings | `1`, `"threading"` | one jitted call per block of relabellings |
+| `chunk_block_bytes` | byte budget of one block of relabelling orders of the chunked test | no chunked mode | no chunked mode | one relabelling drawn at a time | `2**26` |
+| `block_bytes` | byte budget of one block of relabellings of the whole-sample test | relabellings not blocked: the labels of all of them at once, 8 bytes per relabelling and point | relabellings not blocked, same | `2**28` | relabellings not blocked: the masks of all of them at once, 4 bytes per relabelling and point |
+| `law` | law of the closed-form null that gives the p-value with `permutations=None` | one approximation, in two dimensions | one approximation, in two dimensions | `None` (`"three_moment"`) | `None` (`"three_moment"`) |
+| `work_cap`, `inversion_bytes` | work cap and byte budget of Imhof's inversion under `law="quadratic"` | no inversion | no inversion | `20_000_000`, `2**24` | `20_000_000`, `2**24` |
+
+With `permutations=None` the Kolmogorov–Smirnov tests take the analytic approximation of Press et al. (2007), which exists in two dimensions only, and the energy tests the closed-form null of `law`. Every byte budget, cap and count is validated as a positive integer, and a budget that a mode does not use is refused in that mode when it is not left at its default.
+
 ## Kolmogorov–Smirnov test or energy test
 
 The two statistics see an alternative through different quantities. The Kolmogorov–Smirnov statistic is built from the difference between two fractions of the samples, so it responds to an alternative in proportion to how far that alternative moves a distribution function. The energy distance averages the pairwise distances, so every feature weighs by its spread. The table measures both tests on two samples of 1,000 points in the plane. The first sample has x standard normal and y = x + noise with standard normal noise; the second sample changes one thing, the noise or the location of y. Each entry is the fraction of pairs of samples whose p-value from 199 relabellings is at most 0.05: 200 pairs, except 500 in the first row.
