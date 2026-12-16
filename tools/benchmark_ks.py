@@ -4,7 +4,7 @@ For each size in `--n`, two samples of that many points in `--dims` dimensions a
 Sample 1 has independent standard normal coordinates and in sample 2 the last coordinate is
 the sum of the first and standard normal noise. In two dimensions the script times one
 evaluation of the statistic in one direction and one call of `ksnd2s` with its analytic
-p-value; in every number of dimensions one call of `ksnd2s` that returns the statistic
+p-value (`permutations=None`); in every number of dimensions one call of `ksnd2s` that returns the statistic
 alone. With `--permutations N` also one call with the permutation p-value of N relabellings,
 with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the same
 calls on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
@@ -136,7 +136,7 @@ def cpu_measurements(
         coordinates = x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1]
         rows += [
             Row("one direction", lambda: maxdist_wrapper(*coordinates)),
-            Row("ksnd2s, analytic p-value", lambda: ksnd2s(x1, x2)),
+            Row("ksnd2s, analytic p-value", lambda: ksnd2s(x1, x2, permutations=None)),
         ]
     for method in args.method:
         for limits in settings:

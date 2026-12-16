@@ -58,7 +58,7 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
     x1: ArrayLike,
     x2: ArrayLike,
     *,
-    permutations: int | None = None,
+    permutations: int | None = 200,
     seed: int | None = None,
     indicator_bytes: int = _INDICATOR_BYTES,
     count_entries: int | None = None,
@@ -79,9 +79,9 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
     x1, x2 : array_like, shape (n1, d) and (n2, d)
         Data of the two samples: points of d dimensions. The two samples may have
         different sizes.
-    permutations : None or int
+    permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the p-value, as in
-        :func:`ndtest.ks.ksnd2s`. If None, the analytic approximation is used, which
+        :func:`ndtest.ks.ksnd2s`. None takes the analytic approximation instead, which
         exists for two dimensions only and has no lower tail, so it takes no `two_tailed`.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings

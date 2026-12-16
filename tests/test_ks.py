@@ -1,6 +1,7 @@
 """Tests of the two-sample Kolmogorov-Smirnov test on the CPU: the two-dimensional kernel, the
 test of any number of dimensions and its routes."""
 
+import inspect
 import itertools
 import threading
 import time
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 from scipy.stats import ks_2samp, kstwobign, pearsonr
 
+from ndtest.energy import energynd2s
 import ndtest.ks
 from ndtest.ks import (
     _COUNT_ENTRIES,
@@ -61,12 +63,23 @@ class TestDocumentedUsage:
         rng = np.random.default_rng(0)
         x1 = rng.normal(size=(1000, 2))
         x2 = rng.normal(size=(1000, 2))
-        d, p = ksnd2s(x1, x2)
-        assert 0 <= d <= 1
+        D, p = ksnd2s(x1, x2)
+        assert 0 <= D <= 1
+        assert 1 / 201 <= p <= 1
+        # the analytic approximation is the explicit choice of two dimensions
+        D, p = ksnd2s(x1, x2, permutations=None)
+        assert 0 <= D <= 1
         assert 0 <= p <= 1
-        d_boot, p_boot = ksnd2s(x1, x2, permutations=200, n_jobs=2)
-        assert 0 <= d_boot <= 1
-        assert 0 <= p_boot <= 1
+        x1 = rng.normal(size=(1000, 3))
+        x2 = rng.normal(size=(1000, 3)) + 0.1
+        D, p = ksnd2s(x1, x2, permutations=200, rng=0)
+        assert 0 <= D <= 1
+        assert 0 <= p <= 1
+
+    def test_the_default_count_of_relabellings_is_200_on_every_test(self):
+        for test in (ksnd2s, energynd2s):
+            parameters = inspect.signature(test).parameters
+            assert parameters["permutations"].default == 200, test.__name__
 
 
 class TestStatistic:
@@ -318,7 +331,7 @@ class TestTwoTailed:
         (x1, y1), (x2, y2) = two_samples
         first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
         with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
-            ksnd2s(first, second, two_tailed=True)
+            ksnd2s(first, second, permutations=None, two_tailed=True)
 
     def test_too_few_permutations_for_alpha_warns(self, monkeypatch, two_samples):
         (x1, y1), (x2, y2) = two_samples
@@ -531,7 +544,11 @@ class TestKsnd2s:
         rng = np.random.default_rng(26)
         x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
         with pytest.raises(ValueError, match="two dimensions"):
-            ksnd2s(x1, x2)
+            ksnd2s(x1, x2, permutations=None)
+        # the default count of relabellings runs in any number of dimensions
+        D, p = ksnd2s(x1, x2)
+        assert 0 <= D <= 1
+        assert 1 / 201 <= p <= 1
 
     def test_a_one_dimensional_sample_is_refused(self):
         with pytest.raises(ValueError, match="two-dimensional"):
@@ -802,8 +819,8 @@ class TestMethod:
         else:
             x1, x2 = sample(rng, 80), sample(rng, 100)
         x1, x2 = np.column_stack(x1), np.column_stack(x2)
-        d_k, p_k = ksnd2s(x1, x2, method="kernel")
-        d_m, p_m = ksnd2s(x1, x2, method="matmul")
+        d_k, p_k = ksnd2s(x1, x2, permutations=None, method="kernel")
+        d_m, p_m = ksnd2s(x1, x2, permutations=None, method="matmul")
         assert d_m == pytest.approx(d_k, rel=1e-12)
         assert p_m == pytest.approx(p_k, rel=1e-12)
         res_k = ksnd2s(x1, x2, permutations=40, rng=7, method="kernel")
@@ -997,7 +1014,7 @@ class TestSplitLabels:
 
 class TestInputs:
     def test_lists_are_accepted(self):
-        d, _ = ksnd2s([[1, 1], [2, 2]], [[1, 1], [2, 2]])
+        d, _ = ksnd2s([[1, 1], [2, 2]], [[1, 1], [2, 2]], permutations=0)
         assert d == 0.0
 
     def test_ksnd2s_rejects_empty_non_finite_and_bad_permutations(self):

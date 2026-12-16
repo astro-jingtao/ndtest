@@ -99,7 +99,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     x1: ArrayLike,
     x2: ArrayLike,
     *,
-    permutations: int | None = None,
+    permutations: int | None = 200,
     n_jobs: int = 1,
     rng: np.random.Generator | int | None = None,
     backend: str | None = "threading",
@@ -126,11 +126,12 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     x1, x2 : array_like, shape (n1, d) and (n2, d)
         Data of the two samples: points of d dimensions, one row per point; in two dimensions
         the columns are the x and y coordinates. The two samples may have different sizes.
-    permutations : None or int
+    permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the p-value: the
         p-value is a multiple of `1 / (permutations + 1)` and is never 0. 0 returns the
-        statistic with a p-value of 1. If None, the analytic approximation is used, which
-        exists for two dimensions only and has no lower tail, so it takes no `two_tailed`.
+        statistic with a p-value of 1. None takes the analytic approximation of Press et al.
+        (2007) instead, which exists for two dimensions only and has no lower tail, so it takes
+        no `two_tailed`.
     n_jobs : int, optional
         The number of jobs. With the kernels each job runs relabellings; with the matrix
         products each job walks a contiguous range of the pooled points, for the observed

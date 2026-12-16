@@ -7,7 +7,7 @@ ndtest holds two tests of whether two samples of points come from one distributi
 | Kolmogorov–Smirnov | `ksnd2s` | `ksnd2s_jax` |
 | Energy | `energynd2s` | `energynd2s_jax` |
 
-Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `N` random relabellings of the pooled sample give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (N + 1)` and it is never 0. Two modes give another p-value: `ksnd2s` in two dimensions without `permutations` uses an analytic approximation, and the energy tests without `permutations` the closed-form approximation of the null that their section describes. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
+Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `permutations` random relabellings of the pooled sample, 200 by default, give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (permutations + 1)` and it is never 0. Two modes give another p-value: `ksnd2s` in two dimensions with `permutations=None` uses an analytic approximation, and the energy tests with `permutations=None` the closed-form approximation of the null that their section describes. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
 
 ## Kolmogorov–Smirnov test
 
@@ -23,7 +23,7 @@ x2 = rng.normal(size=(1000, 2))
 D, p = ksnd2s(x1, x2)
 ```
 
-Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the analytic approximation of the p-value, which exists for two dimensions only; `permutations=N` selects the permutation p-value with `N` relabellings, and `permutations=0` returns the statistic with a p-value of 1:
+Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the permutation p-value of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with a p-value of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only:
 
 ```python
 import numpy as np
@@ -101,7 +101,7 @@ Every option has one meaning across the four test functions; a cell holds the de
 | Option | Meaning | `ksnd2s` | `ksnd2s_jax` | `energynd2s` | `energynd2s_jax` |
 |---|---|---|---|---|---|
 | `x1, x2` | the two samples, arrays of shape (n, d) | taken | taken | taken | taken |
-| `permutations` | number of random relabellings behind the p-value; None draws none and takes the p-value from the analytic approximation of the null | `None` | `None` | `200` | `200` |
+| `permutations` | number of random relabellings behind the p-value; None draws none and takes the p-value from the analytic approximation of the null | `200` | `200` | `200` | `200` |
 | `rng` | seed or generator of the relabellings, as `numpy.random.default_rng` takes one | `None` | drawn from `seed` | `None` | drawn from `seed` |
 | `seed` | integer seed of the relabellings that `jax.random` draws | drawn from `rng` | `None` | drawn from `rng` | `None` |
 | `n_jobs`, `backend` | joblib jobs that share the relabellings (kernels) or the origins (matrix products), and their backend | `1`, `"threading"` | one call on the device | the matrix products run in the threads of the BLAS | one call on the device |
@@ -167,7 +167,7 @@ In two, three and four dimensions `ksnd2s` runs sub-quadratic Fortran kernels (n
 
 | Test | Dimensions | Points per sample | CPU (numpy / Fortran) | Tesla V100 (`_jax`) |
 |---|---|---|---|---|
-| Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms analytic) | 63 ms |
+| Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms with `permutations=None`) | 63 ms |
 | Kolmogorov–Smirnov | 3 | 10,000 | 2.3 s (0.74 s, `n_jobs=4`) | 0.14 s |
 | Kolmogorov–Smirnov | 4 | 10,000 | 9.6 s (2.84 s, `n_jobs=4`) | 0.32 s |
 | Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 9.5 ms |

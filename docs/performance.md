@@ -8,9 +8,9 @@ Unless stated otherwise, CPU timings are measured on an Intel Xeon Gold 6248 CPU
 
 ### Two dimensions: Fortran kernel and worker backends
 
-`tools/benchmark_ks.py` times one evaluation of the statistic in one direction and one call of `ksnd2s` in two dimensions with its analytic p-value on two samples of standard normal points (the second with $y = x + \varepsilon$). The times below are the minimum of 7 batches:
+`tools/benchmark_ks.py` times one evaluation of the statistic in one direction and one call of `ksnd2s` in two dimensions with its analytic p-value (`permutations=None`) on two samples of standard normal points (the second with $y = x + \varepsilon$). The times below are the minimum of 7 batches:
 
-| Dimensions | Points per sample | One direction | `ksnd2s` with analytic p-value |
+| Dimensions | Points per sample | One direction | `ksnd2s` with `permutations=None` |
 |---|---|---|---|
 | 2 | 1,000 | 0.14 ms | 0.55 ms |
 | 2 | 5,000 | 0.73 ms | 1.8 ms |

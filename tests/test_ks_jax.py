@@ -7,6 +7,7 @@ import pytest
 
 jax = pytest.importorskip("jax")
 
+from ndtest.energy_jax import energynd2s_jax
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
 from ndtest.ks_jax import _INDICATOR_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
@@ -36,14 +37,22 @@ class TestDocumentedUsage:
         statistic, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
         assert 0 <= statistic <= 1
         assert 0 <= p <= 1
+        statistic, p = ksnd2s_jax(x1, x2, seed=0)
+        assert 0 <= statistic <= 1
+        assert 0 <= p <= 1
+
+    def test_the_default_count_of_relabellings_is_200_on_every_test(self):
+        for test in (ksnd2s_jax, energynd2s_jax):
+            parameters = inspect.signature(test).parameters
+            assert parameters["permutations"].default == 200, test.__name__
 
 
 class TestStatistic:
     def test_two_dimensions_are_the_fortran_kernel(self):
         rng = np.random.default_rng(0)
         x1, x2 = two_dimensions(rng, 120, 200, tie=False)
-        D_kernel, p_kernel = ksnd2s(x1, x2)
-        statistic, p = ksnd2s_jax(x1, x2)
+        D_kernel, p_kernel = ksnd2s(x1, x2, permutations=None)
+        statistic, p = ksnd2s_jax(x1, x2, permutations=None)
         assert statistic == D_kernel
         assert p == p_kernel
 
@@ -52,8 +61,8 @@ class TestStatistic:
         # the whole numerator once, so the last digit of the two can differ
         rng = np.random.default_rng(1)
         x1, x2 = two_dimensions(rng, 60, 80, tie=True)
-        D_kernel, _ = ksnd2s(x1, x2)
-        statistic, _ = ksnd2s_jax(x1, x2)
+        D_kernel, _ = ksnd2s(x1, x2, permutations=0)
+        statistic, _ = ksnd2s_jax(x1, x2, permutations=0)
         assert round(statistic * 2 * 60 * 80) == round(D_kernel * 2 * 60 * 80)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
@@ -63,8 +72,8 @@ class TestStatistic:
         rng = np.random.default_rng(2)
         x1 = 1e6 + rng.normal(size=(120, 2)) * 1e-3
         x2 = 1e6 + rng.normal(size=(90, 2)) * 1e-3
-        D_kernel, _ = ksnd2s(x1, x2)
-        statistic, _ = ksnd2s_jax(x1, x2)
+        D_kernel, _ = ksnd2s(x1, x2, permutations=0)
+        statistic, _ = ksnd2s_jax(x1, x2, permutations=0)
         assert round(statistic * 2 * 120 * 90) == round(D_kernel * 2 * 120 * 90)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
@@ -182,7 +191,7 @@ class TestPValue:
         rng = np.random.default_rng(12)
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
         with pytest.raises(ValueError, match="two dimensions"):
-            ksnd2s_jax(x1, x2)
+            ksnd2s_jax(x1, x2, permutations=None)
 
 
 class TestInputs:
@@ -309,7 +318,7 @@ class TestTwoTailed:
         with pytest.raises(ValueError, match="alpha"):
             ksnd2s_jax(x1, x2, permutations=5, two_tailed=True, alpha=0.0)
         with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
-            ksnd2s_jax(x1, x2, two_tailed=True)
+            ksnd2s_jax(x1, x2, permutations=None, two_tailed=True)
 
     def test_too_few_permutations_for_alpha_warns(self):
         rng = np.random.default_rng(21)

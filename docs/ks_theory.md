@@ -74,7 +74,7 @@ The rejection rate grows with the shift of the distribution function in three of
 
 ### The analytic approximation in two dimensions
 
-The distribution of $D$ under the null hypothesis is unknown. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
+The distribution of $D$ under the null hypothesis is unknown. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007); by default, `permutations=200`, the p-value comes from relabellings as in every other case (next section). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
 
 $$
 p = Q\left( \frac{D \, n_e}{1 + \rho \, (0.25 - 0.75 / n_e)} \right), \qquad \rho = \sqrt{1 - \tfrac{1}{2} (r_1^2 + r_2^2)},
