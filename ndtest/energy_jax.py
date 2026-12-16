@@ -88,9 +88,10 @@ def energy_distance_jax(x1: ArrayLike, x2: ArrayLike) -> jax.Array:
     :func:`ndtest.energy.energynd2s`.
 
     The zero distances on the diagonal make a gradient with respect to the sample values
-    infinite: the statistic is for a test, not for a fit. It takes array-likes; it is not
-    traced by `jax.jit`, because it reads the samples on the host to refuse values that
-    are not finite.
+    infinite: the statistic is for a test, not for a fit. It takes array-likes. The samples
+    are checked on the host, which refuses values that are not finite with a `ValueError`,
+    and the statistic is then computed in one jitted call; the function itself is not
+    traced by `jax.jit`, because of the check.
 
     Raises
     ------
@@ -100,6 +101,14 @@ def energy_distance_jax(x1: ArrayLike, x2: ArrayLike) -> jax.Array:
         or an Inf in a coordinate makes every distance that touches it meaningless.
     """
     x1, x2 = _as_jax_energy_samples(x1, x2)
+    return _energy_distance_kernel(x1, x2)
+
+
+@jax.jit
+def _energy_distance_kernel(x1: jax.Array, x2: jax.Array) -> jax.Array:
+    """The energy distance of two samples that lie on the device, in one jitted call compiled
+    once per shapes and dtype: eagerly, every operation of it is dispatched on its own and
+    materializes its intermediate arrays, where the jitted call fuses them."""
     d_xx = _jax_cdist(x1, x1)
     d_yy = _jax_cdist(x2, x2)
     d_xy = _jax_cdist(x1, x2)

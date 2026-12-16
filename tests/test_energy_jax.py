@@ -104,6 +104,21 @@ class TestEnergyDistance:
         with pytest.raises(ValueError, match="non-empty"):
             energy_distance_jax(jnp.zeros((0, 2)), jnp.zeros((4, 2)))
 
+    def test_the_statistic_is_computed_in_one_jitted_call(self, energy_samples, monkeypatch):
+        # the host check runs first, then the jitted kernel receives the samples once
+        x1, x2 = energy_samples(shift=0.3)
+        calls = []
+        kernel = ndtest.energy_jax._energy_distance_kernel
+
+        def spy(a, b):
+            calls.append((a.shape, b.shape))
+            return kernel(a, b)
+
+        monkeypatch.setattr(ndtest.energy_jax, "_energy_distance_kernel", spy)
+        assert energy_distance_jax(x1, x2) == pytest.approx(energy_distance(x1, x2), rel=RTOL_JAX)
+        assert calls == [(x1.shape, x2.shape)]
+        assert hasattr(kernel, "lower")
+
 
 class TestFloat64Route:
     """The device computes in float32 by default and follows the inputs' dtype under
