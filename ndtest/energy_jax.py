@@ -392,7 +392,9 @@ def energy_null_jax(
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     batch_size, _, _ = _check_layout(batch_size, None, None, law)
     x1, x2 = _as_jax_energy_samples(x1, x2)
-    scale = _resolve_scale(scale, np.asarray(x1), np.asarray(x2))
+    # the jax arrays go in as they are: a None or a numeric `scale` reads their shape alone,
+    # and only the "unit_variance" preset copies the pooled sample back to the host
+    scale = _resolve_scale(scale, x1, x2)
     if scale is not None:
         scale = jnp.asarray(scale, dtype=x1.dtype)
         x1 = x1 * scale
@@ -642,7 +644,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         nx=x1.shape[0],
         ny=x2.shape[0],
     )
-    scale = _resolve_scale(scale, np.asarray(x1), np.asarray(x2))
+    scale = _resolve_scale(scale, x1, x2)
     if scale is not None:
         scale = jnp.asarray(scale, dtype=x1.dtype)
         x1 = x1 * scale
