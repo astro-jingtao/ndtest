@@ -1,6 +1,6 @@
 # Performance
 
-This document holds the measured running times, route crossovers, block-sizing behaviour and peak device memory of the Kolmogorov–Smirnov and energy tests in `ndtest`. The usage is in the [README](../README.md); the statistical definitions, p-value properties and backend algorithms are in [ks_theory.md](ks_theory.md) and [energy_theory.md](energy_theory.md).
+This document holds the measured running times, route crossovers, block-sizing behaviour and peak device memory of the Kolmogorov–Smirnov and energy tests in `ndtest`. The usage is in the [README](../README.md), [ks_usage.md](ks_usage.md) and [energy_usage.md](energy_usage.md); the statistical definitions, p-value properties and backend algorithms are in [ks_theory.md](ks_theory.md) and [energy_theory.md](energy_theory.md).
 
 Unless stated otherwise, CPU timings are measured on an Intel Xeon Gold 6248 CPU @ 2.50GHz with gfortran 8.5.0, Python 3.9 and numpy 2.0.2 (jax 0.4.30 for the jax CPU device), and GPU timings on a Tesla V100-PCIE-32GB with CUDA 12 and jax 0.4.30. Every reported time is the minimum of several batches after warm-up; the first call in a process to `ksnd2s_jax` or `energynd2s_jax` also pays JIT compilation (about 2 s at 1,000 points per sample on the Tesla V100). Each table names its protocol: one run on the CPU, or one job of 20 logical processors of that CPU for the jax backend on both devices.
 

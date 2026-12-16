@@ -1,6 +1,6 @@
 # The energy test: theory
 
-ndtest compares two samples of points in any number of dimensions through their energy distance. This document states the statistic, the permutation test built on it, the closed-form approximation of the null, and what is measured about each. The usage is in the [README](../README.md); timings and memory behaviour are in [performance.md](performance.md). The Kolmogorov–Smirnov test of the package is described in [ks_theory.md](ks_theory.md).
+ndtest compares two samples of points in any number of dimensions through their energy distance. This document states the statistic, the permutation test built on it, the closed-form approximation of the null, and what is measured about each. The usage is in [energy_usage.md](energy_usage.md) and the [README](../README.md); timings and memory behaviour are in [performance.md](performance.md). The Kolmogorov–Smirnov test of the package is described in [ks_theory.md](ks_theory.md).
 
 ## 1. The energy distance
 

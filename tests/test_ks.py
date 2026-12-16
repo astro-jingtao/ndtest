@@ -429,6 +429,13 @@ class TestKsnd2s:
         assert 1 / 41 <= p <= 1
         assert p * 41 == pytest.approx(round(p * 41))
 
+    def test_zero_permutations_give_the_statistic_with_p_one(self):
+        rng = np.random.default_rng(23)
+        x1, x2 = rng.normal(size=(100, 3)), rng.normal(size=(150, 3)) + 0.3
+        statistic, p = ksnd2s(x1, x2, permutations=0)
+        assert statistic == ksnd2s(x1, x2, permutations=40, rng=0)[0]
+        assert p == 1.0
+
     def test_n_jobs_does_not_change_the_result(self):
         rng = np.random.default_rng(24)
         x1, x2 = rng.normal(size=(400, 3)), rng.normal(size=(400, 3))

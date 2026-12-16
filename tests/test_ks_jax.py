@@ -46,6 +46,11 @@ class TestDocumentedUsage:
             parameters = inspect.signature(test).parameters
             assert parameters["permutations"].default == 200, test.__name__
 
+    def test_takes_the_options_of_ksnd2s_but_rng_method_n_jobs_and_backend(self):
+        cpu = set(inspect.signature(ksnd2s).parameters)
+        device = set(inspect.signature(ksnd2s_jax).parameters)
+        assert device == (cpu - {"rng", "method", "n_jobs", "backend"}) | {"seed"}
+
 
 class TestStatistic:
     def test_two_dimensions_are_the_fortran_kernel(self):

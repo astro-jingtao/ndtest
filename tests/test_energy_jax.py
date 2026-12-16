@@ -724,6 +724,14 @@ class TestBudgets:
         assert params["work_cap"].default == _QF_WORK == 20_000_000
         assert params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
 
+    def test_takes_the_options_of_energynd2s_but_rng_block_bytes_and_the_chunk_jobs(self):
+        cpu = set(inspect.signature(energynd2s).parameters)
+        device = set(inspect.signature(energynd2s_jax).parameters)
+        assert device == (cpu - {"rng", "block_bytes", "chunk_n_jobs", "chunk_backend"}) | {
+            "seed",
+            "chunk_block_bytes",
+        }
+
     def test_chunk_block_size_helper(self):
         assert _chunk_block_size(1000) == _CHUNK_BLOCK_BYTES // (4 * 1000)
         assert _chunk_block_size(1000, chunk_block_bytes=1) == 1
