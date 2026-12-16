@@ -23,7 +23,7 @@ x2 = rng.normal(size=(1000, 2))
 D, p = ksnd2s(x1, x2)
 ```
 
-Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the permutation p-value of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with a p-value of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only:
+Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the permutation p-value of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with a p-value of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only. In every other number of dimensions the permutation p-value is the one route, and `rng` seeds it:
 
 ```python
 import numpy as np
@@ -157,11 +157,11 @@ In two, three and four dimensions `ksnd2s` runs sub-quadratic Fortran kernels (n
 
 | Test | Dimensions | Points per sample | CPU (numpy / Fortran) | Tesla V100 (`_jax`) |
 |---|---|---|---|---|
-| Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms with `permutations=None`) | 63 ms |
+| Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms with `permutations=None`) | 61 ms |
 | Kolmogorov–Smirnov | 3 | 10,000 | 2.3 s (0.74 s, `n_jobs=4`) | 0.14 s |
 | Kolmogorov–Smirnov | 4 | 10,000 | 9.6 s (2.84 s, `n_jobs=4`) | 0.32 s |
-| Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 9.5 ms |
-| Energy (chunked, `chunk_size=500`) | 3 | 100,000 | 9.7 s (0.91 s, `chunk_n_jobs=20`) | 85 ms |
+| Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 6.4 ms |
+| Energy (chunked, `chunk_size=500`) | 3 | 100,000 | 9.7 s (0.91 s, `chunk_n_jobs=20`) | 69 ms |
 
 Full timing tables across sample sizes, worker backends, 3-D/4-D route crossovers, GPU block budgets and peak VRAM, closed-form law costs, and the commands for `tools/benchmark_ks.py` and `tools/benchmark_energy.py` are in [docs/performance.md](docs/performance.md).
 
