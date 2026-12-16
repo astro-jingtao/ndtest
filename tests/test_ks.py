@@ -50,11 +50,6 @@ def tied_sample(rng, n, values=5):
     return x, y
 
 
-def ks2d(x1, y1, x2, y2, **options):
-    """The test in two dimensions from the x and y coordinates of the samples."""
-    return ksnd2s(np.column_stack([x1, y1]), np.column_stack([x2, y2]), **options)
-
-
 @pytest.fixture
 def two_samples():
     rng = np.random.default_rng(0)
@@ -75,30 +70,13 @@ class TestDocumentedUsage:
 
 
 class TestStatistic:
-    def test_identical_samples_give_zero(self):
-        rng = np.random.default_rng(1)
-        x, y = sample(rng, 400)
-        assert ks2d(x, y, x, y)[0] == 0.0
-
-    def test_identical_tied_samples_give_zero(self):
-        rng = np.random.default_rng(6)
-        x, y = tied_sample(rng, 400)
-        assert ks2d(x, y, x, y)[0] == 0.0
+    """The statistic of the two-dimensional kernel, through `maxdist_wrapper` and `avgmaxdist`."""
 
     def test_separated_samples_give_the_largest_possible_difference(self):
         rng = np.random.default_rng(2)
         x1, y1 = sample(rng, 200)
         x2, y2 = sample(rng, 300, center=(1000.0, 50.0))
         assert maxdist_wrapper(x1, y1, x2, y2) == 1.0
-        d, _ = ks2d(x1, y1, x2, y2)
-        assert d > 0.9
-
-    def test_shift_increases_statistic(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        d_same, _ = ks2d(x1, y1, x1, y1)
-        d_independent, _ = ks2d(x1, y1, x2, y2)
-        d_shifted, _ = ks2d(x1, y1, x2, y2 + 0.5)
-        assert d_same < d_independent < d_shifted
 
     def test_agrees_with_the_definition(self, two_samples, reference_maxdist):
         first, second = (np.column_stack(part) for part in two_samples)
@@ -157,97 +135,52 @@ class TestStatistic:
         assert maxdist_wrapper(x2, y2, x1, y1) == 0.5
 
 
-class TestPValue:
-    def test_identical_samples_are_not_rejected(self):
-        rng = np.random.default_rng(3)
-        x, y = sample(rng, 400)
-        _, p = ks2d(x, y, x, y)
-        assert p > 0.99
+class TestAnalyticPValue:
+    """The analytic approximation of the p-value, `permutations=None` in two dimensions."""
 
-    def test_separated_samples_are_rejected(self):
-        rng = np.random.default_rng(4)
-        x1, y1 = sample(rng, 200)
-        x2, y2 = sample(rng, 300, center=(1000.0, 50.0))
-        _, p = ks2d(x1, y1, x2, y2)
-        assert p < 1e-10
-
-    def test_shift_lowers_p_value(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p_independent = ks2d(x1, y1, x2, y2)
-        _, p_shifted = ks2d(x1, y1, x2, y2 + 0.5)
-        assert p_shifted < p_independent
-
-    def test_analytic_p_value_is_the_approximation_of_press_2007(self, two_samples):
+    def test_is_the_approximation_of_press_2007(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         n1, n2 = len(x1), len(x2)
-        D, p = ks2d(x1, y1, x2, y2)
+        D, p = ksnd2s(np.column_stack([x1, y1]), np.column_stack([x2, y2]), permutations=None)
         sqen = np.sqrt(n1 * n2 / (n1 + n2))
         r = np.sqrt(1 - 0.5 * (pearsonr(x1, y1)[0] ** 2 + pearsonr(x2, y2)[0] ** 2))
         expected = kstwobign.sf(D * sqen / (1 + r * (0.25 - 0.75 / sqen)))
         assert p == pytest.approx(expected, rel=1e-12)
 
-    def test_analytic_p_value_is_finite_for_a_linear_coordinate(self):
+    def test_is_finite_for_a_linear_coordinate(self):
         rng = np.random.default_rng(12)
         x1, x2 = rng.normal(size=(2, 300))
-        _, p = ks2d(x1, 2 * x1, x2, -3 * x2)
+        _, p = ksnd2s(
+            np.column_stack([x1, 2 * x1]), np.column_stack([x2, -3 * x2]), permutations=None
+        )
         assert np.isfinite(p)
 
-    def test_permutation_p_value_is_on_the_grid_of_its_count(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        permutations = 100
-        _, p = ks2d(x1, y1, x2, y2, permutations=permutations)
-        assert 1 / (permutations + 1) <= p <= 1
-        assert p * (permutations + 1) == pytest.approx(round(p * (permutations + 1)))
+    def test_rejects_at_about_its_level(self):
+        # the approximation holds around the usual levels: at 0.05 it rejects about 7% of the
+        # null pairs of 1,000 points; 300 datasets have a binomial standard error of 1.5 points
+        rng = np.random.default_rng(16)
+        small = 0
+        for _ in range(300):
+            first, second = rng.normal(size=(2, 1000, 2))
+            _, p = ksnd2s(first, second, permutations=None)
+            small += p <= 0.05
+        assert 0.02 <= small / 300 <= 0.12
 
-    def test_permutation_p_value_is_double_precision(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p = ks2d(x1, y1, x2, y2, permutations=100)
-        assert p.dtype == np.float64
 
-    def test_permutation_identical_samples_are_not_rejected(self):
-        rng = np.random.default_rng(5)
-        x, y = sample(rng, 300)
-        _, p = ks2d(x, y, x, y, permutations=100)
-        assert p == 1.0
+class TestTwoDimensionalKernelRoute:
+    """`ksnd2s` in two dimensions with relabellings: the kernel draws its relabellings one at
+    a time, through `_relabelling_counts`, unlike every other route."""
 
-    def test_permutation_identical_tied_samples_count_every_relabelling(self):
-        # every relabelling of one sample gives the same statistic: the ties with the observed
-        # statistic are relabellings at or above it
+    def test_identical_tied_samples_give_zero_and_count_every_relabelling(self):
+        # every relabelling of one sample gives the same statistic, so the ties with the
+        # observed statistic are relabellings at or above it
         rng = np.random.default_rng(10)
         x, y = tied_sample(rng, 300)
-        _, p = ks2d(x, y, x, y, permutations=100)
+        statistic, p = ksnd2s(np.column_stack([x, y]), np.column_stack([x, y]), permutations=100)
+        assert statistic == 0.0
         assert p == 1.0
 
-    def test_permutation_shift_is_rejected(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p = ks2d(x1, y1, x2, y2 + 1.0, permutations=100)
-        assert p < 0.5
-
-    def test_permutation_counts_the_relabellings_at_or_above_the_observed_statistic(
-        self, two_samples, monkeypatch
-    ):
-        (x1, y1), (x2, y2) = two_samples
-        d, _ = ks2d(x1, y1, x2, y2)
-        observed = round(d * 2 * len(x1) * len(x2))
-        # one relabelling ties the observed statistic, two lie above it, three below it
-        numerators = iter([observed, observed + 1, observed + 2, 0, 0, 0])
-        monkeypatch.setattr("ndtest.ks._relabeled_numerator", lambda *args: next(numerators))
-        _, p = ks2d(x1, y1, x2, y2, permutations=6, rng=0)
-        assert p == (1 + 3) / 7
-
-    def test_permutation_p_value_does_not_depend_on_n_jobs(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p_serial = ks2d(x1, y1, x2, y2, permutations=50, n_jobs=1, rng=0)
-        _, p_parallel = ks2d(x1, y1, x2, y2, permutations=50, n_jobs=2, rng=0)
-        assert p_serial == p_parallel
-
-    def test_permutation_runs_in_the_requested_backend(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p_threads = ks2d(x1, y1, x2, y2, permutations=20, n_jobs=2, backend="threading", rng=0)
-        _, p_serial = ks2d(x1, y1, x2, y2, permutations=20, n_jobs=1, rng=0)
-        assert p_threads == p_serial
-
-    def test_permutation_runs_in_threads_by_default(self, two_samples, monkeypatch):
+    def test_runs_in_threads_by_default(self, two_samples, monkeypatch):
         (x1, y1), (x2, y2) = two_samples
         backends = []
 
@@ -256,52 +189,33 @@ class TestPValue:
             return Parallel(**kwargs)
 
         monkeypatch.setattr("ndtest.ks.Parallel", spy)
-        ks2d(x1, y1, x2, y2, permutations=10, n_jobs=2, rng=0)
+        ksnd2s(
+            np.column_stack([x1, y1]),
+            np.column_stack([x2, y2]),
+            permutations=10,
+            n_jobs=2,
+            rng=0,
+        )
         assert backends == ["threading"]
 
-    def test_permutation_is_repeatable_for_a_seed(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p_first = ks2d(x1, y1, x2, y2, permutations=100, rng=3)
-        _, p_second = ks2d(x1, y1, x2, y2, permutations=100, rng=3)
-        assert p_first == p_second
-
-    def test_permutation_accepts_a_generator(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        _, p_from_generator = ks2d(x1, y1, x2, y2, permutations=100, rng=np.random.default_rng(3))
-        _, p_from_seed = ks2d(x1, y1, x2, y2, permutations=100, rng=3)
-        assert p_from_generator == p_from_seed
-
-    def test_permutation_leaves_the_global_random_state_alone(self, two_samples):
+    def test_leaves_the_global_random_state_alone(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         np.random.seed(0)
         expected = np.random.random()
         np.random.seed(0)
-        ks2d(x1, y1, x2, y2, permutations=20)
+        ksnd2s(np.column_stack([x1, y1]), np.column_stack([x2, y2]), permutations=20)
         assert np.random.random() == expected
 
-    def test_permutation_p_value_is_calibrated_under_the_null(self):
+    def test_p_value_is_calibrated_under_the_null(self):
         # under the null the pooled sample is exchangeable and the p-value is uniform, so 5% of
         # the datasets give p <= 0.05; 300 datasets have a binomial standard error of 1.3 points
         rng = np.random.default_rng(15)
         small = 0
         for _ in range(300):
-            points = rng.normal(size=(2, 2, 40))
-            (x1, y1), (x2, y2) = points
-            _, p = ks2d(x1, y1, x2, y2, permutations=99, rng=rng)
+            first, second = rng.normal(size=(2, 40, 2))
+            _, p = ksnd2s(first, second, permutations=99, rng=rng)
             small += p <= 0.05
         assert 0.01 <= small / 300 <= 0.10
-
-    def test_analytic_p_value_rejects_at_about_its_level(self):
-        # the approximation holds around the usual levels: at 0.05 it rejects about 7% of the
-        # null pairs of 1,000 points; 300 datasets have a binomial standard error of 1.5 points
-        rng = np.random.default_rng(16)
-        small = 0
-        for _ in range(300):
-            points = rng.normal(size=(2, 2, 1000))
-            (x1, y1), (x2, y2) = points
-            _, p = ks2d(x1, y1, x2, y2)
-            small += p <= 0.05
-        assert 0.02 <= small / 300 <= 0.12
 
 
 class TestPermutationStatistic:
