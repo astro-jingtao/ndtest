@@ -241,40 +241,41 @@ class TestEnergyTestJax:
         assert larger[0] == pytest.approx(whole[0], rel=1e-4)
         assert larger[1] == whole[1]
 
-    def test_two_tailed_identical_samples_flag_overfit(self, energy_samples):
+    def test_two_tailed_identical_samples_are_in_the_lower_tail(self, energy_samples):
         x1, _ = energy_samples(n_x=120, n_y=120)
-        stat, p, overfit = energynd2s_jax(x1, x1, permutations=200, two_tailed=True, seed=0)
+        stat, p, tail = energynd2s_jax(x1, x1, permutations=200, two_tailed=True, seed=0)
         assert stat == pytest.approx(0.0, abs=1e-4)
-        assert p == pytest.approx(1 / 201)
-        assert overfit is True
+        assert p == pytest.approx(2 / 201)
+        assert tail == "lower"
 
     def test_two_tailed_shifted_and_null(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p, overfit = energynd2s_jax(x1, x2, permutations=200, two_tailed=True, seed=0)
-        assert p == pytest.approx(1 / 201)
-        assert overfit is False
+        _, p, tail = energynd2s_jax(x1, x2, permutations=200, two_tailed=True, seed=0)
+        assert p == pytest.approx(2 / 201)
+        assert tail == "upper"
         x1, x2 = energy_samples(n_x=300, n_y=300)
-        _, p_np, overfit_np = energynd2s(
+        _, p_np, tail_np = energynd2s(
             x1, x2, permutations=200, rng=np.random.default_rng(0), two_tailed=True
         )
-        _, p_jax, overfit_jax = energynd2s_jax(x1, x2, permutations=200, seed=1, two_tailed=True)
+        _, p_jax, tail_jax = energynd2s_jax(x1, x2, permutations=200, seed=1, two_tailed=True)
         # two draws of 200 relabellings of the same null: the two p-values differ by
-        # their Monte-Carlo error only
+        # their Monte-Carlo error only, and each side is a valid outcome
         assert abs(p_np - p_jax) < 0.25
-        assert overfit_np is overfit_jax is False
+        assert tail_np in ("lower", "upper", None)
+        assert tail_jax in ("lower", "upper", None)
 
-    def test_two_tailed_alpha_validated(self, energy_samples):
+    def test_two_tailed_alpha_is_not_an_option(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
-        with pytest.raises(ValueError, match="alpha"):
+        with pytest.raises(TypeError, match="alpha"):
             energynd2s_jax(x1, x2, two_tailed=True, alpha=0.0, seed=0)
 
-    def test_two_tailed_too_few_permutations_warns(self, energy_samples):
+    def test_two_tailed_any_count_is_accepted_without_a_warning(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
-        with pytest.warns(UserWarning, match="permutations=18"):
-            energynd2s_jax(x1, x2, permutations=18, two_tailed=True, seed=0)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            energynd2s_jax(x1, x2, permutations=19, two_tailed=True, seed=0)
+            _, p, tail = energynd2s_jax(x1, x2, permutations=18, two_tailed=True, seed=0)
+        assert 2 / 19 <= p <= 1
+        assert tail in ("lower", "upper", None)
 
     def test_input_validation(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
@@ -547,14 +548,12 @@ class TestEnergyNullJax:
         expected = energynd2s(x1, x2, permutations=None, two_tailed=True, law="quadratic")
         assert got[0] == pytest.approx(expected[0], rel=RTOL_JAX, abs=1e-4)
         assert got[1] == pytest.approx(expected[1], rel=1e-3, abs=1e-4)
-        assert got[2] is expected[2]
-        # identical samples raise the overfit flag
-        stat, p, overfit = energynd2s_jax(
-            x1, x1, permutations=None, two_tailed=True, law="quadratic"
-        )
+        assert got[2] == expected[2]
+        # identical samples lie in the deep lower tail of the law
+        stat, p, tail = energynd2s_jax(x1, x1, permutations=None, two_tailed=True, law="quadratic")
         assert stat == pytest.approx(0.0, abs=1e-4)
         assert p < 1e-4
-        assert overfit is True
+        assert tail == "lower"
 
 
 class TestEnergyTestChunkedJax:
@@ -640,16 +639,16 @@ class TestEnergyTestChunkedJax:
         )
         assert blocked == whole
 
-    def test_two_tailed_returns_the_flag(self, energy_samples):
-        # the chunked statistic of two identical samples is not 0, so the flag is weak
-        # there: this holds the plumbing
+    def test_two_tailed_returns_the_tail(self, energy_samples):
+        # the chunked statistic of two identical samples is not 0, so the side is not
+        # fixed there: this holds the plumbing
         x1, _ = energy_samples(n_x=120, n_y=120)
-        stat, p, overfit = energynd2s_jax(
+        stat, p, tail = energynd2s_jax(
             x1, x1, permutations=200, seed=0, chunk_size=50, chunk_iter=5, two_tailed=True
         )
         assert stat > 0
         assert 0 < p <= 1
-        assert isinstance(overfit, bool)
+        assert tail in ("lower", "upper", None)
 
     def test_zero_permutations_give_p_one(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
@@ -803,7 +802,7 @@ class TestBudgets:
         )
         default_two = energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law="quadratic")
         assert uncapped[1] == pytest.approx(default_two[1], rel=1e-12)
-        assert uncapped[2] is default_two[2]
+        assert uncapped[2] == default_two[2]
 
     def test_validation_and_mode_refusals(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)

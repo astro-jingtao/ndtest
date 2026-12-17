@@ -20,7 +20,6 @@ from ndtest.permutation import (
     _check_optional_positive_int,
     _check_positive_int,
     _fresh_seed,
-    _warn_if_flag_cannot_fire,
 )
 from ndtest.permutation_jax import _permutation_rows
 
@@ -54,7 +53,7 @@ def _jax_block_rows(
     return rows
 
 
-def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
+def ksnd2s_jax(
     x1: ArrayLike,
     x2: ArrayLike,
     *,
@@ -64,8 +63,7 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
     count_entries: int | None = None,
     max_block_rows: int | None = _MAX_BLOCK_ROWS,
     two_tailed: bool = False,
-    alpha: float = 0.05,
-) -> tuple[np.floating, np.floating] | tuple[np.floating, np.floating, bool]:
+) -> tuple[np.floating, np.floating] | tuple[np.floating, np.floating, str | None]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions, on a jax device.
 
     The statistic is the one of :func:`ndtest.ks.ksnd2s` in any number of dimensions: at
@@ -99,14 +97,12 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
         removes the row cap so `indicator_bytes`, `count_entries` and the pooled size decide the
         block height alone.
     two_tailed : bool, default=False
-        Return the two-tailed p-value and the lower-tail `overfit` flag, as
-        :func:`ndtest.ks.ksnd2s` and :func:`ndtest.energy.energynd2s_jax` do: the p-value
-        doubles the smaller of the two tails of the permutation null, and `overfit` reports an
-        observed statistic in the lower tail at level `alpha`. Refused with
-        `permutations=None`.
-    alpha : float, default=0.05
-        Lower-tail level for `overfit` (two-tailed mode; with a permutation count, warns if
-        `permutations < 1 / alpha - 1`).
+        Return the two-tailed p-value and `tail`, the side of the permutation null on which
+        the observed statistic lies, as :func:`ndtest.ks.ksnd2s` and
+        :func:`ndtest.energy.energynd2s_jax` do: the p-value is twice the smaller of the two
+        one-sided p-values, capped at 1, and `tail` is `"lower"` when the statistic lies
+        toward the low end of the null and `"upper"` when it lies toward the high end.
+        Refused with `permutations=None`.
 
     Returns
     -------
@@ -115,9 +111,10 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
     p : float
         The p-value of the upper tail: the probability, under the null hypothesis, of a
         statistic at least as large as `D`; with `two_tailed=True` twice the smaller of the two
-        tails, capped at 1.
-    overfit : bool, optional
-        Returned only when `two_tailed=True`.
+        one-sided p-values, capped at 1.
+    tail : str or None, optional
+        Returned only when `two_tailed=True`: `"lower"` or `"upper"`; None when as many
+        relabellings lie above `D` as below it, which makes the two-tailed p-value 1.
 
     Notes
     -----
@@ -134,12 +131,9 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
         empty or holds a value that is not finite, `permutations` is None for a number
         of dimensions other than two or is negative, not an integer or a boolean,
         `indicator_bytes` is None, any of `indicator_bytes`, `count_entries`, `max_block_rows`
-        is not a positive integer, or `two_tailed=True` with `alpha` outside `(0, 1)` or
-        with `permutations=None`.
+        is not a positive integer, or `two_tailed=True` with `permutations=None`.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
-    if two_tailed and not 0 < alpha < 1:
-        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     if permutations is None and two_tailed:
         raise ValueError(
             "two_tailed=True needs the permutation p-value: the analytic approximation has no "
@@ -170,17 +164,14 @@ def ksnd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grouping
     D = np.float64(total[0] / (2 * n1 * n2))
     if permutations is None:
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
-    if two_tailed:
-        _warn_if_flag_cannot_fire(permutations, alpha)
-    stat, p, *flag = _assemble_pvalue(
+    stat, p, *tail = _assemble_pvalue(
         D,
         int(np.sum(total[1:] >= total[0])),
         int(np.sum(total[1:] <= total[0])),
         permutations=permutations,
         two_tailed=two_tailed,
-        alpha=alpha,
     )
-    return (np.float64(stat), np.float64(p), *flag)
+    return (np.float64(stat), np.float64(p), *tail)
 
 
 def _split_labels(n1: int, n: int, permutations: int | None, seed: int | None) -> jax.Array:

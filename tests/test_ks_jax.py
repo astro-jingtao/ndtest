@@ -1,6 +1,7 @@
 """Tests of the Kolmogorov-Smirnov test on a jax device."""
 
 import inspect
+import warnings
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from ndtest.energy_jax import energynd2s_jax
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
 from ndtest.ks_jax import _INDICATOR_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
+from ndtest.permutation import _tail, _two_tailed_p_value
 from ndtest.permutation_jax import _permutation_rows
 
 
@@ -294,16 +296,16 @@ class TestBlockBudget:
 
 
 class TestTwoTailed:
-    """Two-tailed mode on the device: the smaller tail doubles and the lower tail raises
-    the `overfit` flag, as in `ksnd2s` and `energynd2s_jax`."""
+    """Two-tailed mode on the device: the smaller of the two one-sided p-values doubles and
+    `tail` names the side of the null, as in `ksnd2s` and `energynd2s_jax`."""
 
-    def test_identical_samples_flag_overfit(self):
+    def test_identical_samples_are_in_the_lower_tail(self):
         rng = np.random.default_rng(18)
         x = rng.normal(size=(80, 3))
-        statistic, p, overfit = ksnd2s_jax(x, x, permutations=200, seed=0, two_tailed=True)
+        statistic, p, tail = ksnd2s_jax(x, x, permutations=200, seed=0, two_tailed=True)
         assert statistic == 0.0
-        assert p == pytest.approx(1 / 201)
-        assert overfit is True
+        assert p == pytest.approx(2 / 201)
+        assert tail == "lower"
         # the one-tailed call returns two values
         assert len(ksnd2s_jax(x, x, permutations=200, seed=0)) == 2
 
@@ -311,22 +313,44 @@ class TestTwoTailed:
         rng = np.random.default_rng(19)
         x1 = rng.normal(size=(100, 2))
         x2 = rng.normal(size=(100, 2)) + 0.5
-        _, p, overfit = ksnd2s_jax(x1, x2, permutations=99, seed=1, two_tailed=True)
-        assert overfit is False
-        _, p, overfit = ksnd2s_jax(x1, x1 + 1e-3, permutations=99, seed=1, two_tailed=True)
+        _, p, tail = ksnd2s_jax(x1, x2, permutations=99, seed=1, two_tailed=True)
+        assert p == pytest.approx(2 / 100)
+        assert tail == "upper"
+        _, p, tail = ksnd2s_jax(x1, x1 + 1e-3, permutations=99, seed=1, two_tailed=True)
         assert 0 < p <= 1
-        assert isinstance(overfit, bool)
+        assert tail in ("lower", "upper", None)
 
-    def test_alpha_validated_and_the_analytic_mode_refused(self):
+    def test_counts_agree_with_the_cpu_test_on_the_same_relabellings(self):
+        # the device returns the p-value and the tail the CPU assembly gives for its counts
+        rng = np.random.default_rng(23)
+        x1, x2 = sample(rng, 60, 2), sample(rng, 80, 2, center=0.3)
+        n1, n2 = len(x1), len(x2)
+        _, p_device, tail_device = ksnd2s_jax(x1, x2, permutations=60, seed=5, two_tailed=True)
+        relabellings = np.asarray(_permutation_rows(jax.random.PRNGKey(5), 60, n1 + n2))
+        labels = np.concatenate([(np.arange(n1 + n2) < n1)[None], relabellings < n1])
+        numerators = np.asarray(
+            _product_numerators(
+                _ranks(x1, x2), labels.T.astype(np.int64), n1, n_jobs=1, backend=None
+            )
+        )
+        total = numerators[0] + numerators[1]
+        count_ge, count_le = int(np.sum(total[1:] >= total[0])), int(np.sum(total[1:] <= total[0]))
+        assert p_device == pytest.approx(_two_tailed_p_value(count_ge, count_le, 60))
+        assert tail_device == _tail(count_ge, count_le)
+
+    def test_alpha_is_not_an_option_and_the_analytic_mode_refused(self):
         rng = np.random.default_rng(20)
         x1, x2 = sample(rng, 20, 2), sample(rng, 20, 2)
-        with pytest.raises(ValueError, match="alpha"):
+        with pytest.raises(TypeError, match="alpha"):
             ksnd2s_jax(x1, x2, permutations=5, two_tailed=True, alpha=0.0)
         with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
             ksnd2s_jax(x1, x2, permutations=None, two_tailed=True)
 
-    def test_too_few_permutations_for_alpha_warns(self):
+    def test_any_count_is_accepted_without_a_warning(self):
         rng = np.random.default_rng(21)
         x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
-        with pytest.warns(UserWarning, match=r"permutations=18 .*>= 19"):
-            ksnd2s_jax(x1, x2, permutations=18, seed=0, two_tailed=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _, p, tail = ksnd2s_jax(x1, x2, permutations=18, seed=0, two_tailed=True)
+        assert 2 / 19 <= p <= 1
+        assert tail in ("lower", "upper", None)

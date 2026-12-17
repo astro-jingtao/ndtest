@@ -29,7 +29,6 @@ from ndtest.permutation import (
     _check_optional_positive_int,
     _check_positive_int,
     _relabellings,
-    _warn_if_flag_cannot_fire,
 )
 
 __all__ = [
@@ -572,10 +571,12 @@ def _qf_cdf(
 
 
 def _closed_form_two_tailed(
-    stat: float, p_upper: float, p_lower: float, alpha: float
-) -> tuple[float, float, bool]:
-    """Assemble ``(stat, p_two_tailed, overfit)`` from closed-form upper and lower tails."""
-    return float(stat), min(2.0 * min(p_upper, p_lower), 1.0), bool(p_lower <= alpha)
+    stat: float, p_upper: float, p_lower: float
+) -> tuple[float, float, str | None]:
+    """Assemble ``(stat, p_two_tailed, tail)`` from the closed-form upper and lower tails: the
+    p-value is twice the smaller of the two, capped at 1, and the tail names the smaller one."""
+    tail = "lower" if p_lower < p_upper else "upper" if p_upper < p_lower else None
+    return float(stat), min(2.0 * min(p_upper, p_lower), 1.0), tail
 
 
 def _check_law(law: str) -> None:
@@ -714,7 +715,8 @@ def _law_of_test(
     relabellings `law` selects nothing and is refused. With `permutations=None`, the chunk
     options are refused, and `two_tailed=True` accepts `law='quadratic'` only: `'rank_one'`
     and `'three_moment'` put zero probability below their lower support boundary, where the
-    permutation null still carries mass."""
+    permutation null still carries mass, so their lower-tail p-value and the tail it names
+    would be wrong there."""
     if permutations is not None:
         if law is not None:
             raise ValueError(
@@ -734,7 +736,8 @@ def _law_of_test(
         raise ValueError(
             f"two_tailed=True with permutations=None requires law='quadratic': "
             f"law={law!r} has zero probability mass below its lower support boundary "
-            f"({boundary}), where the permutation null still carries mass"
+            f"({boundary}), where the permutation null still carries mass, so its lower-tail "
+            "p-value would be wrong there"
         )
     return law
 
@@ -1027,20 +1030,19 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     chunk_n_jobs: int = 1,
     chunk_backend: str | None = "threading",
     two_tailed: bool = False,
-    alpha: float = 0.05,
     law: str | None = None,
     block_bytes: int = _PERM_BLOCK_BYTES,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, float] | tuple[float, float, bool]:
+) -> tuple[float, float] | tuple[float, float, str | None]:
     """Two-sample test on the energy distance.
 
     The pooled distance matrix is computed once; the energy distance of every
     relabelling of the pooled sample follows from one matrix product of its 0/1 membership
     mask with that matrix. Small p-values mean that the two samples are significantly
-    different. The test is one-tailed by default; when ``two_tailed=True`` the p-value doubles
-    the smaller tail and an ``overfit`` flag reports a statistic in the lower tail at level
-    ``alpha``. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
+    different. The test is one-tailed by default; when ``two_tailed=True`` the p-value is
+    twice the smaller of the two one-sided p-values and a third value, ``tail``, names the
+    side of the permutation null on which the statistic lies. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
     estimate instead of the energy distance of the whole samples: each statistic, the
     observed one and that of every relabelling, is the average of ``chunk_iter`` energy
     distances, each between random sub-samples of ``chunk_size`` points of the two samples.
@@ -1100,12 +1102,12 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         ``joblib.parallel_backend`` context of the caller applies. Any value but the
         default is refused outside chunked mode.
     two_tailed : bool, default=False
-        Return two-tailed p-value and lower-tail ``overfit`` flag. With
-        ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
-        ``'three_moment'`` have no probability mass below their lower support boundary.
-    alpha : float, default=0.05
-        Lower-tail level for ``overfit`` (two-tailed mode; with a permutation count, warns
-        if ``permutations < 1 / alpha - 1``).
+        Return the two-tailed p-value and ``tail``, the side of the permutation null on
+        which the observed statistic lies: ``"lower"`` when it lies toward the low end, the
+        two samples closer together than random relabellings of the pooled sample make them,
+        ``"upper"`` when it lies toward the high end. With ``permutations=None`` only
+        ``law='quadratic'`` is accepted; ``'rank_one'`` and ``'three_moment'`` have no
+        probability mass below their lower support boundary.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-value when ``permutations`` is None;
         None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
@@ -1133,8 +1135,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     p_value : float
         One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
         p-value of the closed-form null.
-    overfit : bool, optional
-        Returned only when ``two_tailed=True``.
+    tail : str or None, optional
+        Returned only when ``two_tailed=True``: ``"lower"`` or ``"upper"``, the side of the
+        null on which the statistic lies; None when the two tails are equally extreme,
+        which makes the two-tailed p-value 1.
 
     Raises
     ------
@@ -1142,19 +1146,16 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``permutations`` is negative, not an
         integer or a boolean, ``scale``, ``batch_size``, the chunk options, or the
-        budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid,
-        ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
-        test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
-        options, ``permutations=None`` with ``two_tailed=True`` and a law other than
-        ``'quadratic'``, ``batch_size`` with the chunk options or ``law='quadratic'``, a
-        non-default ``block_bytes`` outside the whole-sample permutation test,
-        ``chunk_n_jobs`` as 0 or not an integer, a non-default ``chunk_n_jobs`` or
-        ``chunk_backend`` outside chunked mode, or a non-default ``work_cap`` /
-        ``inversion_bytes`` outside ``law='quadratic'``.
+        budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid, or
+        the options name no test: ``law`` with a number of relabellings, ``permutations=None``
+        with the chunk options, ``permutations=None`` with ``two_tailed=True`` and a law
+        other than ``'quadratic'``, ``batch_size`` with the chunk options or
+        ``law='quadratic'``, a non-default ``block_bytes`` outside the whole-sample
+        permutation test, ``chunk_n_jobs`` as 0 or not an integer, a non-default
+        ``chunk_n_jobs`` or ``chunk_backend`` outside chunked mode, or a non-default
+        ``work_cap`` / ``inversion_bytes`` outside ``law='quadratic'``.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
-    if two_tailed and not 0 < alpha < 1:
-        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
     law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
     block_bytes = _check_mode_budget(
@@ -1168,8 +1169,6 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     )
     chunk_n_jobs, chunk_backend = _check_chunk_jobs(chunk_n_jobs, chunk_backend, chunked=chunked)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
-    if two_tailed and law is None:
-        _warn_if_flag_cannot_fire(permutations, alpha)
     x1, x2 = _as_energy_samples(x1, x2)
     batch_size, chunk_size, chunk_iter = _check_layout(
         batch_size,
@@ -1191,7 +1190,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             inversion_bytes=inversion_bytes,
         )
         if two_tailed:
-            return _closed_form_two_tailed(null.stat, null.p, p_lower, alpha)
+            return _closed_form_two_tailed(null.stat, null.p, p_lower)
         return null.stat, null.p
     scale = _resolve_scale(scale, x1, x2)
 
@@ -1221,5 +1220,5 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         )
 
     return _assemble_pvalue(
-        test_stat, count_ge, count_le, permutations=permutations, two_tailed=two_tailed, alpha=alpha
+        test_stat, count_ge, count_le, permutations=permutations, two_tailed=two_tailed
     )

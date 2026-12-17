@@ -26,7 +26,6 @@ from ndtest.permutation import (
     _check_optional_nonnegative_int,
     _check_optional_positive_int,
     _relabellings,
-    _warn_if_flag_cannot_fire,
 )
 
 __all__ = ["ksnd2s"]
@@ -108,8 +107,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     count_entries: int | None = None,
     max_block_rows: int | None = None,
     two_tailed: bool = False,
-    alpha: float = 0.05,
-) -> tuple[np.floating, np.floating] | tuple[np.floating, np.floating, bool]:
+) -> tuple[np.floating, np.floating] | tuple[np.floating, np.floating, str | None]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions.
 
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
@@ -168,14 +166,12 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         applies no row cap beyond `indicator_bytes` and `count_entries`. Refused with
         `method='kernel'`.
     two_tailed : bool, default=False
-        Return the two-tailed p-value and the lower-tail `overfit` flag, as
-        :func:`ndtest.energy.energynd2s` does: the p-value doubles the smaller of the two tails
-        of the permutation null, and `overfit` reports an observed statistic in the lower tail
-        at level `alpha`, the two samples closer together than random relabellings of the
-        pooled sample make them. Refused with `permutations=None`.
-    alpha : float, default=0.05
-        Lower-tail level for `overfit` (two-tailed mode; with a permutation count, warns if
-        `permutations < 1 / alpha - 1`).
+        Return the two-tailed p-value and the side of the permutation null on which the
+        observed statistic lies, as :func:`ndtest.energy.energynd2s` does: the p-value is
+        twice the smaller of the two one-sided p-values, capped at 1, and `tail` is `"lower"`
+        when the statistic lies toward the low end of the null (the two samples closer
+        together than random relabellings of the pooled sample make them) and `"upper"` when
+        it lies toward the high end. Refused with `permutations=None`.
 
     Returns
     -------
@@ -184,9 +180,11 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     p : float
         The p-value of the upper tail: the probability, under the null hypothesis, of a
         statistic at least as large as `D`; with `two_tailed=True` twice the smaller of the two
-        tails, capped at 1.
-    overfit : bool, optional
-        Returned only when `two_tailed=True`.
+        one-sided p-values, capped at 1.
+    tail : str or None, optional
+        Returned only when `two_tailed=True`: `"lower"` or `"upper"`, the side of the
+        permutation null on which `D` lies; None when as many relabellings lie above `D` as
+        below it, which makes the two-tailed p-value 1.
 
     Notes
     -----
@@ -204,14 +202,17 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     is the sense in which the test is two-sided. Its p-value is the one upper tail of the
     null, the probability of a statistic at least as large as the observed one. The
     two-tailed mode is another matter: with `two_tailed=True` the p-value of the permutation
-    null doubles the smaller of its two tails, and the lower tail, a statistic smaller than
-    random relabellings give, is the signal of the `overfit` flag.
+    null is twice the smaller of its two one-sided p-values, and `tail` names the side of the
+    null on which the observed statistic lies: a statistic smaller than random relabellings
+    give, the signal of a sample drawn from a model fitted to the other, is `"lower"`.
 
     With `permutations=N`, N random relabellings of the pooled sample split it again into two
     samples of the sizes n1 and n2. The p-value is `(1 + number of relabellings whose statistic
     is at least the observed one) / (1 + N)`. Under the null hypothesis the two samples come
     from one distribution, the pooled sample is exchangeable, and the test is exact at every
-    sample size (Phipson and Smyth 2010).
+    sample size (Phipson and Smyth 2010). The two-tailed p-value is
+    `min(1, 2 min(p_upper, p_lower))` with the two one-sided p-values of the upper and the
+    lower tail; it is exact in the same sense, and its floor is `2 / (1 + N)`.
 
     With `permutations=None` the p-value is the approximation of Press et al. (2007) in two
     dimensions: the distribution of the statistic under the null hypothesis is unknown, and the
@@ -227,8 +228,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         `n_jobs` is 0, `method` is not one of `'auto'`, `'kernel'`, `'matmul'`,
         `method='kernel'` is requested outside two, three and four dimensions, or any of
         `indicator_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
-        passed together with `method='kernel'`), `two_tailed=True` with `alpha` outside
-        `(0, 1)` or with `permutations=None`.
+        passed together with `method='kernel'`), or `two_tailed=True` with
+        `permutations=None`.
 
     References
     ----------
@@ -239,8 +240,6 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
 
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
-    if two_tailed and not 0 < alpha < 1:
-        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     if permutations is None and two_tailed:
         raise ValueError(
             "two_tailed=True needs the permutation p-value: the analytic approximation has no "
@@ -272,12 +271,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     )
     if permutations is None:
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
-    if two_tailed:
-        _warn_if_flag_cannot_fire(permutations, alpha)
-    stat, p, *flag = _assemble_pvalue(
-        D, count_ge, count_le, permutations=permutations, two_tailed=two_tailed, alpha=alpha
+    stat, p, *tail = _assemble_pvalue(
+        D, count_ge, count_le, permutations=permutations, two_tailed=two_tailed
     )
-    return (np.float64(stat), np.float64(p), *flag)
+    return (np.float64(stat), np.float64(p), *tail)
 
 
 def _permutation_counts(  # noqa: PLR0913 - the options are those of the test

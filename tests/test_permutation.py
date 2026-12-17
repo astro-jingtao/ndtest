@@ -5,6 +5,7 @@ import pytest
 
 from ndtest.permutation import (
     PermutationResolution,
+    _assemble_pvalue,
     _check_nonnegative_int,
     _check_optional_nonnegative_int,
     _check_optional_positive_int,
@@ -12,6 +13,7 @@ from ndtest.permutation import (
     _fresh_seed,
     _p_value,
     _relabellings,
+    _tail,
     _two_tailed_p_value,
     permutation_resolution,
 )
@@ -28,9 +30,10 @@ class TestPermutationResolution:
         assert one.p_min == pytest.approx(1 / 201)
         assert one.step == pytest.approx(1 / 201)
         two = permutation_resolution(permutations=200, two_tailed=True)
-        assert two.p_min == pytest.approx(1 / 201)
+        assert two.p_min == pytest.approx(2 / 201)
         assert two.step == pytest.approx(2 / 201)
         assert permutation_resolution(permutations=0).p_min == 1.0
+        assert permutation_resolution(permutations=0, two_tailed=True).p_min == 1.0
 
     @pytest.mark.parametrize(
         ("alpha", "count"),
@@ -54,12 +57,17 @@ class TestPermutationResolution:
             # one permutation fewer cannot reach alpha
             assert 1 / count > alpha
 
-    def test_alpha_count_is_the_same_in_both_modes(self):
-        one = permutation_resolution(alpha=0.05)
-        two = permutation_resolution(alpha=0.05, two_tailed=True)
-        assert one.permutations == two.permutations == 19
-        assert two.p_min == pytest.approx(0.05)
-        assert two.step == pytest.approx(0.1)
+    @pytest.mark.parametrize(
+        ("alpha", "count"),
+        [(0.05, 39), (0.1, 19), (0.02, 99), (0.049, 40), (0.5, 3), (0.999, 2), (1e-3, 1999)],
+    )
+    def test_given_alpha_two_tailed(self, alpha, count):
+        # the two-tailed p-value is twice a one-sided one, so its floor is 2 / (1 + P)
+        res = permutation_resolution(alpha=alpha, two_tailed=True)
+        assert res.permutations == count
+        assert res.p_min <= alpha
+        if count > 0:
+            assert 2 / count > alpha
 
     def test_input_validation(self):
         with pytest.raises(ValueError, match="exactly one"):
@@ -86,17 +94,75 @@ class TestPValue:
         assert _p_value(5, 19) == pytest.approx(6 / 20)
         assert _p_value(19, 19) == 1.0
 
-    def test_two_tailed_doubles_the_smaller_tail_and_is_capped_at_the_count(self):
-        assert _two_tailed_p_value(20, 79, 99) == pytest.approx((1 + 2 * 20) / 100)
-        assert _two_tailed_p_value(79, 20, 99) == pytest.approx((1 + 2 * 20) / 100)
+    def test_two_tailed_is_twice_the_smaller_one_sided_p_value_capped_at_one(self):
+        assert _two_tailed_p_value(20, 79, 99) == pytest.approx(2 * 21 / 100)
+        assert _two_tailed_p_value(79, 20, 99) == pytest.approx(2 * 21 / 100)
+        assert _two_tailed_p_value(48, 51, 99) == pytest.approx(2 * 49 / 100)
+        assert _two_tailed_p_value(49, 50, 99) == 1.0
+        # ties count in both tails and the cap keeps the p-value at most 1
         assert _two_tailed_p_value(60, 60, 99) == 1.0
-        assert _two_tailed_p_value(0, 99, 99) == pytest.approx(1 / 100)
+        assert _two_tailed_p_value(0, 99, 99) == pytest.approx(2 / 100)
+        assert _two_tailed_p_value(0, 0, 0) == 1.0
+
+    @pytest.mark.parametrize("permutations", [1, 2, 19, 99, 199, 200])
+    def test_two_tailed_is_exact_at_its_attainable_levels(self, permutations):
+        # under the null, with no tie, the observed statistic takes each rank r of the
+        # 1 + P sorted statistics with the same probability; the p-value of rank r rejects
+        # at the level 2 k / (1 + P) for exactly 2 k ranks, so the size equals the level
+        p_values = [
+            _two_tailed_p_value(permutations + 1 - r, r - 1, permutations)
+            for r in range(1, permutations + 2)
+        ]
+        for k in range(1, (permutations + 1) // 2 + 1):
+            level = 2 * k / (permutations + 1)
+            assert sum(p <= level + 1e-12 for p in p_values) == 2 * k
+        assert min(p_values) == pytest.approx(2 / (permutations + 1))
 
     def test_negative_count_is_refused(self):
         with pytest.raises(ValueError, match="non-negative"):
             _p_value(0, -1)
         with pytest.raises(ValueError, match="non-negative"):
             _two_tailed_p_value(0, 0, -1)
+
+
+class TestTail:
+    def test_names_the_side_with_fewer_relabellings(self):
+        # 20 relabellings at or above the observed statistic and 79 at or below it: the
+        # observed statistic lies toward the high end of the null, and the other way round
+        assert _tail(20, 79) == "upper"
+        assert _tail(79, 20) == "lower"
+        assert _tail(0, 99) == "upper"
+        assert _tail(99, 0) == "lower"
+
+    def test_is_none_when_the_two_tails_count_the_same(self):
+        assert _tail(50, 50) is None
+        assert _tail(0, 0) is None
+        assert _tail(99, 99) is None
+
+
+class TestAssemblePValue:
+    def test_one_tailed_returns_the_statistic_and_the_upper_p_value(self):
+        assert _assemble_pvalue(0.5, 20, 79, permutations=99, two_tailed=False) == (
+            0.5,
+            pytest.approx(21 / 100),
+        )
+
+    def test_two_tailed_returns_the_statistic_the_doubled_p_value_and_the_tail(self):
+        assert _assemble_pvalue(0.5, 20, 79, permutations=99, two_tailed=True) == (
+            0.5,
+            pytest.approx(2 * 21 / 100),
+            "upper",
+        )
+        assert _assemble_pvalue(0.5, 99, 0, permutations=99, two_tailed=True) == (
+            0.5,
+            pytest.approx(2 / 100),
+            "lower",
+        )
+        assert _assemble_pvalue(0.5, 99, 99, permutations=99, two_tailed=True) == (
+            0.5,
+            1.0,
+            None,
+        )
 
 
 class TestRelabellings:

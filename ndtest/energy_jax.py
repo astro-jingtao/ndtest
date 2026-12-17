@@ -35,7 +35,6 @@ from ndtest.permutation import (
     _assemble_pvalue,
     _check_optional_nonnegative_int,
     _fresh_seed,
-    _warn_if_flag_cannot_fire,
 )
 from ndtest.permutation_jax import _permutation_rows
 
@@ -524,7 +523,6 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     seed: int | None = None,
     scale: ArrayLike | None = None,
     two_tailed: bool = False,
-    alpha: float = 0.05,
     batch_size: int | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
@@ -533,11 +531,11 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, float] | tuple[float, float, bool]:
+) -> tuple[float, float] | tuple[float, float, str | None]:
     """Two-sample test on the energy distance, on a jax device.
 
-    The statistic, the scaling, the chunked estimation and the two-tailed ``overfit`` flag
-    are those of :func:`ndtest.energy.energynd2s`. The relabellings are the ranks of
+    The statistic, the scaling, the chunked estimation and the two-tailed mode with its
+    ``tail`` are those of :func:`ndtest.energy.energynd2s`. The relabellings are the ranks of
     random keys that `jax.random` draws for `seed`, so the same seed does not give the
     p-value of the CPU test. With ``permutations=None`` no relabelling is drawn and the p-value is that of the
     closed-form null under ``law``. The whole pooled distance matrix is held on the device
@@ -558,12 +556,10 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
     two_tailed : bool, default=False
-        Return the two-tailed p-value and the lower-tail ``overfit`` flag. With
+        Return the two-tailed p-value and ``tail``, the side of the permutation null on
+        which the observed statistic lies (``"lower"`` or ``"upper"``). With
         ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
         ``'three_moment'`` have no probability mass below their lower support boundary.
-    alpha : float, default=0.05
-        Lower-tail level for ``overfit`` (two-tailed mode; with a permutation count, warns
-        if ``permutations < 1 / alpha - 1``).
     batch_size : int or None, optional
         Size of the row blocks in which the pooled distance matrix is accumulated instead
         of being held whole on the device. The chunked mode holds none of it, and the
@@ -608,8 +604,9 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     p_value : float
         One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
         p-value of the closed-form null.
-    overfit : bool, optional
-        Returned only when ``two_tailed=True``.
+    tail : str or None, optional
+        Returned only when ``two_tailed=True``: ``"lower"`` or ``"upper"``; None when the
+        two tails are equally extreme, which makes the two-tailed p-value 1.
 
     Raises
     ------
@@ -617,8 +614,8 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``permutations`` is negative, not an
         integer or a boolean, `scale`, `batch_size`, the chunk options, or the
-        budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) are invalid,
-        ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``, or the options name no
+        budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) are invalid, or
+        the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, ``permutations=None`` with ``two_tailed=True`` and a law other than
         ``'quadratic'``, `batch_size` with the chunk options, the quadratic law with
@@ -626,8 +623,6 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         `work_cap` / `inversion_bytes` outside ``law='quadratic'``.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
-    if two_tailed and not 0 < alpha < 1:
-        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
     law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
     chunk_block_bytes = _check_mode_budget(
@@ -641,8 +636,6 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         ),
     )
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
-    if two_tailed and law is None:
-        _warn_if_flag_cannot_fire(permutations, alpha)
     x1, x2 = _as_jax_energy_samples(x1, x2)
     batch_size, chunk_size, chunk_iter = _check_layout(
         batch_size,
@@ -663,7 +656,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             x1, x2, law, batch_size, work_cap=work_cap, inversion_bytes=inversion_bytes
         )
         if two_tailed:
-            return _closed_form_two_tailed(null.stat, null.p, p_lower, alpha)
+            return _closed_form_two_tailed(null.stat, null.p, p_lower)
         return null.stat, null.p
     if seed is None:
         seed = _fresh_seed()
@@ -689,5 +682,4 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         int(count_le),
         permutations=permutations,
         two_tailed=two_tailed,
-        alpha=alpha,
     )

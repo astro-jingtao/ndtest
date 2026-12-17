@@ -1,6 +1,6 @@
 """The infrastructure that the permutation tests of the package share.
 
-A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)` is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return. The two-tailed mode doubles the smaller of the two tails and reports a statistic in the lower tail, the two samples closer together than random relabellings make them, as an `overfit` flag at a level `alpha`.
+A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)` is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return. The two-tailed mode doubles the smaller of the two one-sided p-values, `min(1, 2 min(p_upper, p_lower))`, and names the side of the permutation null on which the observed statistic lies, as its `tail`.
 
 The tests that use this module are :func:`ndtest.ks.ksnd2s` and :func:`ndtest.energy.energynd2s` on the CPU. The backends on a jax device draw their relabellings on the device.
 """
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 from typing import NamedTuple
-import warnings
 
 import numpy as np
 
@@ -37,9 +36,10 @@ def permutation_resolution(
 
     Pass exactly one of ``permutations`` or ``alpha`` (keyword-only): returns
     ``PermutationResolution(permutations, p_min, step)`` with
-    ``p_min = 1 / (1 + permutations)`` and ``step = p_min`` (one-tailed) or
-    ``2 * p_min`` (two-tailed). When ``alpha`` is given, ``permutations`` is
-    the smallest count that can reject at level ``alpha``.
+    ``p_min = 1 / (1 + permutations)`` and ``step = p_min``, or both
+    ``2 / (1 + permutations)`` with ``two_tailed=True``, the two-tailed
+    p-value being twice a one-sided one. When ``alpha`` is given,
+    ``permutations`` is the smallest count whose p-value can reach ``alpha``.
 
     Parameters
     ----------
@@ -48,7 +48,8 @@ def permutation_resolution(
     alpha : float or None, optional
         Target significance level strictly in ``(0, 1)``.
     two_tailed : bool, default=False
-        Use the two-tailed spacing ``2 / (1 + permutations)``.
+        Describe the two-tailed p-value, whose floor and step are both
+        ``2 / (1 + permutations)``.
 
     Returns
     -------
@@ -69,21 +70,24 @@ def permutation_resolution(
     19
     >>> permutation_resolution(permutations=200).p_min
     0.004975124378109453
+    >>> permutation_resolution(alpha=0.05, two_tailed=True).permutations
+    39
     """
     if (permutations is None) == (alpha is None):
         raise ValueError("give exactly one of permutations and alpha")
+    steps = 2 if two_tailed else 1
     if alpha is not None:
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
-        permutations = max(0, math.ceil(1 / alpha) - 1)
-        while 1 / (1 + permutations) > alpha:
+        permutations = max(0, math.ceil(steps / alpha) - 1)
+        while steps / (1 + permutations) > alpha:
             permutations += 1
-        while permutations > 0 and 1 / permutations <= alpha:
+        while permutations > 0 and steps / permutations <= alpha:
             permutations -= 1
     else:
         permutations = _check_nonnegative_int("permutations", permutations)
-    p_min = 1 / (1 + permutations)
-    return PermutationResolution(int(permutations), p_min, (2 if two_tailed else 1) * p_min)
+    p_min = min(1.0, steps / (1 + permutations))
+    return PermutationResolution(int(permutations), p_min, p_min)
 
 
 def _p_value(count: int, permutations: int) -> float:
@@ -97,12 +101,28 @@ def _p_value(count: int, permutations: int) -> float:
 
 
 def _two_tailed_p_value(count_ge: int, count_le: int, permutations: int) -> float:
-    """The two-tailed p-value of a permutation test: `(1 + min(2 min(count_ge, count_le),
-    permutations)) / (1 + permutations)`, twice the smaller of the two tails, capped at the
-    number of relabellings (the formula of ``pted`` 1.4.1)."""
+    """The two-tailed p-value of a permutation test: twice the smaller of its two one-sided
+    p-values, capped at 1, `min(1, 2 min(p_upper, p_lower))` with `p_upper = (1 + count_ge) /
+    (1 + permutations)` and `p_lower = (1 + count_le) / (1 + permutations)`. Under the null
+    hypothesis it is at most the level at every level, and equal to it at every level it can
+    attain: with no tie the observed statistic takes each of the `1 + permutations` ranks of
+    the sorted relabellings and itself with the same probability, and the event `p <= alpha`
+    holds for `2 k` of them when `alpha = 2 k / (1 + permutations)`. The cap turns the ties
+    into a p-value of 1."""
     if permutations < 0:
         raise ValueError(f"permutations must be non-negative, not {permutations}")
-    return (1 + min(2 * min(count_ge, count_le), permutations)) / (1 + permutations)
+    return min(1.0, 2.0 * min(_p_value(count_ge, permutations), _p_value(count_le, permutations)))
+
+
+def _tail(count_ge: int, count_le: int) -> str | None:
+    """The side of the permutation null on which the observed statistic lies: `"lower"` when
+    more relabellings lie above it than below it, `"upper"` when more lie below it, None when
+    the two counts are equal, which makes the two-tailed p-value 1."""
+    if count_le < count_ge:
+        return "lower"
+    if count_ge < count_le:
+        return "upper"
+    return None
 
 
 def _assemble_pvalue(
@@ -112,36 +132,17 @@ def _assemble_pvalue(
     *,
     permutations: int,
     two_tailed: bool,
-    alpha: float,
-) -> tuple[float, float] | tuple[float, float, bool]:
-    """Permutation p-value from the two tail counts, one- or two-tailed, with the ``overfit``
-    flag of the two-tailed mode: the observed statistic lies in the lower tail of the
-    permutation null at level ``alpha``. Below
-    ``permutation_resolution(alpha=alpha).permutations`` the flag is always False; the public
-    tests warn there (:func:`_warn_if_flag_cannot_fire`)."""
+) -> tuple[float, float] | tuple[float, float, str | None]:
+    """Permutation p-value from the two tail counts: `(statistic, p)` with the one-sided
+    p-value of the upper tail, or `(statistic, p, tail)` in the two-tailed mode, with the
+    p-value of :func:`_two_tailed_p_value` and the side of :func:`_tail`."""
     if not two_tailed:
         return float(test_stat), _p_value(count_ge, permutations)
     return (
         float(test_stat),
         _two_tailed_p_value(count_ge, count_le, permutations),
-        _p_value(count_le, permutations) <= alpha,
+        _tail(count_ge, count_le),
     )
-
-
-def _warn_if_flag_cannot_fire(permutations: int, alpha: float) -> None:
-    """UserWarning when the overfit flag cannot fire at ``alpha``: the
-    lower-tail p-value is bounded below by ``1 / (1 + permutations)``, so
-    fewer than ``permutation_resolution(alpha=alpha).permutations``
-    permutations keep the flag False whatever the samples."""
-    needed = permutation_resolution(alpha=alpha).permutations
-    if permutations < needed:
-        warnings.warn(
-            f"permutations={permutations} cannot raise the overfit flag at "
-            f"alpha={alpha}: the smallest lower-tail p-value is "
-            f"1 / (1 + permutations) = {1 / (1 + permutations):.3g} > alpha. "
-            f"Use permutations >= {needed} (permutation_resolution gives the count).",
-            stacklevel=3,
-        )
 
 
 def _relabellings(n: int, count: int, rng: np.random.Generator) -> np.ndarray:
