@@ -30,7 +30,11 @@ from ndtest.energy_jax import (
     _CHUNK_BLOCK_BYTES,
     _as_jax_float,
     _chunk_block_size,
+    _energy_test_chunked_jax_kernel_drawn,
+    _energy_test_jax_kernel,
+    _energy_test_jax_kernel_drawn,
     _jax_cdist_sq,
+    _relabelling_masks,
     energy_distance_jax,
     energy_null_jax,
     energynd2s_jax,
@@ -206,6 +210,42 @@ class TestEnergyTestJax:
         x1, x2 = energy_samples(n_x=300, n_y=300)
         _, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
         assert p > 0.05
+
+    def test_the_fused_kernel_gives_the_counts_of_the_host_drawn_masks(self, energy_samples):
+        # the CPU device draws the masks eagerly and hands them to the kernel; the kernel of
+        # the other devices draws them inside itself from the same key: the same three numbers
+        x1, x2 = energy_samples(n_x=40, n_y=50, shift=0.3)
+        a, b = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
+        key = jax.random.PRNGKey(7)
+        masks = _relabelling_masks(90, 40, 25, key)
+        host = np.asarray(_energy_test_jax_kernel(a, b, masks, None))
+        fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, key, 25, None))
+        assert np.array_equal(fused, host)
+
+    def test_the_device_decides_where_the_relabelings_are_drawn(self, energy_samples, monkeypatch):
+        x1, x2 = energy_samples(n_x=40, n_y=50, shift=0.3)
+        expected = energynd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True)
+        blocked_expected = energynd2s_jax(x1, x2, permutations=20, seed=0, batch_size=33)
+        calls = []
+        kernel = ndtest.energy_jax._energy_test_jax_kernel_drawn
+
+        def spy(a, b, key, permutations, batch_size):
+            calls.append((permutations, batch_size))
+            return kernel(a, b, key, permutations, batch_size)
+
+        monkeypatch.setattr(ndtest.energy_jax, "_energy_test_jax_kernel_drawn", spy)
+        monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda key: False)
+        assert energynd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True) == expected
+        assert calls == [(20, None)]
+        # the blocked walk draws inside the kernel too
+        calls.clear()
+        assert energynd2s_jax(x1, x2, permutations=20, seed=0, batch_size=33) == blocked_expected
+        assert calls == [(20, 33)]
+        # without relabellings, and in the closed-form mode, nothing is drawn
+        calls.clear()
+        assert energynd2s_jax(x1, x2, permutations=0, seed=0)[1] == 1.0
+        assert energynd2s_jax(x1, x2, permutations=None)[1] < 1.0
+        assert calls == []
 
     def test_shifted_distribution_gives_smallest_p(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
@@ -726,6 +766,66 @@ class TestEnergyTestChunkedJax:
             xs1, xs2, permutations=100, seed=0, chunk_size=80, chunk_iter=10, chunk_unbiased=True
         )
         assert p_shift < 0.05
+
+    def test_the_fused_kernel_gives_the_host_drawn_statistics(self, energy_samples):
+        # the kernel of the devices other than the CPU draws the orders and the start keys of
+        # a block inside itself, from the first row of the block on: the statistics of the
+        # host-drawn block, the same for every first row
+        x1, x2 = energy_samples(n_x=60, n_y=60, shift=0.3)
+        z = jnp.concatenate(
+            [jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)]
+        )
+        key, key_starts = jax.random.split(jax.random.PRNGKey(0), 2)
+        for first, draws in ((0, 12), (7, 5), (10, 2)):
+            orders = _permutation_rows(key, draws, 120, first=first)
+            keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(
+                key_starts, jnp.arange(first, first + draws)
+            )
+            host = np.asarray(
+                ndtest.energy_jax._energy_test_chunked_jax_kernel(
+                    z, orders, keys, nx=60, chunk_size=30, chunk_iter=3
+                )
+            )
+            fused = np.asarray(
+                _energy_test_chunked_jax_kernel_drawn(
+                    z,
+                    key,
+                    key_starts,
+                    jnp.asarray(first),
+                    nx=60,
+                    chunk_size=30,
+                    chunk_iter=3,
+                    draws=draws,
+                )
+            )
+            assert np.array_equal(fused, host)
+
+    def test_the_device_decides_where_the_orders_are_drawn(self, energy_samples, monkeypatch):
+        x1, x2 = energy_samples(n_x=60, n_y=60, shift=0.3)
+        options = {
+            "permutations": 12,
+            "seed": 0,
+            "chunk_size": 30,
+            "chunk_iter": 3,
+            "two_tailed": True,
+        }
+        expected = energynd2s_jax(x1, x2, **options, chunk_block_bytes=1440)
+        expected_whole = energynd2s_jax(x1, x2, **options)
+        draws_seen = []
+        kernel = ndtest.energy_jax._energy_test_chunked_jax_kernel_drawn
+
+        def spy(z, key, key_starts, first, **kwargs):
+            draws_seen.append((int(first), kwargs["draws"]))
+            return kernel(z, key, key_starts, first, **kwargs)
+
+        monkeypatch.setattr(ndtest.energy_jax, "_energy_test_chunked_jax_kernel_drawn", spy)
+        monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda key: False)
+        assert energynd2s_jax(x1, x2, **options, chunk_block_bytes=1440) == expected
+        # blocks of 3 orders from 1,440 bytes: the rows 0-2, 3-5, 6-8 and 9-11
+        assert draws_seen == [(0, 3), (3, 3), (6, 3), (9, 3)]
+        draws_seen.clear()
+        assert energynd2s_jax(x1, x2, **options) == expected_whole
+        assert draws_seen == [(0, 12)]
 
 
 class TestBudgets:

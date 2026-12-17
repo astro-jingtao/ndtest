@@ -36,7 +36,7 @@ from ndtest.permutation import (
     _check_optional_nonnegative_int,
     _fresh_seed,
 )
-from ndtest.permutation_jax import _permutation_rows
+from ndtest.permutation_jax import _is_cpu, _permutation_rows, _xla_relabel_rows
 
 __all__ = ["energy_distance_jax", "energy_null_jax", "energynd2s_jax"]
 
@@ -118,8 +118,33 @@ def _energy_distance_kernel(x1: jax.Array, x2: jax.Array) -> jax.Array:
 def _energy_test_jax_kernel(
     x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None
 ) -> jax.Array:
-    """Observed statistic and the two tail counts of :func:`energynd2s_jax` in one jitted
-    call: compiled once per sample shapes, number of relabellings and ``batch_size``."""
+    """Observed statistic and the two tail counts of :func:`energynd2s_jax` for relabelling
+    masks drawn on the host, as the CPU device draws them, or for none at all: one jitted
+    call."""
+    return _energy_test_of_masks(x1, x2, masks, batch_size)
+
+
+@partial(jax.jit, static_argnames=("permutations", "batch_size"))
+def _energy_test_jax_kernel_drawn(
+    x1: jax.Array, x2: jax.Array, key: jax.Array, permutations: int, batch_size: int | None
+) -> jax.Array:
+    """Observed statistic and the two tail counts of :func:`energynd2s_jax` with the
+    `permutations` relabelling masks drawn inside the call from `key` through
+    :func:`ndtest.permutation_jax._xla_relabel_rows`: on a device where every eager operation
+    costs a host dispatch, the draw and the statistics are one dispatch. The relabellings are
+    those of the CPU device from the same key. Compiled once per sample shapes, number of
+    relabellings and ``batch_size``."""
+    relabellings = _xla_relabel_rows(key, permutations, x1.shape[0] + x2.shape[0])
+    masks = (relabellings < x1.shape[0]).astype(x1.dtype)
+    return _energy_test_of_masks(x1, x2, masks, batch_size)
+
+
+def _energy_test_of_masks(
+    x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None
+) -> jax.Array:
+    """Observed statistic and the two tail counts of :func:`energynd2s_jax` from the
+    relabelling masks ``(P, n)``: compiled once per sample shapes, number of relabellings and
+    ``batch_size``."""
     z = jnp.concatenate([x1, x2], axis=0)
     eye_masks = jnp.concatenate(
         [_split_masks(x1.shape[0], z.shape[0], z.dtype)[None], masks], axis=0
@@ -149,12 +174,13 @@ def _split_masks(nx: int, n: int, dtype: jax.dtypes.DTypeLike) -> jax.Array:
     return jnp.concatenate([jnp.ones(nx, dtype=dtype), jnp.zeros(n - nx, dtype=dtype)])
 
 
-def _relabelling_masks(n: int, nx: int, count: int, seed: int) -> jax.Array:
+def _relabelling_masks(n: int, nx: int, count: int, key: jax.Array) -> jax.Array:
     """Membership masks of ``count`` random relabellings of a pooled sample of ``n`` points,
-    drawn with `jax.random` from `seed`: an array of shape ``(count, n)`` whose
+    drawn with `jax.random` from `key`: an array of shape ``(count, n)`` whose
     row is 1 where the relabelling puts the point into the first sample, which has ``nx``
-    points."""
-    relabellings = _permutation_rows(jax.random.PRNGKey(seed), count, n)
+    points. The CPU device takes this path; the other devices draw the masks inside
+    :func:`_energy_test_jax_kernel_drawn`."""
+    relabellings = _permutation_rows(key, count, n)
     return (relabellings < nx).astype(jnp.float32)
 
 
@@ -433,6 +459,73 @@ def _energy_test_chunked_jax_kernel(
     chunk_iter: int,
     chunk_unbiased: bool = False,
 ) -> jax.Array:
+    """The chunked statistics of :func:`_chunked_statistics` for orders and start keys drawn
+    on the host, as the CPU device draws them, and for the observed split: one jitted call."""
+    return _chunked_statistics(
+        z,
+        orders,
+        keys,
+        nx=nx,
+        chunk_size=chunk_size,
+        chunk_iter=chunk_iter,
+        chunk_unbiased=chunk_unbiased,
+    )
+
+
+@partial(jax.jit, static_argnames=("nx", "chunk_size", "chunk_iter", "chunk_unbiased", "draws"))
+def _energy_test_chunked_jax_kernel_drawn(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
+    z: jax.Array,
+    key: jax.Array,
+    key_starts: jax.Array,
+    first: jax.Array,
+    *,
+    nx: int,
+    chunk_size: int,
+    chunk_iter: int,
+    chunk_unbiased: bool = False,
+    draws: int,
+) -> jax.Array:
+    """The chunked statistics of :func:`_chunked_statistics` for relabellings ``first`` to
+    ``first + draws - 1`` drawn inside the call: the orders of the pooled sample from `key`
+    through :func:`ndtest.permutation_jax._xla_relabel_rows` and the start key of every
+    statistic from `key_starts` folded in with its number, so on a device where every eager
+    operation costs a host dispatch one block of relabellings is one dispatch. ``first`` may
+    be a traced value; ``draws`` fixes the shape of the result. The statistics are those of
+    the CPU device from the same keys."""
+    orders = _xla_relabel_rows(key, draws, z.shape[0], first)
+    keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key_starts, jnp.arange(draws) + first)
+    return _chunked_statistics(
+        z,
+        orders,
+        keys,
+        nx=nx,
+        chunk_size=chunk_size,
+        chunk_iter=chunk_iter,
+        chunk_unbiased=chunk_unbiased,
+    )
+
+
+@partial(jax.jit, static_argnames=("nx", "n"))
+def _observed_order(key: jax.Array, nx: int, n: int) -> jax.Array:
+    """The order of the pooled sample of the observed split of the chunked test, drawn inside
+    one jitted call: a random order of the first ``nx`` points and one of the rest, from the
+    two halves of `key`."""
+    key_first, key_second = jax.random.split(key)
+    return jnp.concatenate(
+        [_xla_relabel_rows(key_first, 1, nx)[0], nx + _xla_relabel_rows(key_second, 1, n - nx)[0]]
+    )
+
+
+def _chunked_statistics(
+    z: jax.Array,
+    orders: jax.Array,
+    keys: jax.Array,
+    *,
+    nx: int,
+    chunk_size: int,
+    chunk_iter: int,
+    chunk_unbiased: bool = False,
+) -> jax.Array:
     """The chunked statistics of the splits whose orders of the pooled sample ``z`` are the
     rows of ``orders``, one jitted call that is compiled once per sample shape and chunk
     options. A split takes the first ``nx`` points of its order as its first sample and the
@@ -480,36 +573,48 @@ def _energy_test_chunked_jax(
     whose int32 orders stay within `chunk_block_bytes`; a row depends on the seed and on its number
     only, so the blocks change no statistic. The observed statistic keeps the split and gives
     each sample a random order of its own, so that its sub-samples are drawn like those of the
-    relabellings.
+    relabellings. On a CPU device the rows are drawn eagerly and numpy sorts them; on every
+    other device each block, and the order of the observed split, is drawn inside its jitted
+    call (:func:`_energy_test_chunked_jax_kernel_drawn`, :func:`_observed_order`).
     """
     n = z.shape[0]
     key_observed, key_relabelled, key_observed_starts, key_starts = jax.random.split(
         jax.random.PRNGKey(seed), 4
     )
-    key_first, key_second = jax.random.split(key_observed)
-    observed = jnp.concatenate(
-        [
-            _permutation_rows(key_first, 1, nx)[0],
-            nx + _permutation_rows(key_second, 1, n - nx)[0],
-        ]
-    )
-    kernel = partial(
-        _energy_test_chunked_jax_kernel,
-        nx=nx,
-        chunk_size=chunk_size,
-        chunk_iter=chunk_iter,
-        chunk_unbiased=chunk_unbiased,
-    )
-    test_stat = kernel(z, observed[None], key_observed_starts[None])[0]
+    options = {
+        "nx": nx,
+        "chunk_size": chunk_size,
+        "chunk_iter": chunk_iter,
+        "chunk_unbiased": chunk_unbiased,
+    }
+    on_cpu = _is_cpu(key_relabelled)
+    if on_cpu:
+        key_first, key_second = jax.random.split(key_observed)
+        observed = jnp.concatenate(
+            [
+                _permutation_rows(key_first, 1, nx)[0],
+                nx + _permutation_rows(key_second, 1, n - nx)[0],
+            ]
+        )
+    else:
+        observed = _observed_order(key_observed, nx, n)
+    test_stat = _energy_test_chunked_jax_kernel(
+        z, observed[None], key_observed_starts[None], **options
+    )[0]
     count_ge = count_le = 0
     block = _chunk_block_size(n, chunk_block_bytes)
     for begin in range(0, permutations, block):
         end = min(begin + block, permutations)
-        orders = _permutation_rows(key_relabelled, end - begin, n, first=begin)
-        keys_starts = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(
-            key_starts, jnp.arange(begin, end)
-        )
-        stats = kernel(z, orders, keys_starts)
+        if on_cpu:
+            orders = _permutation_rows(key_relabelled, end - begin, n, first=begin)
+            keys_starts = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(
+                key_starts, jnp.arange(begin, end)
+            )
+            stats = _energy_test_chunked_jax_kernel(z, orders, keys_starts, **options)
+        else:
+            stats = _energy_test_chunked_jax_kernel_drawn(
+                z, key_relabelled, key_starts, begin, draws=end - begin, **options
+            )
         count_ge += int(jnp.sum(stats >= test_stat))
         count_le += int(jnp.sum(stats <= test_stat))
     return test_stat, count_ge, count_le
@@ -672,10 +777,22 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             chunk_block_bytes=chunk_block_bytes,
         )
     else:
-        masks = _relabelling_masks(x1.shape[0] + x2.shape[0], x1.shape[0], permutations, seed)
-        test_stat, count_ge, count_le = _energy_test_jax_kernel(
-            x1, x2, masks.astype(x1.dtype), batch_size
-        )
+        n = x1.shape[0] + x2.shape[0]
+        if permutations:
+            key = jax.random.PRNGKey(seed)
+            if _is_cpu(key):
+                masks = _relabelling_masks(n, x1.shape[0], permutations, key)
+                test_stat, count_ge, count_le = _energy_test_jax_kernel(
+                    x1, x2, masks.astype(x1.dtype), batch_size
+                )
+            else:
+                test_stat, count_ge, count_le = _energy_test_jax_kernel_drawn(
+                    x1, x2, key, permutations, batch_size
+                )
+        else:
+            test_stat, count_ge, count_le = _energy_test_jax_kernel(
+                x1, x2, jnp.zeros((0, n), x1.dtype), batch_size
+            )
     return _assemble_pvalue(
         test_stat,
         int(count_ge),

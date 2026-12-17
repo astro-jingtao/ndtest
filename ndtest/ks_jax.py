@@ -21,7 +21,7 @@ from ndtest.permutation import (
     _check_positive_int,
     _fresh_seed,
 )
-from ndtest.permutation_jax import _permutation_rows
+from ndtest.permutation_jax import _is_cpu, _permutation_rows, _xla_relabel_rows
 
 __all__ = ["ksnd2s_jax"]
 
@@ -149,17 +149,26 @@ def ksnd2s_jax(
             "the analytic approximation of the p-value exists for two dimensions only; "
             "give a number of permutations"
         )
-    labels = jnp.asarray(_split_labels(n1, n1 + n2, permutations, seed).T, dtype=jnp.float32)
     ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
     block = _jax_block_rows(
         n1 + n2,
         x1.shape[1],
-        labels.shape[1],
+        1 + (permutations or 0),
         indicator_bytes=indicator_bytes,
         count_entries=count_entries,
         max_block_rows=max_block_rows,
     )
-    numerators = np.asarray(_numerators(ranks, labels, n1, block), dtype=np.int64)
+    if permutations:
+        key = jax.random.PRNGKey(_fresh_seed() if seed is None else seed)
+        if _is_cpu(key):
+            labels = jnp.asarray(_split_labels(n1, n1 + n2, permutations, key).T, dtype=jnp.float32)
+            numerators = _numerators(ranks, labels, n1, block)
+        else:
+            numerators = _drawn_numerators(ranks, key, n1, permutations, block)
+    else:
+        observed = jnp.asarray((np.arange(n1 + n2) < n1)[:, None], dtype=jnp.float32)
+        numerators = _numerators(ranks, observed, n1, block)
+    numerators = np.asarray(numerators, dtype=np.int64)
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     if permutations is None:
@@ -174,17 +183,15 @@ def ksnd2s_jax(
     return (np.float64(stat), np.float64(p), *tail)
 
 
-def _split_labels(n1: int, n: int, permutations: int | None, seed: int | None) -> jax.Array:
+def _split_labels(n1: int, n: int, permutations: int, key: jax.Array) -> jax.Array:
     """Row 0 is the observed split of the pooled sample, True for its first n1 points; the
     next `permutations` rows are random relabellings with n1 True entries each, drawn on
-    the device with `jax.random` from `seed`: a boolean array of shape (1 + permutations, n).
+    the device with `jax.random` from `key`: a boolean array of shape (1 + permutations, n).
+    The CPU device takes this path; the other devices draw the relabellings inside
+    :func:`_drawn_numerators`.
     """
     observed = jnp.arange(n) < n1
-    if not permutations:
-        return observed[None]
-    if seed is None:
-        seed = _fresh_seed()
-    relabellings = _permutation_rows(jax.random.PRNGKey(seed), permutations, n)
+    relabellings = _permutation_rows(key, permutations, n)
     return jnp.concatenate([observed[None], relabellings < n1])
 
 
@@ -196,6 +203,27 @@ def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
 
 @partial(jax.jit, static_argnames=("n1", "block"))
 def _numerators(ranks: jax.Array, labels: jax.Array, n1: int, block: int) -> jax.Array:
+    """The numerators of :func:`_numerators_of_labels` for labels drawn on the host, as the
+    CPU device draws them, or for the observed split alone: one jitted call."""
+    return _numerators_of_labels(ranks, labels, n1, block)
+
+
+@partial(jax.jit, static_argnames=("n1", "permutations", "block"))
+def _drawn_numerators(
+    ranks: jax.Array, key: jax.Array, n1: int, permutations: int, block: int
+) -> jax.Array:
+    """The numerators of :func:`_numerators_of_labels` for the observed split and
+    `permutations` relabellings drawn inside the call, from `key` through
+    :func:`ndtest.permutation_jax._xla_relabel_rows`: on a device where every eager operation
+    costs a host dispatch, the draw and the counts are one dispatch. The rows are those of the
+    CPU device from the same key."""
+    n = ranks.shape[0]
+    relabellings = _xla_relabel_rows(key, permutations, n)
+    labels = jnp.concatenate([(jnp.arange(n) < n1)[None], relabellings < n1]).T.astype(jnp.float32)
+    return _numerators_of_labels(ranks, labels, n1, block)
+
+
+def _numerators_of_labels(ranks: jax.Array, labels: jax.Array, n1: int, block: int) -> jax.Array:
     """For every column of `labels`, the statistic of that split as a whole number over
     n1 * n2, in the two maxima that `avgmaxdist` averages: an array of shape (2, columns).
 

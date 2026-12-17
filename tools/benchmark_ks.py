@@ -208,20 +208,35 @@ def block_settings(args: argparse.Namespace) -> list[dict[str, int | None]]:
 
 
 def device_memory(ks_jax: ModuleType) -> Callable[[], str]:
-    """Wrap the block kernel of `ks_jax` and return the function that reports, in MiB, the
+    """Wrap the block kernels of `ks_jax` and return the function that reports, in MiB, the
     rows of the block of the first call, the temporaries of its compiled executable and the
-    peak device memory of the process."""
+    peak device memory of the process. Two kernels count the orthants: `_numerators`, with
+    the labels drawn on the host, runs on a CPU device and for the statistic alone, and
+    `_drawn_numerators`, which draws its relabellings inside itself, on every other device;
+    the executable analysed is the one that ran."""
     calls: list[tuple] = []
-    kernel = ks_jax._numerators
+    kernels = {
+        name: getattr(ks_jax, name)
+        for name in ("_numerators", "_drawn_numerators")
+        if hasattr(ks_jax, name)
+    }
 
-    def recording(ranks: Any, labels: Any, n1: int, block: int) -> object:
-        # the shapes only: an array kept here would count in the peak of every later call
-        if not calls:
-            calls.append((ranks.shape, ranks.dtype, labels.shape, labels.dtype, n1, block))
-        return kernel(ranks, labels, n1, block)
+    def recording(name: str) -> Callable[..., object]:
+        kernel = kernels[name]
+
+        def record(*args: Any) -> object:
+            arrays = tuple((a.shape, a.dtype) for a in args if hasattr(a, "shape"))
+            statics = tuple(a for a in args if not hasattr(a, "shape"))
+            # the shapes only: an array kept here would count in the peak of every later call
+            if not calls:
+                calls.append((name, arrays, statics))
+            return kernel(*args)
+
+        return record
 
     def report() -> str:
-        ranks_shape, ranks_type, labels_shape, labels_type, n1, block = calls[0]
+        name, arrays, statics = calls[0]
+        block = statics[-1]
         # the peak is read before the arrays of the analysis exist
         stats = ks_jax.jax.devices()[0].memory_stats()
         peak = (
@@ -230,16 +245,19 @@ def device_memory(ks_jax: ModuleType) -> Callable[[], str]:
             else f"{stats['peak_bytes_in_use'] / 2**20:.0f} MiB"
         )
         zeros = ks_jax.jnp.zeros
-        executable = kernel.lower(
-            zeros(ranks_shape, ranks_type), zeros(labels_shape, labels_type), n1, block
-        ).compile()
+        executable = (
+            kernels[name]
+            .lower(*(zeros(shape, dtype) for shape, dtype in arrays), *statics)
+            .compile()
+        )
         temporaries = executable.memory_analysis().temp_size_in_bytes / 2**20
         return (
             f"block of {block} rows, XLA temporaries {temporaries:.0f} MiB, "
             f"peak device memory {peak}"
         )
 
-    ks_jax._numerators = recording
+    for name in kernels:
+        setattr(ks_jax, name, recording(name))
     return report
 
 

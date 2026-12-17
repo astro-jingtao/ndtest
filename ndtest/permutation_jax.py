@@ -31,7 +31,9 @@ def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> 
     step costs little there. On every other device the whole draw is the one jitted call of
     :func:`_xla_permutation_rows`: each eager operation on a GPU costs a fixed host dispatch of
     a fraction of a millisecond whatever the size, and the steps of the draw then cost more
-    than the kernel that consumes its rows.
+    than the kernel that consumes its rows. The kernels of the tests on those devices draw
+    their rows inside themselves through :func:`_xla_relabel_rows`, so the draw costs no
+    dispatch of its own.
     """
     if _is_cpu(key):
         keys = _row_keys(key, draws, first)
@@ -49,12 +51,20 @@ def _row_keys(key: jax.Array, draws: int, first: int) -> jax.Array:
     return jax.vmap(jax.random.fold_in, in_axes=(None, 0))(key, numbers)
 
 
-@partial(jax.jit, static_argnames=("draws", "size"))
-def _xla_permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
-    """The rows of :func:`_permutation_rows` drawn and sorted on the device, in one jitted
-    call; `draws` and `size` fix the shape of the result and are static."""
+def _xla_relabel_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
+    """The rows of :func:`_permutation_rows` through XLA operations alone, for a jitted
+    function that draws its relabellings inside itself: the same rows as the CPU device
+    draws, from the same key, the first half of every key sorted first. ``first`` may be a
+    traced value; ``draws`` fixes the shape of the result."""
     keys = _row_keys(key, draws, first)
     halves = jax.vmap(jax.random.bits, in_axes=(0, None, None), out_axes=1)(
         keys, (2, size), jnp.uint16
     )
     return jnp.lexsort(halves[::-1].astype(jnp.int32), axis=-1)
+
+
+@partial(jax.jit, static_argnames=("draws", "size"))
+def _xla_permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
+    """The rows of :func:`_permutation_rows` drawn and sorted on the device, in one jitted
+    call; `draws` and `size` fix the shape of the result and are static."""
+    return _xla_relabel_rows(key, draws, size, first)

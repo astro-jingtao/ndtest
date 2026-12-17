@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 jax = pytest.importorskip("jax")
+import jax.numpy as jnp
 
 from ndtest.energy_jax import energynd2s_jax
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
@@ -173,6 +174,41 @@ class TestPValue:
         )
         total = numerators[0] + numerators[1]
         assert p_device == pytest.approx((1 + np.sum(total[1:] >= total[0])) / 61)
+
+    def test_the_fused_kernel_gives_the_numerators_of_the_host_drawn_labels(self):
+        # the CPU device draws the labels eagerly and hands them to the kernel; the kernel of
+        # the other devices draws them inside itself from the same key: the same numerators
+        rng = np.random.default_rng(24)
+        x1, x2 = sample(rng, 60, 3), sample(rng, 80, 3, center=0.2)
+        n1, n2 = len(x1), len(x2)
+        key = jax.random.PRNGKey(5)
+        ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
+        block = _jax_block_rows(n1 + n2, 3, 31)
+        labels = jnp.asarray(ndtest.ks_jax._split_labels(n1, n1 + n2, 30, key).T, dtype=jnp.float32)
+        host = np.asarray(ndtest.ks_jax._numerators(ranks, labels, n1, block))
+        fused = np.asarray(ndtest.ks_jax._drawn_numerators(ranks, key, n1, 30, block))
+        assert np.array_equal(fused, host)
+
+    def test_the_device_decides_where_the_relabelings_are_drawn(self, monkeypatch):
+        rng = np.random.default_rng(25)
+        x1, x2 = sample(rng, 40, 2), sample(rng, 50, 2, center=0.3)
+        expected = ksnd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True)
+        calls = []
+        kernel = ndtest.ks_jax._drawn_numerators
+
+        def spy(ranks, key, n1, permutations, block):
+            calls.append((n1, permutations, block))
+            return kernel(ranks, key, n1, permutations, block)
+
+        monkeypatch.setattr(ndtest.ks_jax, "_drawn_numerators", spy)
+        monkeypatch.setattr(ndtest.ks_jax, "_is_cpu", lambda key: False)
+        assert ksnd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True) == expected
+        assert calls == [(40, 20, _jax_block_rows(90, 2, 21))]
+        # without relabellings, and in the analytic mode, nothing is drawn
+        calls.clear()
+        assert ksnd2s_jax(x1, x2, permutations=0, seed=0)[1] == 1.0
+        assert ksnd2s_jax(x1, x2, permutations=None)[1] == ksnd2s_jax(x1, x2, permutations=None)[1]
+        assert calls == []
 
     def test_an_unseeded_call_draws_fresh_relabellings(self, monkeypatch):
         # with 30 permutations the p-value takes 31 values and two independent draws can
