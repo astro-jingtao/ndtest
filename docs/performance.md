@@ -49,19 +49,19 @@ Measured `ksnd2s` times on the CPU (minima of 3 calls up to 10,000 points per sa
 
 The statistic alone runs the kernel in every row above; with 200 relabellings, the rows at 1,000 and 3,000 points per sample lie below 8,192 pooled points and run the matrix products, the faster route there when relabellings are asked, while the rows at 10,000 and 50,000 points per sample run the kernel. When `n_jobs > 1` runs on the matrix-product route, each worker thread calls BLAS, so oversubscribing BLAS threads hurts throughput: in a 20-core job at 3,000 points per sample in three dimensions with `n_jobs=4`, `OPENBLAS_NUM_THREADS=20` takes 0.85 s (median 2.37 s), whereas `OPENBLAS_NUM_THREADS=5` takes 0.43 s and `OPENBLAS_NUM_THREADS=1` takes 0.37 s.
 
-`ksnd2s_jax` runs the matrix-product route on a jax device, so its time grows with the square of the pooled sample size. Measured under the default `indicator_bytes=2**29` (512 MiB) and `max_block_rows=1024` (one job of 20 logical processors of the CPU, minima of 5 batches; the CPU device and a Tesla V100). On the Tesla V100 the relabellings are drawn in one jitted call: the eager draw of the earlier measurements cost about 3.5 ms of host dispatches per call whatever the sample size, and the rows with 200 relabellings at 1,000 points per sample took 6.1 ms in two dimensions, 7.0 ms in three and 9.6 ms in four against 2.4, 4.0 and 5.6 ms now, in one job on both sides of the change; the draw itself takes 0.28 ms for 200 rows of 2,000 points and 3.4 ms for 20,000, where the eager draw took 3.6 and 6.7 ms. From 10,000 points per sample on the kernel dominates and the rows move by less than 5%:
+`ksnd2s_jax` runs the matrix-product route on a jax device, so its time grows with the square of the pooled sample size. Measured under the default `indicator_bytes=2**29` (512 MiB) and `max_block_rows=1024` (one job of 20 logical processors of the CPU, minima of 5 batches; the CPU device and a Tesla V100). On the Tesla V100 the relabellings are drawn inside the jitted kernel, so a call with relabellings is one dispatch. The draw ran as about six eager operations in the earlier measurements of this document, each a fixed host dispatch whatever the sample size (about 3.5 ms per call), then as one jitted call of its own, and runs inside the kernel now. In one job on the last two states, a call with 200 relabellings at 1,000 points per sample went from 2.4 ms to 1.8 ms in two dimensions, from 3.6 to 2.9 ms in three and from 5.5 to 4.8 ms in four; the draw alone takes 0.29 ms for 200 rows of 2,000 points and 3.5 ms for 20,000, where the eager draw took 3.6 and 6.7 ms, and the rows with the eager draw were 6.1, 7.0 and 9.6 ms. The statistic alone draws nothing and gained as well, its label being built on the host instead of by eager device operations: the rows at 1,000 points per sample went from 2.1, 2.7 and 2.8 ms to 1.2, 1.4 and 2.3 ms. From 10,000 points per sample on the kernel dominates and the rows move by less than 3%:
 
 | Dimensions | Points per sample | `ksnd2s_jax` on the CPU device, statistic alone | `ksnd2s_jax` on the CPU device, 200 relabellings | `ksnd2s_jax` on a Tesla V100, statistic alone | `ksnd2s_jax` on a Tesla V100, 200 relabellings |
 |---|---|---|---|---|---|
-| 2 | 1,000 | 5.7 ms | 25 ms | 2.1 ms | 2.4 ms |
-| 2 | 10,000 | 0.28 s | 0.80 s | 23 ms | 61 ms |
-| 3 | 1,000 | 9.9 ms | 37 ms | 2.7 ms | 4.0 ms |
-| 3 | 3,000 | 63 ms | 0.19 s | 7.6 ms | 16 ms |
-| 3 | 10,000 | 0.59 s | 1.70 s | 40 ms | 0.14 s |
-| 3 | 50,000 | 15.9 s | 56 s | 1.0 s | 3.19 s |
-| 4 | 1,000 | 25 ms | 70 ms | 2.8 ms | 5.6 ms |
+| 2 | 1,000 | 5.7 ms | 25 ms | 1.2 ms | 1.7 ms |
+| 2 | 10,000 | 0.28 s | 0.80 s | 19 ms | 61 ms |
+| 3 | 1,000 | 9.0 ms | 36 ms | 1.4 ms | 3.0 ms |
+| 3 | 3,000 | 57 ms | 0.19 s | 6.9 ms | 16 ms |
+| 3 | 10,000 | 0.54 s | 1.49 s | 38 ms | 140 ms |
+| 3 | 50,000 | 15.3 s | 50 s | 1.0 s | 3.21 s |
+| 4 | 1,000 | 25 ms | 70 ms | 2.3 ms | 5.0 ms |
 | 4 | 3,000 | 0.13 s | 0.38 s | 13 ms | 31 ms |
-| 4 | 10,000 | 1.22 s | 3.63 s | 96 ms | 0.32 s |
+| 4 | 10,000 | 1.22 s | 3.63 s | 95 ms | 0.32 s |
 | 4 | 50,000 | — | — | 2.5 s | 7.7 s |
 
 At 50,000 points per sample, the Tesla V100 returns 200 relabellings faster than the CPU kernel with four jobs in both three dimensions (3.19 s against 4.4 s) and four dimensions (7.7 s against 20.4 s); for the statistic alone in three dimensions the CPU kernel is faster, 0.44 s against 1.0 s. On the CPU device at 50,000 points per sample in three dimensions, raising the default budget from 256 MiB to 512 MiB cuts 200 relabellings from 91.0 s to 56 s and the statistic alone from 21.2 s to 15.9 s; at 3,000 points per sample the two budgets take the same time on both devices (59.7 against 58.7 ms and 216 against 213 ms on the CPU device in three dimensions, with 200 relabellings and without; 13.3 against 14.3 ms and 36.8 against 37.2 ms on the V100 in four).
@@ -148,50 +148,50 @@ With `permutations=0`, `both` has only two columns, so building and streaming th
 
 On a Tesla V100 (CUDA 12, jax 0.4.30), actual peak device memory (`device.memory_stats()["peak_bytes_in_use"]`) is governed by two regimes:
 
-- **Block-buffer regime (`_numerators`).** Inside each compiled block, XLA allocates the indicator matrices together with the boolean `below` tensor ($r N d$ bytes, about $11\%$ of the indicator budget in 3-D and $6.7\%$ in 4-D), the int32 `counts`/`orthant` tensors ($2^d r (S + 1) \cdot 4$ bytes, about $1\%$ at $N = 20{,}000, P = 200$ and $36\%$ at $N = 6{,}000, P = 2{,}000$), and 15–70 MiB of XLA/cuBLAS scratch. Where the budget and not the row cap sets the block, the runtime peak stays within $1.02\times$ to $1.21\times$ of a budget of 512 MiB or more and within $1.45\times$ of 256 MiB; at 64 and 128 MiB a constant of 70 to 90 MiB lies on top of the temporaries.
-- **Relabelling-sort floor (`_split_labels`).** Before `_numerators` runs, drawing `permutations` random splits sorts a $(P, N)$ array of 32-bit random keys on the device, in one jitted call; the sort peaks at about 28 bytes per $(P, N)$ entry on CUDA: 534 MiB at $N = 100{,}000, P = 200$ and 393 MiB at $N = 6{,}000, P = 2{,}000$ (839 and 504 MiB with the eager draw, whose intermediates the jitted call no longer materializes; 168 MiB at $N = 20{,}000, P = 200$, below the block there). Lowering `indicator_bytes` or `count_entries` below this floor does not reduce the call's peak device memory; it only shrinks the block height and slows the walk.
+- **Block-buffer regime (`_numerators_of_labels`).** Inside each compiled call, XLA allocates the indicator matrices together with the boolean `below` tensor ($r N d$ bytes, about $11\%$ of the indicator budget in 3-D and $6.7\%$ in 4-D), the int32 `counts`/`orthant` tensors ($2^d r (S + 1) \cdot 4$ bytes, about $1\%$ at $N = 20{,}000, P = 200$ and $36\%$ at $N = 6{,}000, P = 2{,}000$), and 15–70 MiB of XLA/cuBLAS scratch. Where the budget and not the row cap sets the block, the runtime peak stays within $1.02\times$ to $1.21\times$ of a budget of 512 MiB or more and within $1.45\times$ of 256 MiB; at 64 and 128 MiB a constant of 70 to 90 MiB lies on top of the temporaries.
+- **Relabelling-sort floor (`_drawn_numerators`).** The call with relabellings draws `permutations` random splits by sorting a $(P, N)$ array of 32-bit random keys on the device, inside the same jitted call that counts the orthants; the sort peaks at about 28 bytes per $(P, N)$ entry on CUDA: 535 MiB at $N = 100{,}000, P = 200$ and 393 MiB at $N = 6{,}000, P = 2{,}000$ (839 and 504 MiB with the eager draw of the earlier measurements, whose intermediates the jitted draw no longer materializes; 168 MiB at $N = 20{,}000, P = 200$, below the block there). The sort and the block buffers do not overlap: the peak is the larger of the two, as it was when the draw was a call of its own. Lowering `indicator_bytes` or `count_entries` below this floor does not reduce the call's peak device memory; it only shrinks the block height and slows the walk.
 
-Measured with `python tools/benchmark_ks.py --jax-only --device gpu --memory --repeats 5` on a Tesla V100-PCIE-32GB (jax 0.4.30, CUDA 12), in a job of 20 logical processors of the CPU above: every row is the minimum of 5 timed batches in a process of its own, and the peak is that of the calls alone:
+Measured with `python tools/benchmark_ks.py --jax-only --device gpu --memory --repeats 5` on a Tesla V100-PCIE-32GB (jax 0.4.30, CUDA 12), in a job of 20 logical processors of the CPU above on an idle card: every row is the minimum of 5 timed batches in a process of its own, the peak is that of the calls alone, and the XLA temporaries are those of the one compiled call that draws the relabellings and counts the orthants:
 
 | Dimensions | Pooled points $N$ | Relabellings $P$ | `indicator_bytes` | `max_block_rows` | `count_entries` | Block rows | XLA temporaries | Peak device memory | Time |
 |---|---|---|---|---|---|---|---|---|---|
-| 3 | 20,000 | 200 | 64 MiB | 1024 | — | 119 | 86 MiB | 180 MiB | 172 ms |
-| 3 | 20,000 | 200 | 128 MiB | 1024 | — | 239 | 147 MiB | 168 MiB | 148 ms |
-| 3 | 20,000 | 200 | 256 MiB | 1024 | — | 479 | 276 MiB | 291 MiB | 151 ms |
-| 3 | 20,000 | 200 | 512 MiB | 1024 | — | 958 | 532 MiB | 547 MiB | 143 ms |
-| 3 | 20,000 | 200 | 1,024 MiB | 1024 | — | 1,024 | 567 MiB | 583 MiB | 137 ms |
-| 3 | 20,000 | 200 | 2,048 MiB | None | — | 3,834 | 2,070 MiB | 2,086 MiB | 143 ms |
-| 3 | 100,000 | 200 | 64 MiB | 1024 | — | 23 | 152 MiB | 534 MiB | 5.31 s |
-| 3 | 100,000 | 200 | 128 MiB | 1024 | — | 47 | 219 MiB | 534 MiB | 4.49 s |
-| 3 | 100,000 | 200 | 256 MiB | 1024 | — | 95 | 336 MiB | 534 MiB | 3.31 s |
-| 3 | 100,000 | 200 | 512 MiB | 1024 | — | 191 | 592 MiB | 670 MiB | 3.19 s |
-| 3 | 100,000 | 200 | 1,024 MiB | 1024 | — | 383 | 1,104 MiB | 1,182 MiB | 3.47 s |
-| 3 | 100,000 | 200 | 2,048 MiB | None | — | 766 | 2,127 MiB | 2,205 MiB | 3.16 s |
-| 4 | 6,000 | 200 | 64 MiB | 1024 | — | 186 | 75 MiB | 161 MiB | 35.2 ms |
-| 4 | 6,000 | 200 | 256 MiB | 1024 | — | 745 | 273 MiB | 366 MiB | 37.8 ms |
-| 4 | 6,000 | 200 | 512 MiB | 1024 | — | 1,024 | 372 MiB | 469 MiB | 34.5 ms |
-| 4 | 6,000 | 200 | 1,024 MiB | None | — | 2,982 | 1,035 MiB | 1,039 MiB | 42.6 ms |
-| 4 | 20,000 | 200 | 64 MiB | 1024 | — | 55 | 84 MiB | 179 MiB | 346 ms |
-| 4 | 20,000 | 200 | 256 MiB | 1024 | — | 223 | 288 MiB | 303 MiB | 322 ms |
-| 4 | 20,000 | 200 | 512 MiB | 1024 | — | 447 | 561 MiB | 577 MiB | 321 ms |
-| 4 | 20,000 | 200 | 1,024 MiB | 1024 | — | 894 | 1,107 MiB | 1,122 MiB | 305 ms |
-| 4 | 20,000 | 200 | 2,048 MiB | 1024 | — | 1,024 | 1,265 MiB | 1,281 MiB | 297 ms |
-| 4 | 20,000 | 200 | 2,048 MiB | None | — | 1,789 | 2,199 MiB | 2,215 MiB | 309 ms |
-| 4 | 20,000 | 200 | 4,096 MiB | None | — | 3,579 | 4,384 MiB | 4,400 MiB | 303 ms |
-| 4 | 20,000 | 0 | 256 MiB | 1024 | — | 223 | 281 MiB | 340 MiB | 141 ms |
-| 4 | 20,000 | 0 | 512 MiB | 1024 | — | 447 | 546 MiB | 546 MiB | 95.9 ms |
-| 4 | 100,000 | 200 | 64 MiB | 1024 | — | 11 | 158 MiB | 534 MiB | 20.81 s |
-| 4 | 100,000 | 200 | 128 MiB | 1024 | — | 22 | 218 MiB | 534 MiB | 11.53 s |
-| 4 | 100,000 | 200 | 256 MiB | 1024 | — | 44 | 349 MiB | 534 MiB | 9.94 s |
-| 4 | 100,000 | 200 | 512 MiB | 1024 | — | 89 | 622 MiB | 700 MiB | 7.70 s |
-| 4 | 100,000 | 200 | 1,024 MiB | 1024 | — | 178 | 1,164 MiB | 1,243 MiB | 7.44 s |
-| 4 | 100,000 | 200 | 2,048 MiB | 1024 | — | 357 | 2,256 MiB | 2,335 MiB | 8.03 s |
-| 4 | 6,000 | 2,000 | 256 MiB | 1024 | — | 745 | 347 MiB | 393 MiB | 220 ms |
-| 4 | 6,000 | 2,000 | 256 MiB | 1024 | 2^21 | 65 | 79 MiB | 320 MiB | 317 ms |
-| 4 | 6,000 | 2,000 | 256 MiB | 1024 | 2^19 | 16 | 61 MiB | 320 MiB | 574 ms |
-| 4 | 6,000 | 2,000 | 512 MiB | 1024 | — | 1,024 | 452 MiB | 498 MiB | 194 ms |
+| 3 | 20,000 | 200 | 64 MiB | 1024 | — | 119 | 107 MiB | 164 MiB | 175 ms |
+| 3 | 20,000 | 200 | 128 MiB | 1024 | — | 239 | 163 MiB | 163 MiB | 147 ms |
+| 3 | 20,000 | 200 | 256 MiB | 1024 | — | 479 | 291 MiB | 291 MiB | 150 ms |
+| 3 | 20,000 | 200 | 512 MiB | 1024 | — | 958 | 547 MiB | 547 MiB | 139 ms |
+| 3 | 20,000 | 200 | 1,024 MiB | 1024 | — | 1,024 | 582 MiB | 583 MiB | 135 ms |
+| 3 | 20,000 | 200 | 2,048 MiB | None | — | 3,834 | 2,085 MiB | 2,086 MiB | 143 ms |
+| 3 | 100,000 | 200 | 64 MiB | 1024 | — | 23 | 534 MiB | 535 MiB | 5.25 s |
+| 3 | 100,000 | 200 | 128 MiB | 1024 | — | 47 | 534 MiB | 535 MiB | 4.51 s |
+| 3 | 100,000 | 200 | 256 MiB | 1024 | — | 95 | 534 MiB | 535 MiB | 3.33 s |
+| 3 | 100,000 | 200 | 512 MiB | 1024 | — | 191 | 669 MiB | 670 MiB | 3.20 s |
+| 3 | 100,000 | 200 | 1,024 MiB | 1024 | — | 383 | 1,181 MiB | 1,182 MiB | 3.48 s |
+| 3 | 100,000 | 200 | 2,048 MiB | None | — | 766 | 2,204 MiB | 2,205 MiB | 3.20 s |
+| 4 | 6,000 | 200 | 64 MiB | 1024 | — | 186 | 79 MiB | 157 MiB | 32 ms |
+| 4 | 6,000 | 200 | 256 MiB | 1024 | — | 745 | 278 MiB | 362 MiB | 34 ms |
+| 4 | 6,000 | 200 | 512 MiB | 1024 | — | 1,024 | 377 MiB | 464 MiB | 31 ms |
+| 4 | 6,000 | 200 | 1,024 MiB | None | — | 2,982 | 1,039 MiB | 1,039 MiB | 39 ms |
+| 4 | 20,000 | 200 | 64 MiB | 1024 | — | 55 | 107 MiB | 164 MiB | 343 ms |
+| 4 | 20,000 | 200 | 256 MiB | 1024 | — | 223 | 303 MiB | 303 MiB | 321 ms |
+| 4 | 20,000 | 200 | 512 MiB | 1024 | — | 447 | 576 MiB | 577 MiB | 319 ms |
+| 4 | 20,000 | 200 | 1,024 MiB | 1024 | — | 894 | 1,122 MiB | 1,122 MiB | 303 ms |
+| 4 | 20,000 | 200 | 2,048 MiB | 1024 | — | 1,024 | 1,281 MiB | 1,281 MiB | 296 ms |
+| 4 | 20,000 | 200 | 2,048 MiB | None | — | 1,789 | 2,215 MiB | 2,215 MiB | 303 ms |
+| 4 | 20,000 | 200 | 4,096 MiB | None | — | 3,579 | 4,400 MiB | 4,400 MiB | 301 ms |
+| 4 | 20,000 | 0 | 256 MiB | 1024 | — | 223 | 281 MiB | 340 MiB | 139 ms |
+| 4 | 20,000 | 0 | 512 MiB | 1024 | — | 447 | 546 MiB | 546 MiB | 95 ms |
+| 4 | 100,000 | 200 | 64 MiB | 1024 | — | 11 | 534 MiB | 536 MiB | 20.5 s |
+| 4 | 100,000 | 200 | 128 MiB | 1024 | — | 22 | 534 MiB | 536 MiB | 11.4 s |
+| 4 | 100,000 | 200 | 256 MiB | 1024 | — | 44 | 534 MiB | 536 MiB | 9.98 s |
+| 4 | 100,000 | 200 | 512 MiB | 1024 | — | 89 | 699 MiB | 700 MiB | 7.70 s |
+| 4 | 100,000 | 200 | 1,024 MiB | 1024 | — | 178 | 1,241 MiB | 1,243 MiB | 7.42 s |
+| 4 | 100,000 | 200 | 2,048 MiB | 1024 | — | 357 | 2,333 MiB | 2,335 MiB | 8.04 s |
+| 4 | 6,000 | 2,000 | 256 MiB | 1024 | — | 745 | 393 MiB | 393 MiB | 219 ms |
+| 4 | 6,000 | 2,000 | 256 MiB | 1024 | 2^21 | 65 | 320 MiB | 321 MiB | 316 ms |
+| 4 | 6,000 | 2,000 | 256 MiB | 1024 | 2^19 | 16 | 320 MiB | 321 MiB | 575 ms |
+| 4 | 6,000 | 2,000 | 512 MiB | 1024 | — | 1,024 | 498 MiB | 498 MiB | 194 ms |
 
-The default `indicator_bytes=2**29` (512 MiB) with `max_block_rows=1024` is close to the fastest setting at every size measured. Against 256 MiB it cuts 4-D $N = 100{,}000, P = 200$ from 9.94 s to 7.70 s, at a peak that rises from the 534 MiB sort floor to 700 MiB, and 4-D $N = 20{,}000, P = 0$ from 141 ms to 95.9 ms at a peak that rises from 340 to 546 MiB; with 200 relabellings at $N \le 20{,}000$ it changes the time by less than a tenth (151 to 143 ms in 3-D at $N = 20{,}000$, 322 to 321 ms in 4-D, 37.8 to 34.5 ms in 4-D at $N = 6{,}000$) at a peak that rises from about 300 to about 550–580 MiB at $N = 20{,}000$ and from 366 to 469 MiB at $N = 6{,}000$. A budget of 1,024 MiB or more buys at most a further 8% (137 ms against 143 ms in 3-D at $N = 20{,}000$; 297 ms against 321 ms in 4-D) for up to twice the device memory, and in 3-D at $N = 100{,}000$ the capped 1,024 MiB block is slower (3.47 s against 3.19 s). Removing `max_block_rows=1024` adds device memory without speeding up the walk: at $N = 20{,}000$, 1,024 rows at 2,048 MiB take 297 ms at 1,281 MiB in 4-D against 309 ms at 2,215 MiB with the cap off, and in 3-D 3,834 rows at 2,048 MiB take 143 ms at 2,086 MiB against 137 ms for 1,024 rows at 1,024 MiB; in 4-D at $N = 6{,}000$ the capped 512 MiB block takes 34.5 ms and the uncapped 1,024 MiB block 42.6 ms. With many relabellings (4-D, $N = 6{,}000, P = 2{,}000$) the default takes 197 ms (1,024 rows, XLA temporaries 452 MiB, peak 504 MiB from the relabelling sort); at 256 MiB it takes 224 ms (745 rows, `counts` adding 91 MiB on top of the 256 MiB indicators, temporaries 347 MiB, peak still 504 MiB), and setting `count_entries=2**21` or `2**19` drops block rows to 65 or 16 and slows execution to 321 ms or 583 ms while the 504 MiB sort peak remains unchanged.
+The default `indicator_bytes=2**29` (512 MiB) with `max_block_rows=1024` is close to the fastest setting at every size measured. Against 256 MiB it cuts 4-D $N = 100{,}000, P = 200$ from 9.98 s to 7.70 s, at a peak that rises from the 536 MiB sort floor to 700 MiB, and 4-D $N = 20{,}000, P = 0$ from 139 ms to 95 ms at a peak that rises from 340 to 546 MiB; with 200 relabellings at $N \le 20{,}000$ it changes the time by a tenth at most (150 to 139 ms in 3-D at $N = 20{,}000$, 321 to 319 ms in 4-D, 34 to 31 ms in 4-D at $N = 6{,}000$) at a peak that rises from about 300 to about 550–580 MiB at $N = 20{,}000$ and from 362 to 464 MiB at $N = 6{,}000$. A budget of 1,024 MiB or more buys at most a further 3% (135 ms against 139 ms in 3-D at $N = 20{,}000$; 296 ms against 319 ms in 4-D) for up to twice the device memory, and in 3-D at $N = 100{,}000$ the capped 1,024 MiB block is slower (3.48 s against 3.20 s). Removing `max_block_rows=1024` adds device memory without speeding up the walk: at $N = 20{,}000$, 1,024 rows at 2,048 MiB take 296 ms at 1,281 MiB in 4-D against 303 ms at 2,215 MiB with the cap off, and in 3-D 3,834 rows at 2,048 MiB take 143 ms at 2,086 MiB against 135 ms for 1,024 rows at 1,024 MiB; in 4-D at $N = 6{,}000$ the capped 512 MiB block takes 31 ms and the uncapped 1,024 MiB block 39 ms. With many relabellings (4-D, $N = 6{,}000, P = 2{,}000$) the default takes 194 ms (1,024 rows, XLA temporaries 498 MiB, peak 498 MiB); at 256 MiB it takes 219 ms (745 rows, `counts` adding 91 MiB on top of the 256 MiB indicators, temporaries 393 MiB, peak 393 MiB), and setting `count_entries=2**21` or `2**19` drops block rows to 65 or 16 and slows execution to 316 ms or 575 ms while the peak stays at 321 MiB.
 
 ## 2. Energy test
 
@@ -201,28 +201,34 @@ The whole-sample energy test builds the pooled pairwise distance matrix: 8 bytes
 
 In three dimensions on the CPU (minima of 5 calls of `tools/benchmark_energy.py`, jax 0.4.30):
 
-| Dimensions | Points per sample | `energy_distance` | `energynd2s`, 200 relabellings | `energynd2s_jax` (CPU), 200 relabellings | `energy_null` | `energynd2s_jax` (CPU), closed-form p-value |
-|---|---|---|---|---|---|---|
-| 3 | 1,000 | 15 ms | 49 ms | 19 ms | 0.13 s | 37 ms |
-| 3 | 2,000 | 82 ms | 0.17 s | 59 ms | 0.52 s | 0.20 s |
-| 3 | 5,000 | 0.52 s | 0.77 s | 0.23 s | 3.6 s | 1.9 s |
+| Dimensions | Points per sample | `energy_distance` | `energy_distance_jax` (CPU) | `energynd2s`, 200 relabellings | `energynd2s_jax` (CPU), 200 relabellings | `energy_null` | `energynd2s_jax` (CPU), closed-form p-value |
+|---|---|---|---|---|---|---|---|
+| 3 | 1,000 | 15 ms | 3.0 ms | 49 ms | 19 ms | 0.13 s | 37 ms |
+| 3 | 2,000 | 82 ms | 10 ms | 0.17 s | 59 ms | 0.52 s | 0.20 s |
+| 3 | 5,000 | 0.52 s | 73 ms | 0.77 s | 0.23 s | 3.6 s | 1.9 s |
+
+`energy_distance_jax` is timed by `--jax-only --device cpu` in the same job (minima of 5 batches); on the CPU device its host check costs a few tens of microseconds next to the jitted kernel.
 
 With `batch_size=2000` (accumulating the pooled distance matrix in row blocks instead of materializing it whole), `energynd2s_jax` on the CPU takes 19 ms, 60 ms and 0.26 s for 200 relabellings at the three sizes above, and 39 ms, 0.20 s and 1.6 s for the closed-form three-moment p-value.
 
-On a Tesla V100 (minima of 5 batches in the 20-core job), whole-sample `energynd2s_jax` takes the following; the relabellings are drawn in one jitted call, which took the rows with 200 relabellings at 1,000, 2,000 and 5,000 points per sample from 4.5, 4.9 and 9.5 ms (eager draw, host dispatches of about 3.5 ms per call) to 1.4, 1.9 and 6.4 ms in one job on both sides of the change; the closed-form rows draw no relabelling and did not move:
+On a Tesla V100 (minima of 5 batches in the 20-core job on an idle card), whole-sample `energynd2s_jax` and `energy_distance_jax` take the following; the relabellings are drawn inside the jitted kernel, one dispatch per call. With the eager draw of the earlier measurements (host dispatches of about 3.5 ms per call) the rows with 200 relabellings at 1,000, 2,000 and 5,000 points per sample took 4.5, 4.9 and 9.5 ms, with the draw as a jitted call of its own 1.3, 2.0 and 6.4 ms, and 1.2, 1.9 and 6.4 ms now (one job on the last two states); the closed-form rows draw no relabelling and did not move. `energy_distance_jax` checks its samples on the host and then runs one jitted call: on device-resident samples with `skip_check=True` the call is 0.060, 0.058 and 0.81 ms at 100, 1,000 and 10,000 points per sample, within 7 microseconds of the jitted kernel alone (0.053, 0.056 and 0.81 ms), where the default call copies the samples back to the host for the check and takes 0.31, 0.31 and 1.04 ms; on host inputs the default takes 0.30, 0.32 and 1.12 ms and the check is worth 30 to 70 microseconds:
 
-| Dimensions | Points per sample | `energynd2s_jax` (V100), 200 relabellings | `energynd2s_jax` (V100), closed-form p-value |
-|---|---|---|---|
-| 3 | 1,000 | 1.4 ms | 2.4 ms |
-| 3 | 2,000 | 1.9 ms | 11 ms |
-| 3 | 5,000 | 6.4 ms | 0.16 s |
+| Dimensions | Points per sample | `energy_distance_jax` (V100) | `energynd2s_jax` (V100), 200 relabellings | `energynd2s_jax` (V100), closed-form p-value |
+|---|---|---|---|---|
+| 3 | 1,000 | 0.39 ms | 1.2 ms | 2.4 ms |
+| 3 | 2,000 | 0.39 ms | 1.9 ms | 11 ms |
+| 3 | 5,000 | 0.52 ms | 6.4 ms | 0.16 s |
+
+`energy_distance_jax` is timed on host inputs, as the table's other rows are.
 
 For the chunked test with `chunk_size=500` and `chunk_iter=10` (the CPU columns as above; the V100 column from one job of 20 cores of that CPU, minima of 5 batches):
 
 | Dimensions | Points per sample | `energynd2s`, chunked, 200 relabellings | `energynd2s_jax` (CPU), chunked, 200 relabellings | `energynd2s_jax` (V100), chunked, 200 relabellings |
 |---|---|---|---|---|
-| 3 | 20,000 | 7.8 s | 1.6 s | 19 ms |
-| 3 | 100,000 | 9.7 s | 2.5 s | 69 ms |
+| 3 | 20,000 | 7.8 s | 1.6 s | 18 ms |
+| 3 | 100,000 | 9.7 s | 2.5 s | 67 ms |
+
+On the Tesla V100 each block of relabelling orders, and the order of the observed split, is drawn inside its jitted call: the chunked call went from 18.4 to 17.5 ms at 20,000 points per sample and from 67.7 to 67.0 ms at 100,000 when the draw moved inside (one job on both states); the sub-sample distances dominate at both sizes.
 
 The relabellings of the CPU chunked test run in `chunk_n_jobs` joblib jobs of `chunk_backend` without changing the result: every statistic draws its random numbers from a generator that `rng` spawns for it. Measured with `python tools/benchmark_energy.py --n 20000 100000 --chunk 500 --chunk-iter 10 --permutations 200 --chunk-n-jobs 1 4 20 --repeats 3` in a 20-core job on the CPU above (minima of 3 batches; the default `chunk_backend="threading"`, and `loky` in brackets):
 
