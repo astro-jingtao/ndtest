@@ -189,7 +189,10 @@ def _energy_test_of_masks(
 def _as_jax_float(a: ArrayLike) -> jax.Array:
     """``a`` as a jax array in its own floating dtype: a float input keeps its
     precision (float64 stays float64 under jax's 64-bit mode), anything else
-    becomes jax's default float."""
+    becomes jax's default float. A floating jax array is returned as it lies:
+    `jnp.asarray` would dispatch it again, a fixed cost on a GPU."""
+    if isinstance(a, jax.Array) and jnp.issubdtype(a.dtype, jnp.floating):
+        return a
     arr = jnp.asarray(a)
     return arr if jnp.issubdtype(arr.dtype, jnp.floating) else arr.astype(jnp.array(0.0).dtype)
 
