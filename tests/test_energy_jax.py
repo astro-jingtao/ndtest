@@ -123,6 +123,43 @@ class TestEnergyDistance:
         assert calls == [(x1.shape, x2.shape)]
         assert hasattr(kernel, "lower")
 
+    def test_skip_check_skips_the_validator_and_gives_the_same_statistic(
+        self, energy_samples, monkeypatch
+    ):
+        x1, x2 = energy_samples(shift=0.3)
+        expected = energy_distance_jax(x1, x2)
+        calls = []
+        monkeypatch.setattr(
+            ndtest.energy_jax,
+            "_as_jax_energy_samples",
+            lambda *args: calls.append(args) or (_as_jax_float(x1), _as_jax_float(x2)),
+        )
+        j1, j2 = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
+        got = energy_distance_jax(j1, j2, skip_check=True)
+        assert float(got) == pytest.approx(float(expected), rel=1e-6)
+        assert calls == []
+        assert energy_distance_jax(j1, j2) is not None
+        assert len(calls) == 1
+
+    def test_skip_check_leaves_the_checks_to_the_caller(self, energy_samples):
+        x1, x2 = energy_samples(shift=0.3)
+        bad = x1.copy()
+        bad[0, 0] = np.nan
+        with pytest.raises(ValueError, match="NaN or Inf"):
+            energy_distance_jax(bad, x2)
+        # unchecked, the NaN reaches the statistic and a wrong shape fails inside jax
+        got = energy_distance_jax(bad, x2, skip_check=True)
+        assert got.dtype == jnp.float32
+        assert np.isnan(float(got))
+        with pytest.raises(IndexError):
+            energy_distance_jax(jnp.zeros(10), jnp.zeros(10), skip_check=True)
+
+    def test_skip_check_must_be_a_bool(self, energy_samples):
+        x1, x2 = energy_samples()
+        for bad in (1, 0, None, "yes"):
+            with pytest.raises(TypeError, match="skip_check"):
+                energy_distance_jax(x1, x2, skip_check=bad)
+
 
 class TestFloat64Route:
     """The device computes in float32 by default and follows the inputs' dtype under

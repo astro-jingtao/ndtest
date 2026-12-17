@@ -81,25 +81,51 @@ def _as_jax_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[jax.Array, jax
     return _as_jax_float(x1), _as_jax_float(x2)
 
 
-def energy_distance_jax(x1: ArrayLike, x2: ArrayLike) -> jax.Array:
+def energy_distance_jax(x1: ArrayLike, x2: ArrayLike, *, skip_check: bool = False) -> jax.Array:
     """V-statistic energy distance ``2 E||x1 - x2|| - E||x1 - x1'|| - E||x2 - x2'||`` between
     samples ``x1`` of shape ``(N, D)`` and ``x2`` of shape ``(M, D)``, the statistic of
     :func:`ndtest.energy.energynd2s`.
 
     The zero distances on the diagonal make a gradient with respect to the sample values
-    infinite: the statistic is for a test, not for a fit. It takes array-likes. The samples
-    are checked on the host, which refuses values that are not finite with a `ValueError`,
-    and the statistic is then computed in one jitted call; the function itself is not
-    traced by `jax.jit`, because of the check.
+    infinite: the statistic is for a test, not for a fit. It takes array-likes. By default
+    the samples are checked on the host, which refuses values that are not finite with a
+    `ValueError`, and the statistic is then computed in one jitted call; the function itself
+    is not traced by `jax.jit`, because of the check. The check reads the samples on the
+    host, so a sample that already lies on the device is copied back for it; with
+    ``skip_check=True`` the samples reach the kernel as they are and a device-resident
+    sample makes the call one dispatch.
+
+    Parameters
+    ----------
+    x1, x2 : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``; a sample may lie on
+        the device already.
+    skip_check : bool, default=False
+        Skip the validation of the samples: the caller vouches for two-dimensional samples
+        of the same number of features, neither empty, whose values are all finite. A sample
+        that breaks one of these then gives a wrong statistic, a NaN, or an error of jax in
+        place of the `ValueError`.
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the two samples have different numbers of
         features, a sample is empty, or a sample holds a value that is not finite: a NaN
-        or an Inf in a coordinate makes every distance that touches it meaningless.
+        or an Inf in a coordinate makes every distance that touches it meaningless. None
+        of these is checked with ``skip_check=True``.
+    TypeError
+        If ``skip_check`` is not a bool.
+
+    See Also
+    --------
+    ndtest.energy.energy_distance : the statistic with numpy.
     """
-    x1, x2 = _as_jax_energy_samples(x1, x2)
+    if not isinstance(skip_check, bool):
+        raise TypeError(f"skip_check must be a bool, not {skip_check!r}")
+    if skip_check:
+        x1, x2 = _as_jax_float(x1), _as_jax_float(x2)
+    else:
+        x1, x2 = _as_jax_energy_samples(x1, x2)
     return _energy_distance_kernel(x1, x2)
 
 
