@@ -7,7 +7,8 @@ are drawn; the second one is shifted by 0.1 along every coordinate. The script t
 (`--chunk-iter` draws) instead of the three. With `--batch-size N ...` every size is a row of
 its own next to the default, for `energynd2s` and `energy_null` (the latter under every law but
 the quadratic one, which needs the whole matrix). With `--jax` (or `--jax-only`) it also times
-the jax backend on `--device`: the same calls with `energynd2s_jax` and `energy_null_jax`; with
+the jax backend on `--device`: `energy_distance_jax`, then the same calls with `energynd2s_jax`
+and `energy_null_jax`; with
 `--chunk-n-jobs J ...` every job count is a row of its own for the CPU chunked test, run by the
 joblib backend `--chunk-backend`. With `--block-bytes B ...` every budget of B MiB is a row of its own for `energynd2s` in
 whole-sample mode (its `block_bytes`) and for `energynd2s_jax` in chunked mode (its
@@ -140,6 +141,8 @@ def jax_measurements(
     args: argparse.Namespace,
     x1: np.ndarray,
     x2: np.ndarray,
+    *,
+    energy_distance_jax: Callable[..., object],
     energy_null_jax: Callable[..., object],
     energynd2s_jax: Callable[..., object],
 ) -> list[tuple[str, Callable[[], object]]]:
@@ -164,7 +167,10 @@ def jax_measurements(
                 )
             )
         return rows
-    rows = []
+    rows = [
+        # float() reads the statistic back: the call is timed to its completion
+        ("energy_distance_jax", lambda: float(energy_distance_jax(x1, x2)))
+    ]
     for qf_kwargs, qf_suffix in quadratic_budgets(args):
         blocked = [None] if not args.batch_size else [None, *args.batch_size]
         for batch_size in blocked:
@@ -328,7 +334,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     """Run the timing for every requested sample size."""
     args = parse_args()
-    jax_tests = None
+    jax_tests: dict[str, Callable[..., object]] | None = None
     if args.jax:
         if args.device is not None:
             # "gpu" leaves the choice of the GPU backend to jax: a named list of platforms
@@ -340,13 +346,17 @@ def main() -> None:
         if args.device == "gpu" and devices[0].platform == "cpu":
             sys.exit(f"--device gpu needs a GPU device; the devices of jax are {devices}")
         print(f"jax devices: {devices}", flush=True)
-        jax_tests = (energy_jax.energy_null_jax, energy_jax.energynd2s_jax)
+        jax_tests = {
+            "energy_distance_jax": energy_jax.energy_distance_jax,
+            "energy_null_jax": energy_jax.energy_null_jax,
+            "energynd2s_jax": energy_jax.energynd2s_jax,
+        }
 
     for n in args.n:
         x1, x2 = samples(n, args.dims, args.seed)
         rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
         if jax_tests is not None:
-            rows += jax_measurements(args, x1, x2, *jax_tests)
+            rows += jax_measurements(args, x1, x2, **jax_tests)
         width = max(48, max((len(label) for label, _ in rows), default=0))
         for label, func in rows:
             smallest, median = per_call_ms(func, args.repeats)
