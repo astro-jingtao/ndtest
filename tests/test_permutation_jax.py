@@ -6,8 +6,7 @@ import pytest
 jax = pytest.importorskip("jax")
 import jax.numpy as jnp
 
-import ndtest.permutation_jax
-from ndtest.permutation_jax import _permutation_rows, _xla_permutation_rows
+from ndtest.permutation_jax import _permutation_rows, _xla_relabel_rows
 
 
 class TestPermutationRows:
@@ -45,35 +44,15 @@ class TestPermutationRows:
             on_device = jnp.lexsort(halves[::-1].astype(jnp.int32), axis=-1)
             assert np.array_equal(rows[p], np.asarray(on_device))
 
-    def test_the_jitted_draw_gives_the_rows_of_the_cpu_device(self):
-        # the one jitted call of the other devices draws and sorts on the device: the same
-        # rows as the eager draw and the numpy sort of a CPU device, from any first row
+    def test_the_xla_draw_gives_the_rows_of_the_cpu_device(self):
+        # the body the kernels of the other devices draw with, inside a jitted call of its
+        # own here, sorts on the device: the same rows as the eager draw and the numpy sort
+        # of a CPU device, from any first row
         key = jax.random.PRNGKey(0)
-        whole = np.asarray(_xla_permutation_rows(key, draws=60, size=300))
-        assert np.array_equal(whole, np.asarray(_permutation_rows(key, 60, 300)))
-        assert np.array_equal(
-            whole[25:40], np.asarray(_xla_permutation_rows(key, draws=15, size=300, first=25))
-        )
+        whole = np.asarray(_permutation_rows(key, 60, 300))
+        drawn = jax.jit(_xla_relabel_rows, static_argnames=("draws", "size"))
+        assert np.array_equal(np.asarray(drawn(key, 60, 300)), whole)
+        assert np.array_equal(np.asarray(drawn(key, 15, 300, 25)), whole[25:40])
         # a traced `first` changes no shape: the same compiled call serves every block
-        later = _xla_permutation_rows(key, draws=15, size=300, first=jnp.asarray(25))
-        assert np.array_equal(whole[25:40], np.asarray(later))
-
-    def test_the_device_decides_between_the_two_draws(self, monkeypatch):
-        # a CPU device takes the eager draw and the numpy sort; any other device the jitted
-        # call, which gives the same rows
-        key = jax.random.PRNGKey(0)
-        rows = np.asarray(_permutation_rows(key, 20, 300))
-        calls = []
-        original = ndtest.permutation_jax._xla_permutation_rows
-
-        def spy(*args, **kwargs):
-            calls.append(1)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(ndtest.permutation_jax, "_xla_permutation_rows", spy)
-        monkeypatch.setattr(ndtest.permutation_jax, "_is_cpu", lambda key: False)
-        assert np.array_equal(np.asarray(_permutation_rows(key, 20, 300)), rows)
-        assert len(calls) == 1
-        monkeypatch.setattr(ndtest.permutation_jax, "_is_cpu", lambda key: True)
-        assert np.array_equal(np.asarray(_permutation_rows(key, 20, 300)), rows)
-        assert len(calls) == 1
+        later = drawn(key, 15, 300, jnp.asarray(25))
+        assert np.array_equal(np.asarray(later), whole[25:40])
