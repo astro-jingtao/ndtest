@@ -131,7 +131,7 @@ The definitions of the two statistics and their p-values are in [docs/ks_theory.
 - [Using the Kolmogorov–Smirnov test](docs/ks_usage.md): every option of `ksnd2s` and `ksnd2s_jax`, with the measurements behind their defaults.
 - [The Kolmogorov–Smirnov test in several dimensions](docs/ks_theory.md): the definition of the statistic, what it detects, its analytic and permutation p-values, and the algorithms behind the backends.
 - [Using the energy test](docs/energy_usage.md): every option of `energynd2s`, `energynd2s_jax`, `energy_null` and `energy_null_jax`, with the measurements behind their defaults.
-- [The energy test: theory](docs/energy_theory.md): the energy distance, the permutation test with its two-tailed mode, and the closed-form null with the measured calibration of its three laws.
+- [The energy test: theory](docs/energy_theory.md): the energy distance, the permutation test with its two one-sided p-values, and the closed-form null with the measured calibration of its three laws.
 - [Performance](docs/performance.md): CPU and GPU timings, route crossovers, block-budget and peak VRAM measurements, energy-test timings, and commands to reproduce them.
 
 ## Installation
