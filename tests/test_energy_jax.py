@@ -132,14 +132,14 @@ class TestEnergyDistance:
         monkeypatch.setattr(
             ndtest.energy_jax,
             "_as_jax_energy_samples",
-            lambda *args: calls.append(args) or (_as_jax_float(x1), _as_jax_float(x2)),
+            lambda *args, **kwargs: calls.append(kwargs) or (_as_jax_float(x1), _as_jax_float(x2)),
         )
         j1, j2 = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
         got = energy_distance_jax(j1, j2, skip_check=True)
         assert float(got) == pytest.approx(float(expected), rel=1e-6)
-        assert calls == []
+        assert calls == [{"skip_check": True}]
         assert energy_distance_jax(j1, j2) is not None
-        assert len(calls) == 1
+        assert calls == [{"skip_check": True}, {"skip_check": False}]
 
     def test_skip_check_leaves_the_checks_to_the_caller(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
@@ -574,6 +574,40 @@ class TestEnergyNullJax:
         assert uniform.z == pytest.approx(unscaled.z, rel=1e-3)
         assert uniform.p == pytest.approx(unscaled.p, rel=1e-3, abs=1e-4)
 
+    @pytest.mark.parametrize("law", ["rank_one", "three_moment"])
+    def test_skip_check_skips_the_validator_and_gives_the_same_null(
+        self, energy_samples, monkeypatch, law
+    ):
+        x1, x2 = energy_samples(n_x=60, n_y=50, shift=0.3)
+        expected = energy_null_jax(x1, x2, law=law)
+        calls = []
+        monkeypatch.setattr(
+            ndtest.energy_jax,
+            "_as_jax_energy_samples",
+            lambda *args, **kwargs: calls.append(kwargs) or (_as_jax_float(x1), _as_jax_float(x2)),
+        )
+        j1, j2 = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
+        assert energy_null_jax(j1, j2, law=law, skip_check=True) == expected
+        assert calls == [{"skip_check": True}]
+
+    def test_skip_check_leaves_the_sample_checks_to_the_caller(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        bad = x1.copy()
+        bad[0, 0] = np.nan
+        with pytest.raises(ValueError, match="NaN or Inf"):
+            energy_null_jax(bad, x2)
+        got = energy_null_jax(bad, x2, skip_check=True)
+        assert np.isnan(got.stat)
+        # the check of the pooled size stays
+        with pytest.raises(ValueError, match="4 pooled"):
+            energy_null_jax(x1[:2], x2[:1], skip_check=True)
+
+    def test_skip_check_must_be_a_bool(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (1, 0, None, "yes"):
+            with pytest.raises(TypeError, match="skip_check"):
+                energy_null_jax(x1, x2, skip_check=bad)
+
     def test_validation(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
         with pytest.raises(ValueError, match="law must be one of"):
@@ -710,6 +744,41 @@ class TestEnergyTestChunkedJax:
         assert stat > 0
         assert 0 < p_upper <= 1
         assert 0 < p_lower <= 1
+
+    def test_skip_check_skips_the_validator_and_gives_the_same_result(
+        self, energy_samples, monkeypatch
+    ):
+        x1, x2 = energy_samples(n_x=60, n_y=50, shift=0.3)
+        expected = energynd2s_jax(x1, x2, permutations=20, seed=0)
+        calls = []
+        monkeypatch.setattr(
+            ndtest.energy_jax,
+            "_as_jax_energy_samples",
+            lambda *args, **kwargs: calls.append(kwargs) or (_as_jax_float(x1), _as_jax_float(x2)),
+        )
+        j1, j2 = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
+        assert energynd2s_jax(j1, j2, permutations=20, seed=0, skip_check=True) == expected
+        assert calls == [{"skip_check": True}]
+        assert energynd2s_jax(j1, j2, permutations=20, seed=0) == expected
+        assert calls == [{"skip_check": True}, {"skip_check": False}]
+
+    def test_skip_check_leaves_the_checks_to_the_caller(self, energy_samples):
+        x1, x2 = energy_samples(n_x=30, n_y=30)
+        bad = x1.copy()
+        bad[0, 0] = np.nan
+        with pytest.raises(ValueError, match="NaN or Inf"):
+            energynd2s_jax(bad, x2, permutations=5, seed=0)
+        # unchecked, the NaN reaches the statistic and a wrong shape fails after the call
+        stat, _, _ = energynd2s_jax(bad, x2, permutations=5, seed=0, skip_check=True)
+        assert np.isnan(stat)
+        with pytest.raises(IndexError):
+            energynd2s_jax(jnp.zeros(10), jnp.zeros(10), permutations=5, seed=0, skip_check=True)
+
+    def test_skip_check_must_be_a_bool(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (1, 0, None, "yes"):
+            with pytest.raises(TypeError, match="skip_check"):
+                energynd2s_jax(x1, x2, permutations=5, seed=0, skip_check=bad)
 
     def test_zero_permutations_give_p_one(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
@@ -859,6 +928,7 @@ class TestBudgets:
         assert device == (cpu - {"rng", "block_bytes", "chunk_n_jobs", "chunk_backend"}) | {
             "seed",
             "chunk_block_bytes",
+            "skip_check",
         }
 
     def test_chunk_block_size_helper(self):

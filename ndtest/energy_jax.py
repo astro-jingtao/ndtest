@@ -61,11 +61,18 @@ def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
     return jnp.sqrt(jnp.maximum(_jax_cdist_sq(x, y), 0.0))
 
 
-def _as_jax_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[jax.Array, jax.Array]:
-    """Validate two energy-test samples and convert them to 2D floating jax arrays. The checks
-    run on the host, on the samples as numpy arrays, before the transfer to the device, so the
-    entry points that call it are not traced by `jax.jit`; a sample that is already on the
-    device is copied back for them."""
+def _as_jax_energy_samples(
+    x1: ArrayLike, x2: ArrayLike, *, skip_check: bool = False
+) -> tuple[jax.Array, jax.Array]:
+    """Validate two energy-test samples and convert them to 2D floating jax arrays, or with
+    ``skip_check=True`` convert them alone. The checks run on the host, on the samples as
+    numpy arrays, before the transfer to the device, so the entry points that call it are not
+    traced by `jax.jit`; a sample that is already on the device is copied back for them, and
+    with ``skip_check=True`` it reaches the kernels as it lies."""
+    if not isinstance(skip_check, bool):
+        raise TypeError(f"skip_check must be a bool, not {skip_check!r}")
+    if skip_check:
+        return _as_jax_float(x1), _as_jax_float(x2)
     x1, x2 = np.asarray(x1), np.asarray(x2)
     if x1.ndim != 2 or x2.ndim != 2:
         raise ValueError(f"x1 and x2 must be 2D (N, D), not {x1.shape} and {x2.shape}")
@@ -119,12 +126,7 @@ def energy_distance_jax(x1: ArrayLike, x2: ArrayLike, *, skip_check: bool = Fals
     --------
     ndtest.energy.energy_distance : the statistic with numpy.
     """
-    if not isinstance(skip_check, bool):
-        raise TypeError(f"skip_check must be a bool, not {skip_check!r}")
-    if skip_check:
-        x1, x2 = _as_jax_float(x1), _as_jax_float(x2)
-    else:
-        x1, x2 = _as_jax_energy_samples(x1, x2)
+    x1, x2 = _as_jax_energy_samples(x1, x2, skip_check=skip_check)
     return _energy_distance_kernel(x1, x2)
 
 
@@ -426,10 +428,26 @@ def energy_null_jax(
     batch_size: int | None = None,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
+    skip_check: bool = False,
 ) -> EnergyNull:
     """Closed-form permutation null of the energy distance between ``x1`` and ``x2``, on a
     jax device: :func:`ndtest.energy.energy_null` with the pooled distance matrix and the
     sums of its centered form computed on the device, in its working dtype.
+
+    Parameters
+    ----------
+    x1, x2 : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``; a sample may lie
+        on the device already.
+    scale, law, batch_size, work_cap, inversion_bytes
+        The options of :func:`ndtest.energy.energy_null`.
+    skip_check : bool, default=False
+        Skip the validation of the samples, as in :func:`energy_distance_jax`: the check
+        reads the samples on the host and copies back a sample that already lies on the
+        device, and with ``skip_check=True`` a device-resident sample reaches the kernel
+        without that copy. The caller vouches for two-dimensional samples of the same
+        number of features, neither empty, whose values are all finite; the check for
+        fewer than 4 pooled points and for a pooled sample without spread stays.
 
     Returns
     -------
@@ -444,12 +462,14 @@ def energy_null_jax(
         empty or holds a value that is not finite, ``law`` is unknown, ``batch_size``,
         ``work_cap`` or ``inversion_bytes`` is invalid, ``batch_size`` is given with
         ``law='quadratic'``, the pooled sample holds fewer than 4 points, or it has no
-        spread.
+        spread. None of the sample checks runs with ``skip_check=True``.
+    TypeError
+        If ``skip_check`` is not a bool.
     """
     _check_law(law)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     batch_size, _, _ = _check_layout(batch_size, None, None, law)
-    x1, x2 = _as_jax_energy_samples(x1, x2)
+    x1, x2 = _as_jax_energy_samples(x1, x2, skip_check=skip_check)
     # the jax arrays go in as they are: a None or a numeric `scale` reads their shape alone,
     # and only the "unit_variance" preset copies the pooled sample back to the host
     scale = _resolve_scale(scale, x1, x2)
@@ -659,6 +679,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
+    skip_check: bool = False,
 ) -> tuple[float, float, float | None]:
     """Two-sample test on the energy distance, on a jax device.
 
@@ -673,7 +694,8 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     Parameters
     ----------
     x1, x2 : array_like
-        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``; a sample may lie on
+        the device already.
     permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the two p-values;
         each is a multiple of ``1 / (1 + permutations)`` and never 0. None returns instead
@@ -681,6 +703,14 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. None draws a fresh
         seed. The closed-form p-values draw nothing.
+    skip_check : bool, default=False
+        Skip the validation of the samples, as in :func:`energy_distance_jax`: the check
+        reads the samples on the host and copies back a sample that already lies on the
+        device, and with ``skip_check=True`` a device-resident sample reaches the kernel
+        without that copy. The caller vouches for two-dimensional samples of the same
+        number of features, neither empty, whose values are all finite; a sample that breaks
+        one of these then gives a wrong statistic, a NaN, or an error of jax in place of
+        the `ValueError`.
     scale : array_like, {'unit_variance'}, or None, optional
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
@@ -746,7 +776,10 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, `batch_size` with the chunk options, the quadratic law with
         `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, or a non-default
-        `work_cap` / `inversion_bytes` outside ``law='quadratic'``.
+        `work_cap` / `inversion_bytes` outside ``law='quadratic'``. The sample checks do not
+        run with ``skip_check=True``.
+    TypeError
+        If ``skip_check`` is not a bool.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
@@ -762,7 +795,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         ),
     )
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
-    x1, x2 = _as_jax_energy_samples(x1, x2)
+    x1, x2 = _as_jax_energy_samples(x1, x2, skip_check=skip_check)
     batch_size, chunk_size, chunk_iter = _check_layout(
         batch_size,
         chunk_size,
