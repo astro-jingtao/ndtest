@@ -257,7 +257,7 @@ class TestEnergyTestJax:
         key = jax.random.PRNGKey(7)
         masks = _relabelling_masks(90, 40, 25, key)
         host = np.asarray(_energy_test_jax_kernel(a, b, masks, None))
-        fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, key, 25, None))
+        fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, 7, 25, None))
         assert np.array_equal(fused, host)
 
     def test_the_device_decides_where_the_relabelings_are_drawn(self, energy_samples, monkeypatch):
@@ -267,12 +267,12 @@ class TestEnergyTestJax:
         calls = []
         kernel = ndtest.energy_jax._energy_test_jax_kernel_drawn
 
-        def spy(a, b, key, permutations, batch_size):
+        def spy(a, b, seed, permutations, batch_size):
             calls.append((permutations, batch_size))
-            return kernel(a, b, key, permutations, batch_size)
+            return kernel(a, b, seed, permutations, batch_size)
 
         monkeypatch.setattr(ndtest.energy_jax, "_energy_test_jax_kernel_drawn", spy)
-        monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda key: False)
+        monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda array: False)
         assert energynd2s_jax(x1, x2, permutations=20, seed=0) == expected
         assert calls == [(20, None)]
         # the blocked walk draws inside the kernel too

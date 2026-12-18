@@ -15,9 +15,9 @@ import jax.numpy as jnp
 import numpy as np
 
 
-def _is_cpu(key: jax.Array) -> bool:
-    """True when `key` lies on a CPU device."""
-    return next(iter(key.devices())).platform == "cpu"
+def _is_cpu(array: jax.Array) -> bool:
+    """True when `array` lies on a CPU device."""
+    return next(iter(array.devices())).platform == "cpu"
 
 
 def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:

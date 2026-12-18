@@ -176,7 +176,8 @@ class TestPValue:
 
     def test_the_fused_kernel_gives_the_numerators_of_the_host_drawn_labels(self):
         # the CPU device draws the labels eagerly and hands them to the kernel; the kernel of
-        # the other devices draws them inside itself from the same key: the same numerators
+        # the other devices draws them inside itself from the key of the same seed: the same
+        # numerators
         rng = np.random.default_rng(24)
         x1, x2 = sample(rng, 60, 3), sample(rng, 80, 3, center=0.2)
         n1, n2 = len(x1), len(x2)
@@ -185,7 +186,7 @@ class TestPValue:
         block = _jax_block_rows(n1 + n2, 3, 31)
         labels = jnp.asarray(ndtest.ks_jax._split_labels(n1, n1 + n2, 30, key).T, dtype=jnp.float32)
         host = np.asarray(ndtest.ks_jax._numerators(ranks, labels, n1, block))
-        fused = np.asarray(ndtest.ks_jax._drawn_numerators(ranks, key, n1, 30, block))
+        fused = np.asarray(ndtest.ks_jax._drawn_numerators(ranks, 5, n1, 30, block))
         assert np.array_equal(fused, host)
 
     def test_the_device_decides_where_the_relabelings_are_drawn(self, monkeypatch):
@@ -195,9 +196,9 @@ class TestPValue:
         calls = []
         kernel = ndtest.ks_jax._drawn_numerators
 
-        def spy(ranks, key, n1, permutations, block):
+        def spy(ranks, seed, n1, permutations, block):
             calls.append((n1, permutations, block))
-            return kernel(ranks, key, n1, permutations, block)
+            return kernel(ranks, seed, n1, permutations, block)
 
         monkeypatch.setattr(ndtest.ks_jax, "_drawn_numerators", spy)
         monkeypatch.setattr(ndtest.ks_jax, "_is_cpu", lambda key: False)

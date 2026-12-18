@@ -153,14 +153,16 @@ def _energy_test_jax_kernel(
 
 @partial(jax.jit, static_argnames=("permutations", "batch_size"))
 def _energy_test_jax_kernel_drawn(
-    x1: jax.Array, x2: jax.Array, key: jax.Array, permutations: int, batch_size: int | None
+    x1: jax.Array, x2: jax.Array, seed: jax.Array, permutations: int, batch_size: int | None
 ) -> jax.Array:
     """Observed statistic and the two tail counts of :func:`energynd2s_jax` with the
-    `permutations` relabelling masks drawn inside the call from `key` through
+    `permutations` relabelling masks drawn inside the call from the key of `seed` through
     :func:`ndtest.permutation_jax._xla_relabel_rows`: on a device where every eager operation
-    costs a host dispatch, the draw and the statistics are one dispatch. The relabellings are
-    those of the CPU device from the same key. Compiled once per sample shapes, number of
-    relabellings and ``batch_size``."""
+    costs a host dispatch, the draw and the statistics are one dispatch, and the key is
+    built on the device from the seed, which saves the transfer of a key drawn on the host.
+    The relabellings are those of the CPU device from the same seed. Compiled once per sample
+    shapes, number of relabellings and ``batch_size``."""
+    key = jax.random.PRNGKey(seed)
     relabellings = _xla_relabel_rows(key, permutations, x1.shape[0] + x2.shape[0])
     masks = (relabellings < x1.shape[0]).astype(x1.dtype)
     return _energy_test_of_masks(x1, x2, masks, batch_size)
@@ -828,26 +830,16 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             chunk_unbiased=chunk_unbiased,
             chunk_block_bytes=chunk_block_bytes,
         )
+        return _assemble_pvalue(test_stat, count_ge, count_le, permutations=permutations)
+    n = x1.shape[0] + x2.shape[0]
+    if permutations and _is_cpu(x1):
+        key = jax.random.PRNGKey(seed)
+        masks = _relabelling_masks(n, x1.shape[0], permutations, key)
+        out = _energy_test_jax_kernel(x1, x2, masks.astype(x1.dtype), batch_size)
+    elif permutations:
+        out = _energy_test_jax_kernel_drawn(x1, x2, seed, permutations, batch_size)
     else:
-        n = x1.shape[0] + x2.shape[0]
-        if permutations:
-            key = jax.random.PRNGKey(seed)
-            if _is_cpu(key):
-                masks = _relabelling_masks(n, x1.shape[0], permutations, key)
-                test_stat, count_ge, count_le = _energy_test_jax_kernel(
-                    x1, x2, masks.astype(x1.dtype), batch_size
-                )
-            else:
-                test_stat, count_ge, count_le = _energy_test_jax_kernel_drawn(
-                    x1, x2, key, permutations, batch_size
-                )
-        else:
-            test_stat, count_ge, count_le = _energy_test_jax_kernel(
-                x1, x2, jnp.zeros((0, n), x1.dtype), batch_size
-            )
-    return _assemble_pvalue(
-        test_stat,
-        int(count_ge),
-        int(count_le),
-        permutations=permutations,
-    )
+        out = _energy_test_jax_kernel(x1, x2, jnp.zeros((0, n), x1.dtype), batch_size)
+    # one transfer of the whole output: each scalar read on its own is a dispatch
+    test_stat, count_ge, count_le = np.asarray(out)
+    return _assemble_pvalue(test_stat, int(count_ge), int(count_le), permutations=permutations)

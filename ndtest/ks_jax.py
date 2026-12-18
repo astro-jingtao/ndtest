@@ -145,12 +145,13 @@ def ksnd2s_jax(
         max_block_rows=max_block_rows,
     )
     if permutations:
-        key = jax.random.PRNGKey(_fresh_seed() if seed is None else seed)
-        if _is_cpu(key):
+        seed = _fresh_seed() if seed is None else seed
+        if _is_cpu(ranks):
+            key = jax.random.PRNGKey(seed)
             labels = jnp.asarray(_split_labels(n1, n1 + n2, permutations, key).T, dtype=jnp.float32)
             numerators = _numerators(ranks, labels, n1, block)
         else:
-            numerators = _drawn_numerators(ranks, key, n1, permutations, block)
+            numerators = _drawn_numerators(ranks, seed, n1, permutations, block)
     else:
         observed = jnp.asarray((np.arange(n1 + n2) < n1)[:, None], dtype=jnp.float32)
         numerators = _numerators(ranks, observed, n1, block)
@@ -195,15 +196,15 @@ def _numerators(ranks: jax.Array, labels: jax.Array, n1: int, block: int) -> jax
 
 @partial(jax.jit, static_argnames=("n1", "permutations", "block"))
 def _drawn_numerators(
-    ranks: jax.Array, key: jax.Array, n1: int, permutations: int, block: int
+    ranks: jax.Array, seed: jax.Array, n1: int, permutations: int, block: int
 ) -> jax.Array:
     """The numerators of :func:`_numerators_of_labels` for the observed split and
-    `permutations` relabellings drawn inside the call, from `key` through
+    `permutations` relabellings drawn inside the call, from the key of `seed` through
     :func:`ndtest.permutation_jax._xla_relabel_rows`: on a device where every eager operation
-    costs a host dispatch, the draw and the counts are one dispatch. The rows are those of the
-    CPU device from the same key."""
+    costs a host dispatch, the draw and the counts are one dispatch, and the key is built on
+    the device from the seed. The rows are those of the CPU device from the same seed."""
     n = ranks.shape[0]
-    relabellings = _xla_relabel_rows(key, permutations, n)
+    relabellings = _xla_relabel_rows(jax.random.PRNGKey(seed), permutations, n)
     labels = jnp.concatenate([(jnp.arange(n) < n1)[None], relabellings < n1]).T.astype(jnp.float32)
     return _numerators_of_labels(ranks, labels, n1, block)
 

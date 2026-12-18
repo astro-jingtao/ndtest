@@ -160,7 +160,7 @@ In two, three and four dimensions `ksnd2s` runs sub-quadratic Fortran kernels (n
 | Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms with `permutations=None`) | 61 ms |
 | Kolmogorov–Smirnov | 3 | 10,000 | 2.3 s (0.74 s, `n_jobs=4`) | 0.14 s |
 | Kolmogorov–Smirnov | 4 | 10,000 | 9.6 s (2.84 s, `n_jobs=4`) | 0.32 s |
-| Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 6.4 ms |
+| Energy (whole sample) | 3 | 5,000 | 0.77 s (3.6 s `energy_null`) | 6.0 ms |
 | Energy (chunked, `chunk_size=500`) | 3 | 100,000 | 9.7 s (0.91 s, `chunk_n_jobs=20`) | 67 ms |
 
 Full timing tables across sample sizes, worker backends, 3-D/4-D route crossovers, GPU block budgets and peak VRAM, closed-form law costs, and the commands for `tools/benchmark_ks.py` and `tools/benchmark_energy.py` are in [docs/performance.md](docs/performance.md).
