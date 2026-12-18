@@ -1,6 +1,6 @@
 """The infrastructure that the permutation tests of the package share.
 
-A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)` is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return. The two-tailed mode doubles the smaller of the two one-sided p-values, `min(1, 2 min(p_upper, p_lower))`, and names the side of the permutation null on which the observed statistic lies, as its `tail`.
+A permutation test compares the observed statistic with the statistics of random relabellings of the pooled sample. Under the null hypothesis the two samples come from one distribution, the pooled sample is exchangeable, and the p-value of a tail, `(1 + number of relabellings whose statistic lies in the tail) / (1 + permutations)`, is exact at every sample size (Phipson & Smyth 2010): it is a multiple of `1 / (permutations + 1)` and it is never 0. The tests return the two one-sided p-values, `p_upper` and `p_lower`; the two-tailed p-value is `min(1, 2 min(p_upper, p_lower))`, exact in the same sense at the levels it can attain, with the floor `2 / (1 + permutations)`. :func:`permutation_resolution` converts between a number of relabellings and the smallest p-value it can return, in one or two tails.
 
 The tests that use this module are :func:`ndtest.ks.ksnd2s` and :func:`ndtest.energy.energynd2s` on the CPU. The backends on a jax device draw their relabellings on the device.
 """
@@ -91,58 +91,26 @@ def permutation_resolution(
 
 
 def _p_value(count: int, permutations: int) -> float:
-    """The p-value of a permutation test: `(1 + count) / (1 + permutations)` in float64, with
-    `count` the number of relabellings whose statistic is at least the observed one. The
-    relabellings are compared as whole numbers wherever the statistic is one, so a tie with
-    the observed statistic counts."""
+    """The p-value of one tail of a permutation test: `(1 + count) / (1 + permutations)` in
+    float64, with `count` the number of relabellings whose statistic is at least (the upper
+    tail) or at most (the lower tail) the observed one. The relabellings are compared as
+    whole numbers wherever the statistic is one, so a tie with the observed statistic counts
+    in both tails."""
     if permutations < 0:
         raise ValueError(f"permutations must be non-negative, not {permutations}")
     return (1 + count) / (1 + permutations)
 
 
-def _two_tailed_p_value(count_ge: int, count_le: int, permutations: int) -> float:
-    """The two-tailed p-value of a permutation test: twice the smaller of its two one-sided
-    p-values, capped at 1, `min(1, 2 min(p_upper, p_lower))` with `p_upper = (1 + count_ge) /
-    (1 + permutations)` and `p_lower = (1 + count_le) / (1 + permutations)`. Under the null
-    hypothesis it is at most the level at every level, and equal to it at every level it can
-    attain: with no tie the observed statistic takes each of the `1 + permutations` ranks of
-    the sorted relabellings and itself with the same probability, and the event `p <= alpha`
-    holds for `2 k` of them when `alpha = 2 k / (1 + permutations)`. The cap turns the ties
-    into a p-value of 1."""
-    if permutations < 0:
-        raise ValueError(f"permutations must be non-negative, not {permutations}")
-    return min(1.0, 2.0 * min(_p_value(count_ge, permutations), _p_value(count_le, permutations)))
-
-
-def _tail(count_ge: int, count_le: int) -> str | None:
-    """The side of the permutation null on which the observed statistic lies: `"lower"` when
-    more relabellings lie above it than below it, `"upper"` when more lie below it, None when
-    the two counts are equal, which makes the two-tailed p-value 1."""
-    if count_le < count_ge:
-        return "lower"
-    if count_ge < count_le:
-        return "upper"
-    return None
-
-
 def _assemble_pvalue(
-    test_stat: float,
-    count_ge: int,
-    count_le: int,
-    *,
-    permutations: int,
-    two_tailed: bool,
-) -> tuple[float, float] | tuple[float, float, str | None]:
-    """Permutation p-value from the two tail counts: `(statistic, p)` with the one-sided
-    p-value of the upper tail, or `(statistic, p, tail)` in the two-tailed mode, with the
-    p-value of :func:`_two_tailed_p_value` and the side of :func:`_tail`."""
-    if not two_tailed:
-        return float(test_stat), _p_value(count_ge, permutations)
-    return (
-        float(test_stat),
-        _two_tailed_p_value(count_ge, count_le, permutations),
-        _tail(count_ge, count_le),
-    )
+    test_stat: float, count_ge: int, count_le: int, *, permutations: int
+) -> tuple[float, float, float]:
+    """The two one-sided permutation p-values from the tail counts: `(statistic, p_upper,
+    p_lower)`, with `p_upper = (1 + count_ge) / (1 + permutations)` the probability of a
+    relabelling at least as extreme upward and `p_lower = (1 + count_le) / (1 + permutations)`
+    the one of a relabelling at least as extreme downward. The side of the null on which the
+    observed statistic lies is the smaller of the two, and the two-tailed p-value is
+    `min(1, 2 min(p_upper, p_lower))`."""
+    return float(test_stat), _p_value(count_ge, permutations), _p_value(count_le, permutations)
 
 
 def _relabellings(n: int, count: int, rng: np.random.Generator) -> np.ndarray:

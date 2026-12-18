@@ -62,8 +62,7 @@ def ksnd2s_jax(
     indicator_bytes: int = _INDICATOR_BYTES,
     count_entries: int | None = None,
     max_block_rows: int | None = _MAX_BLOCK_ROWS,
-    two_tailed: bool = False,
-) -> tuple[np.floating, np.floating] | tuple[np.floating, np.floating, str | None]:
+) -> tuple[np.floating, np.floating, np.floating | None]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions, on a jax device.
 
     The statistic is the one of :func:`ndtest.ks.ksnd2s` in any number of dimensions: at
@@ -78,9 +77,9 @@ def ksnd2s_jax(
         Data of the two samples: points of d dimensions. The two samples may have
         different sizes.
     permutations : int or None, default=200
-        Number of random relabellings of the pooled sample that estimate the p-value, as in
-        :func:`ndtest.ks.ksnd2s`. None takes the analytic approximation instead, which
-        exists for two dimensions only and has no lower tail, so it takes no `two_tailed`.
+        Number of random relabellings of the pooled sample that estimate the two p-values,
+        as in :func:`ndtest.ks.ksnd2s`. None takes the analytic approximation instead, which
+        exists for two dimensions only and has no lower tail: `p_lower` is then None.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
         are the ranks of random keys that `jax.random` draws for it, so the same seed does
@@ -96,25 +95,17 @@ def ksnd2s_jax(
         Hard upper bound on the number of origins per device block. Defaults to `1024`; None
         removes the row cap so `indicator_bytes`, `count_entries` and the pooled size decide the
         block height alone.
-    two_tailed : bool, default=False
-        Return the two-tailed p-value and `tail`, the side of the permutation null on which
-        the observed statistic lies, as :func:`ndtest.ks.ksnd2s` and
-        :func:`ndtest.energy.energynd2s_jax` do: the p-value is twice the smaller of the two
-        one-sided p-values, capped at 1, and `tail` is `"lower"` when the statistic lies
-        toward the low end of the null and `"upper"` when it lies toward the high end.
-        Refused with `permutations=None`.
 
     Returns
     -------
     D : float
         KS statistic.
-    p : float
+    p_upper : float
         The p-value of the upper tail: the probability, under the null hypothesis, of a
-        statistic at least as large as `D`; with `two_tailed=True` twice the smaller of the two
-        one-sided p-values, capped at 1.
-    tail : str or None, optional
-        Returned only when `two_tailed=True`: `"lower"` or `"upper"`; None when as many
-        relabellings lie above `D` as below it, which makes the two-tailed p-value 1.
+        statistic at least as large as `D`.
+    p_lower : float or None
+        The p-value of the lower tail: the probability, under the null hypothesis, of a
+        statistic at most as large as `D`. None with `permutations=None`.
 
     Notes
     -----
@@ -130,15 +121,10 @@ def ksnd2s_jax(
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
         empty or holds a value that is not finite, `permutations` is None for a number
         of dimensions other than two or is negative, not an integer or a boolean,
-        `indicator_bytes` is None, any of `indicator_bytes`, `count_entries`, `max_block_rows`
-        is not a positive integer, or `two_tailed=True` with `permutations=None`.
+        `indicator_bytes` is None, or any of `indicator_bytes`, `count_entries`,
+        `max_block_rows` is not a positive integer.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
-    if permutations is None and two_tailed:
-        raise ValueError(
-            "two_tailed=True needs the permutation p-value: the analytic approximation has no "
-            "lower tail; give a number of permutations"
-        )
     indicator_bytes = _check_positive_int("indicator_bytes", indicator_bytes)
     count_entries = _check_optional_positive_int("count_entries", count_entries)
     max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
@@ -172,15 +158,14 @@ def ksnd2s_jax(
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     if permutations is None:
-        return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D)
-    stat, p, *tail = _assemble_pvalue(
+        return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D), None
+    stat, p_upper, p_lower = _assemble_pvalue(
         D,
         int(np.sum(total[1:] >= total[0])),
         int(np.sum(total[1:] <= total[0])),
         permutations=permutations,
-        two_tailed=two_tailed,
     )
-    return (np.float64(stat), np.float64(p), *tail)
+    return np.float64(stat), np.float64(p_upper), np.float64(p_lower)
 
 
 def _split_labels(n1: int, n: int, permutations: int, key: jax.Array) -> jax.Array:

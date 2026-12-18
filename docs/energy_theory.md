@@ -33,21 +33,25 @@ The exactness holds for any statistic of the pooled sample, so it survives two c
 
 The p-value is a multiple of $1/(1 + P)$ and never 0. `permutation_resolution(permutations=P)` returns that floor and the spacing of the attainable p-values; `permutation_resolution(alpha=a)` returns the smallest count that can reject at level $a$.
 
-`energynd2s` draws no relabelling with `permutations=None`: it returns the statistic with the p-value of the closed-form null of Section 3 under `law`, at the cost of that law. That p-value is not exact at any level. The chunked options, which change the statistic, are refused there; `two_tailed=True` is accepted with `law="quadratic"` only, because the other two laws put zero probability below their lower support boundary where the permutation null still carries mass (Section 3), so the lower-tail p-value and the tail label would be wrong there.
+`energynd2s` draws no relabelling with `permutations=None`: it returns the statistic with the p-values of the closed-form null of Section 3 under `law`, at the cost of that law. Those p-values are not exact at any level. The chunked options, which change the statistic, are refused there. `p_lower` is None under `law="rank_one"` and `law="three_moment"`, which put zero probability below their lower support boundary where the permutation null still carries mass (Section 3), so their lower-tail p-value would be wrong there; under `law="quadratic"` both p-values are those of the law, `p_lower` being None again where the inversion fell back to the three-moment law past `work_cap`.
 
-### Two-tailed mode and the tail label
+### The two p-values and the two-tailed p-value
 
-The energy distance is 0 for two identical samples and positive for two random samples of one distribution, so an observed statistic below the relabelled ones is also evidence against the exchangeability: it says that the two samples are closer together than chance would produce. With `two_tailed=True` a third value, `tail`, is returned next to a p-value that is twice the smaller of the two one-sided p-values,
+The energy distance is 0 for two identical samples and positive for two random samples of one distribution, so an observed statistic below the relabelled ones is also evidence against the exchangeability: it says that the two samples are closer together than chance would produce. The tests return the two one-sided p-values of the permutation null next to the statistic,
 
 $$
-p = \min\bigl(1,\; 2 \min(p_{\text{upper}}, p_{\text{lower}})\bigr), \qquad p_{\text{upper}} = \frac{1 + c_{\ge}}{1 + P}, \quad p_{\text{lower}} = \frac{1 + c_{\le}}{1 + P},
+p_{\text{upper}} = \frac{1 + c_{\ge}}{1 + P}, \qquad p_{\text{lower}} = \frac{1 + c_{\le}}{1 + P},
 $$
 
-with $c_{\ge}$ and $c_{\le}$ the numbers of relabellings with a statistic at least and at most the observed one. `tail` is `"lower"` when $c_{\ge} > c_{\le}$, more relabellings above the observed statistic than below it: the statistic lies toward the low end of the null, which is what a sample simulated from a model that was fitted to the first sample by minimizing the very distance produces. It is `"upper"` when $c_{\ge} < c_{\le}$, and None when the two counts are equal, which makes $p = 1$. The label names the side at every p-value; whether the deviation is significant is read from $p$ at the level of the caller.
+with $c_{\ge}$ and $c_{\le}$ the numbers of relabellings with a statistic at least and at most the observed one. The smaller of the two names the side of the null on which the observed statistic lies: $p_{\text{lower}}$ toward the low end, which is what a sample simulated from a model that was fitted to the first sample by minimizing the very distance produces, and $p_{\text{upper}}$ toward the high end. Whether the deviation is significant is read from it at the level of the caller. The two-tailed p-value is
 
-The two-tailed p-value is exact in the sense of the one-tailed one: with no tie the observed statistic takes each of the $1 + P$ ranks of the sorted statistics with the same probability, exactly $2k$ of them give $p \le 2k/(1 + P)$, and the test rejects at each level it can attain with a probability equal to that level. Its floor is $2/(1 + P)$: 39 relabellings are the least that can reject at 0.05, against 19 one-tailed. Doubling the smaller count instead of the smaller p-value, $(1 + \min(2 \min(c_{\ge}, c_{\le}), P))/(1 + P)$, rejects at each attainable level with a probability one step of $1/(1 + P)$ above it: with 99 relabellings, 0.06 at the level 0.05 and 0.02 at 0.01, against 0.04 and 0 under the formula above. Two identical samples give the floor $2/(1 + P)$ with `tail` `"lower"`, and two samples from distributions that differ enough give the same p-value with `tail` `"upper"`.
+$$
+p = \min\bigl(1,\; 2 \min(p_{\text{upper}}, p_{\text{lower}})\bigr),
+$$
 
-With `permutations=None` the two one-sided p-values are those of the quadratic law and the mode is the same: $p = \min(1, 2 \min(p_{\text{upper}}, p_{\text{lower}}))$ and `tail` names the smaller of the two.
+and it is exact in the sense of the one-tailed one: with no tie the observed statistic takes each of the $1 + P$ ranks of the sorted statistics with the same probability, exactly $2k$ of them give $p \le 2k/(1 + P)$, and the test rejects at each level it can attain with a probability equal to that level. Its floor is $2/(1 + P)$: 39 relabellings are the least that can reject at 0.05, against 19 one-tailed. Doubling the smaller count instead of the smaller p-value, $(1 + \min(2 \min(c_{\ge}, c_{\le}), P))/(1 + P)$, rejects at each attainable level with a probability one step of $1/(1 + P)$ above it: with 99 relabellings, 0.06 at the level 0.05 and 0.02 at 0.01, against 0.04 and 0 under the formula above. Two identical samples give the floor $2/(1 + P)$ with $p_{\text{upper}} = 1$, and two samples from distributions that differ enough give the same p-value with $p_{\text{lower}} = 1$.
+
+With `permutations=None` the two p-values are those of the quadratic law, when its inversion ran, and the two-tailed p-value is formed from them in the same way; the other two laws give no `p_lower` (Section 3).
 
 ## 3. The closed-form null
 
@@ -120,7 +124,7 @@ In every row $\varepsilon$ is standard normal. What the table says.
 - **The rank-one law** is conservative at every level on every sample. On the first six rows, where the largest eigenvalue holds 0.88 or more of $S_2$, it is within 16% at $10^{-2}$ and conservative by a factor 1.1 to 1.6 at $10^{-4}$; on the isotropic samples of the next three rows, by a factor 1.5 to 1.8 at $10^{-2}$ and 4.9 to 11.9 at $10^{-4}$. On 30 + 30 points it is farther from the null: 2.23 on the ridge and 5.36 on the isotropic sample at $10^{-4}$.
 - **The quadratic law** is within 2% of the null at $10^{-2}$ and within 7% at $10^{-3}$ on every sample of 400 + 400 points; at $10^{-4}$ it lies between 0.86 and 1.12. On 30 + 30 points it is within 4% at $10^{-2}$ and within 22% at $10^{-3}$, and conservative by about a half at $10^{-4}$ (1.55 and 1.50).
 
-In the **lower tail**, which `two_tailed=True` reads for its p-value and its tail label, only the quadratic law stays usable. The rank-one law has no mass below $z = -1/\sqrt{2} \approx -0.71$, and the three-moment law has no mass below $z = -\sqrt{d/2} = -2/\mathrm{skew}$; by the Cauchy–Schwarz inequality $S_1 S_3 \ge S_2^2$, both boundaries lie strictly to the right of the quadratic form's lower endpoint $-\sum_j \mu_j$ whenever at least two eigenvalues differ. Over $10^6$ relabellings of four designs, the table gives the ratio of each law's lower-tail probability to the empirical level at $10^{-2}$, $10^{-3}$ and $10^{-4}$:
+In the **lower tail**, which `p_lower` reads, only the quadratic law stays usable. The rank-one law has no mass below $z = -1/\sqrt{2} \approx -0.71$, and the three-moment law has no mass below $z = -\sqrt{d/2} = -2/\mathrm{skew}$; by the Cauchy–Schwarz inequality $S_1 S_3 \ge S_2^2$, both boundaries lie strictly to the right of the quadratic form's lower endpoint $-\sum_j \mu_j$ whenever at least two eigenvalues differ. Over $10^6$ relabellings of four designs, the table gives the ratio of each law's lower-tail probability to the empirical level at $10^{-2}$, $10^{-3}$ and $10^{-4}$:
 
 | Dimensions | Pooled sample | Three-moment lower boundary ($z$) | Null mass below boundary | Rank-one law | Three-moment law | Quadratic law |
 |---|---|---|---|---|---|---|
@@ -129,7 +133,7 @@ In the **lower tail**, which `two_tailed=True` reads for its p-value and its tai
 | 2 | Gaussian, isotropic, 30 + 30 | $-1.09$ | 0.045 | 0 / 0 / 0 | 0 / 0 / 0 | 0.93 / 1.09 / 1.39 |
 | 3 | Gaussian, isotropic, 400 + 400 | $-1.32$ | 0.012 | 0 / 0 / 0 | 0 / 0 / 0 | 1.04 / 1.17 / 1.29 |
 
-The permutation null puts 1.2% to 11.4% of its splits below the three-moment boundary, where both $\chi^2$ laws return $p = 0$ and would name the lower side of every split there. The quadratic law stays between 0.93 and 1.39 of the empirical level down to $10^{-4}$, so `energynd2s` and `energynd2s_jax` with `permutations=None` and `two_tailed=True` accept `law="quadratic"` only ($p = \min(2 \min(p_{\text{upper}}, p_{\text{lower}}), 1)$ and `tail` names the smaller of the two) and refuse the other two laws.
+The permutation null puts 1.2% to 11.4% of its splits below the three-moment boundary, where both $\chi^2$ laws return $p = 0$ and would name the lower side of every split there. The quadratic law stays between 0.93 and 1.39 of the empirical level down to $10^{-4}$, so `energynd2s` and `energynd2s_jax` with `permutations=None` return `p_lower` under `law="quadratic"` only (the two-tailed p-value $\min(2 \min(p_{\text{upper}}, p_{\text{lower}}), 1)$ is formed from the two) and return None for it under the other two laws.
 
 ![Comparison of the rank-one, three-moment and quadratic-form probability densities with the empirical permutation null histogram on linear and logarithmic scales](figures/energy_lower_tail_pdf.svg)
 

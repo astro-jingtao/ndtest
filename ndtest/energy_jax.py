@@ -26,7 +26,6 @@ from ndtest.energy import (
     _check_mode_budget,
     _check_quadratic_budgets,
     _chunk_within_scales,
-    _closed_form_two_tailed,
     _law_of_test,
     _NullSums,
     _resolve_scale,
@@ -652,7 +651,6 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     permutations: int | None = 200,
     seed: int | None = None,
     scale: ArrayLike | None = None,
-    two_tailed: bool = False,
     batch_size: int | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
@@ -661,35 +659,31 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, float] | tuple[float, float, str | None]:
+) -> tuple[float, float, float | None]:
     """Two-sample test on the energy distance, on a jax device.
 
-    The statistic, the scaling, the chunked estimation and the two-tailed mode with its
-    ``tail`` are those of :func:`ndtest.energy.energynd2s`. The relabellings are the ranks of
-    random keys that `jax.random` draws for `seed`, so the same seed does not give the
-    p-value of the CPU test. With ``permutations=None`` no relabelling is drawn and the p-value is that of the
-    closed-form null under ``law``. The whole pooled distance matrix is held on the device
-    unless `batch_size` is given, and never in the chunked mode.
+    The statistic, the scaling, the chunked estimation and the two p-values are those of
+    :func:`ndtest.energy.energynd2s`: the upper and the lower tail of the permutation null,
+    whose two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. The relabellings are the
+    ranks of random keys that `jax.random` draws for `seed`, so the same seed does not give the
+    p-values of the CPU test. With ``permutations=None`` no relabelling is drawn and the
+    p-values are those of the closed-form null under ``law``. The whole pooled distance matrix
+    is held on the device unless `batch_size` is given, and never in the chunked mode.
 
     Parameters
     ----------
     x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
     permutations : int or None, default=200
-        Number of random relabellings of the pooled sample that estimate the p-value; the
-        p-value is a multiple of ``1 / (1 + permutations)`` and is never 0. None returns
-        instead the p-value of the closed-form null under ``law``.
+        Number of random relabellings of the pooled sample that estimate the two p-values;
+        each is a multiple of ``1 / (1 + permutations)`` and never 0. None returns instead
+        the p-values of the closed-form null under ``law``.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. None draws a fresh
-        seed. The closed-form p-value draws nothing.
+        seed. The closed-form p-values draw nothing.
     scale : array_like, {'unit_variance'}, or None, optional
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
-    two_tailed : bool, default=False
-        Return the two-tailed p-value and ``tail``, the side of the permutation null on
-        which the observed statistic lies (``"lower"`` or ``"upper"``). With
-        ``permutations=None`` only ``law='quadratic'`` is accepted; ``'rank_one'`` and
-        ``'three_moment'`` have no probability mass below their lower support boundary.
     batch_size : int or None, optional
         Size of the row blocks in which the pooled distance matrix is accumulated instead
         of being held whole on the device. The chunked mode holds none of it, and the
@@ -708,9 +702,11 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         ``chunk_size >= 2`` and both samples to have at least 2 points; refused outside
         chunked mode.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
-        Law of the closed-form null that gives the p-value when ``permutations`` is None;
-        None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
-        accepted. With a number of relabellings it must be left None.
+        Law of the closed-form null that gives the p-values when ``permutations`` is None;
+        None is ``'three_moment'``. ``'rank_one'`` and ``'three_moment'`` give no
+        ``p_lower`` (None), having no probability mass below their lower support boundary;
+        ``'quadratic'`` gives both, None again where its inversion fell back past
+        ``work_cap``. With a number of relabellings it must be left None.
     chunk_block_bytes : int, default=2**26
         Byte budget of one block of int32 relabelling orders in chunked mode (64 MiB by
         default, holding ``2^24`` order indices). Non-default values are refused outside
@@ -731,12 +727,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     test_stat : float
         Energy distance between ``x1`` and ``x2``, or its Monte Carlo estimate with the
         chunk options.
-    p_value : float
-        One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
-        p-value of the closed-form null.
-    tail : str or None, optional
-        Returned only when ``two_tailed=True``: ``"lower"`` or ``"upper"``; None when the
-        two tails are equally extreme, which makes the two-tailed p-value 1.
+    p_upper : float
+        The p-value of the upper tail: with a number of relabellings the probability, under
+        the null hypothesis, of a statistic at least as large as the observed one; with
+        ``permutations=None`` the upper-tail p-value of the closed-form null.
+    p_lower : float or None
+        The p-value of the lower tail; None with ``permutations=None`` under ``'rank_one'``
+        and ``'three_moment'``, and under ``'quadratic'`` where the inversion fell back.
 
     Raises
     ------
@@ -747,14 +744,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) are invalid, or
         the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
-        options, ``permutations=None`` with ``two_tailed=True`` and a law other than
-        ``'quadratic'``, `batch_size` with the chunk options, the quadratic law with
+        options, `batch_size` with the chunk options, the quadratic law with
         `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, or a non-default
         `work_cap` / `inversion_bytes` outside ``law='quadratic'``.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
-    law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
+    law = _law_of_test(permutations, law, chunked=chunked)
     chunk_block_bytes = _check_mode_budget(
         "chunk_block_bytes",
         chunk_block_bytes,
@@ -785,9 +781,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         null, p_lower = _energy_null_jax(
             x1, x2, law, batch_size, work_cap=work_cap, inversion_bytes=inversion_bytes
         )
-        if two_tailed:
-            return _closed_form_two_tailed(null.stat, null.p, p_lower)
-        return null.stat, null.p
+        return null.stat, null.p, p_lower
     if seed is None:
         seed = _fresh_seed()
     if chunk_size is not None:
@@ -823,5 +817,4 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         int(count_ge),
         int(count_le),
         permutations=permutations,
-        two_tailed=two_tailed,
     )

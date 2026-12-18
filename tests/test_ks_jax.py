@@ -13,7 +13,6 @@ from ndtest.energy_jax import energynd2s_jax
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
 from ndtest.ks_jax import _INDICATOR_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
-from ndtest.permutation import _tail, _two_tailed_p_value
 from ndtest.permutation_jax import _permutation_rows
 
 
@@ -37,10 +36,10 @@ class TestDocumentedUsage:
         rng = np.random.default_rng(0)
         x1 = rng.normal(size=(1000, 3))
         x2 = rng.normal(size=(1000, 3)) + 0.1
-        statistic, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
+        statistic, p, _ = ksnd2s_jax(x1, x2, permutations=200, seed=0)
         assert 0 <= statistic <= 1
         assert 0 <= p <= 1
-        statistic, p = ksnd2s_jax(x1, x2, seed=0)
+        statistic, p, _ = ksnd2s_jax(x1, x2, seed=0)
         assert 0 <= statistic <= 1
         assert 0 <= p <= 1
 
@@ -59,8 +58,8 @@ class TestStatistic:
     def test_two_dimensions_are_the_fortran_kernel(self):
         rng = np.random.default_rng(0)
         x1, x2 = two_dimensions(rng, 120, 200, tie=False)
-        D_kernel, p_kernel = ksnd2s(x1, x2, permutations=None)
-        statistic, p = ksnd2s_jax(x1, x2, permutations=None)
+        D_kernel, p_kernel, _ = ksnd2s(x1, x2, permutations=None)
+        statistic, p, _ = ksnd2s_jax(x1, x2, permutations=None)
         assert statistic == D_kernel
         assert p == p_kernel
 
@@ -69,8 +68,8 @@ class TestStatistic:
         # the whole numerator once, so the last digit of the two can differ
         rng = np.random.default_rng(1)
         x1, x2 = two_dimensions(rng, 60, 80, tie=True)
-        D_kernel, _ = ksnd2s(x1, x2, permutations=0)
-        statistic, _ = ksnd2s_jax(x1, x2, permutations=0)
+        D_kernel = ksnd2s(x1, x2, permutations=0)[0]
+        statistic = ksnd2s_jax(x1, x2, permutations=0)[0]
         assert round(statistic * 2 * 60 * 80) == round(D_kernel * 2 * 60 * 80)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
@@ -80,8 +79,8 @@ class TestStatistic:
         rng = np.random.default_rng(2)
         x1 = 1e6 + rng.normal(size=(120, 2)) * 1e-3
         x2 = 1e6 + rng.normal(size=(90, 2)) * 1e-3
-        D_kernel, _ = ksnd2s(x1, x2, permutations=0)
-        statistic, _ = ksnd2s_jax(x1, x2, permutations=0)
+        D_kernel = ksnd2s(x1, x2, permutations=0)[0]
+        statistic = ksnd2s_jax(x1, x2, permutations=0)[0]
         assert round(statistic * 2 * 120 * 90) == round(D_kernel * 2 * 120 * 90)
         assert statistic == pytest.approx(D_kernel, rel=1e-12)
 
@@ -91,19 +90,19 @@ class TestStatistic:
         rng = np.random.default_rng(3)
         x1 = sample(rng, 50, dims, tie=tie)
         x2 = sample(rng, 70, dims, center=0.2, tie=tie)
-        statistic, _ = ksnd2s_jax(x1, x2, permutations=5, seed=0)
+        statistic = ksnd2s_jax(x1, x2, permutations=5, seed=0)[0]
         assert statistic == pytest.approx(reference_avgmaxdist(x1, x2), rel=1e-12)
 
     def test_identical_samples_give_zero(self):
         rng = np.random.default_rng(4)
         x1 = sample(rng, 400, 3)
-        statistic, _ = ksnd2s_jax(x1, x1, permutations=5, seed=0)
+        statistic = ksnd2s_jax(x1, x1, permutations=5, seed=0)[0]
         assert statistic == 0.0
 
     def test_every_orthant_takes_the_absolute_difference_of_the_fractions(self):
         first = np.array([[-1.0, -1.0], [-1.0, -1.0], [0.0, 0.0], [0.0, 0.0]])
         second = np.array([[-1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]])
-        statistic, _ = ksnd2s_jax(first, second, permutations=0, seed=0)
+        statistic = ksnd2s_jax(first, second, permutations=0, seed=0)[0]
         assert statistic == pytest.approx(1 / 2)
 
     def test_separated_samples_give_almost_the_largest_difference(self):
@@ -112,13 +111,13 @@ class TestStatistic:
         rng = np.random.default_rng(5)
         x1 = sample(rng, 100, 3)
         x2 = sample(rng, 100, 3, center=1000.0)
-        statistic, _ = ksnd2s_jax(x1, x2, permutations=5, seed=0)
+        statistic = ksnd2s_jax(x1, x2, permutations=5, seed=0)[0]
         assert statistic > 0.9
 
     def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self):
         rng = np.random.default_rng(6)
         x1, x2 = sample(rng, 60, 3, tie=True), sample(rng, 80, 3, tie=True)
-        statistic, _ = ksnd2s_jax(x1, x2, permutations=5, seed=0)
+        statistic = ksnd2s_jax(x1, x2, permutations=5, seed=0)[0]
         for _ in range(5):
             a = x1[rng.permutation(60)], x2[rng.permutation(80)]
             assert ksnd2s_jax(*a, permutations=5, seed=0)[0] == statistic
@@ -128,22 +127,22 @@ class TestPValue:
     def test_p_value_is_on_the_grid_of_its_count(self):
         rng = np.random.default_rng(7)
         x1, x2 = sample(rng, 100, 3), sample(rng, 150, 3)
-        _, p = ksnd2s_jax(x1, x2, permutations=40, seed=0)
+        _, p, _ = ksnd2s_jax(x1, x2, permutations=40, seed=0)
         assert 1 / 41 <= p <= 1
         assert p * 41 == pytest.approx(round(p * 41))
 
     def test_identical_samples_give_p_one_and_a_far_shift_the_floor(self):
         rng = np.random.default_rng(8)
         x1, x2 = sample(rng, 100, 3), sample(rng, 150, 3)
-        _, p = ksnd2s_jax(x1, x1, permutations=20, seed=0)
+        _, p, _ = ksnd2s_jax(x1, x1, permutations=20, seed=0)
         assert p == 1.0
-        _, p = ksnd2s_jax(x1, x2 + 50, permutations=20, seed=0)
+        _, p, _ = ksnd2s_jax(x1, x2 + 50, permutations=20, seed=0)
         assert p == pytest.approx(1 / 21)
 
     def test_zero_permutations_give_p_one(self):
         rng = np.random.default_rng(9)
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
-        _, p = ksnd2s_jax(x1, x2, permutations=0, seed=0)
+        _, p, _ = ksnd2s_jax(x1, x2, permutations=0, seed=0)
         assert p == 1.0
 
     def test_is_repeatable_for_a_seed(self):
@@ -163,7 +162,7 @@ class TestPValue:
         rng = np.random.default_rng(11)
         n1, n2 = 120, 200
         x1, x2 = sample(rng, n1, 3, tie=True), sample(rng, n2, 3, tie=True)
-        _, p_device = ksnd2s_jax(x1, x2, permutations=60, seed=5)
+        _, p_device, _ = ksnd2s_jax(x1, x2, permutations=60, seed=5)
         assert 1 / 61 < p_device < 1
         relabellings = np.asarray(_permutation_rows(jax.random.PRNGKey(5), 60, n1 + n2))
         # one column per split, the observed split first
@@ -192,7 +191,7 @@ class TestPValue:
     def test_the_device_decides_where_the_relabelings_are_drawn(self, monkeypatch):
         rng = np.random.default_rng(25)
         x1, x2 = sample(rng, 40, 2), sample(rng, 50, 2, center=0.3)
-        expected = ksnd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True)
+        expected = ksnd2s_jax(x1, x2, permutations=20, seed=0)
         calls = []
         kernel = ndtest.ks_jax._drawn_numerators
 
@@ -202,11 +201,11 @@ class TestPValue:
 
         monkeypatch.setattr(ndtest.ks_jax, "_drawn_numerators", spy)
         monkeypatch.setattr(ndtest.ks_jax, "_is_cpu", lambda key: False)
-        assert ksnd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True) == expected
+        assert ksnd2s_jax(x1, x2, permutations=20, seed=0) == expected
         assert calls == [(40, 20, _jax_block_rows(90, 2, 21))]
         # without relabellings, and in the analytic mode, nothing is drawn
         calls.clear()
-        assert ksnd2s_jax(x1, x2, permutations=0, seed=0)[1] == 1.0
+        assert ksnd2s_jax(x1, x2, permutations=0, seed=0)[1:] == (1.0, 1.0)
         assert ksnd2s_jax(x1, x2, permutations=None)[1] == ksnd2s_jax(x1, x2, permutations=None)[1]
         assert calls == []
 
@@ -226,7 +225,7 @@ class TestPValue:
     def test_the_statistic_is_the_one_of_the_numpy_backend(self, tie):
         rng = np.random.default_rng(13)
         x1, x2 = sample(rng, 120, 3, tie=tie), sample(rng, 200, 3, tie=tie)
-        statistic, p = ksnd2s_jax(x1, x2, permutations=60, seed=5)
+        statistic, p, _ = ksnd2s_jax(x1, x2, permutations=60, seed=5)
         assert 1 / 61 < p < 1
         assert statistic == ksnd2s(x1, x2, permutations=60, rng=5)[0]
 
@@ -257,9 +256,9 @@ class TestInputs:
             ksnd2s_jax(x1, np.zeros((10, 2)), permutations=5, seed=0)
 
     def test_lists_are_accepted(self):
-        statistic, _ = ksnd2s_jax(
+        statistic = ksnd2s_jax(
             [[0.0, 0.0], [1.0, 1.0]], [[0.5, 0.5], [2.0, 2.0]], permutations=5, seed=0
-        )
+        )[0]
         assert 0 <= statistic <= 1
 
     def test_invalid_permutations_is_refused(self):
@@ -331,37 +330,42 @@ class TestBlockBudget:
                     ksnd2s_jax(x1, x2, permutations=5, seed=0, **{key: bad})
 
 
-class TestTwoTailed:
-    """Two-tailed mode on the device: the smaller of the two one-sided p-values doubles and
-    `tail` names the side of the null, as in `ksnd2s` and `energynd2s_jax`."""
+class TestOneSidedPValues:
+    """The two p-values on the device are those of the upper and of the lower tail of the
+    permutation null, as in `ksnd2s`; the two-tailed p-value, `min(1, 2 min(p_upper, p_lower))`,
+    is formed from them."""
 
     def test_identical_samples_are_in_the_lower_tail(self):
         rng = np.random.default_rng(18)
         x = rng.normal(size=(80, 3))
-        statistic, p, tail = ksnd2s_jax(x, x, permutations=200, seed=0, two_tailed=True)
+        statistic, p_upper, p_lower = ksnd2s_jax(x, x, permutations=200, seed=0)
         assert statistic == 0.0
-        assert p == pytest.approx(2 / 201)
-        assert tail == "lower"
-        # the one-tailed call returns two values
-        assert len(ksnd2s_jax(x, x, permutations=200, seed=0)) == 2
+        assert p_upper == 1.0
+        assert p_lower == pytest.approx(1 / 201)
+        assert min(2.0 * min(p_upper, p_lower), 1.0) == pytest.approx(2 / 201)
+        # the analytic approximation has no lower tail
+        _, p_upper, p_lower = ksnd2s_jax(x[:, :2], x[:, :2], permutations=None)
+        assert 0 <= p_upper <= 1
+        assert p_lower is None
 
     def test_shifted_and_null_samples(self):
         rng = np.random.default_rng(19)
         x1 = rng.normal(size=(100, 2))
         x2 = rng.normal(size=(100, 2)) + 0.5
-        _, p, tail = ksnd2s_jax(x1, x2, permutations=99, seed=1, two_tailed=True)
-        assert p == pytest.approx(2 / 100)
-        assert tail == "upper"
-        _, p, tail = ksnd2s_jax(x1, x1 + 1e-3, permutations=99, seed=1, two_tailed=True)
-        assert 0 < p <= 1
-        assert tail in ("lower", "upper", None)
+        _, p_upper, p_lower = ksnd2s_jax(x1, x2, permutations=99, seed=1)
+        assert p_upper == pytest.approx(1 / 100)
+        assert p_lower == 1.0
+        assert min(2.0 * min(p_upper, p_lower), 1.0) == pytest.approx(2 / 100)
+        _, p_upper, p_lower = ksnd2s_jax(x1, x1 + 1e-3, permutations=99, seed=1)
+        assert 0 < p_upper <= 1
+        assert 0 < p_lower <= 1
 
-    def test_counts_agree_with_the_cpu_test_on_the_same_relabellings(self):
-        # the device returns the p-value and the tail the CPU assembly gives for its counts
+    def test_p_values_agree_with_the_cpu_test_on_the_same_relabellings(self):
+        # the device returns the two p-values of the counts the CPU assembly gives
         rng = np.random.default_rng(23)
         x1, x2 = sample(rng, 60, 2), sample(rng, 80, 2, center=0.3)
         n1, n2 = len(x1), len(x2)
-        _, p_device, tail_device = ksnd2s_jax(x1, x2, permutations=60, seed=5, two_tailed=True)
+        _, p_upper_device, p_lower_device = ksnd2s_jax(x1, x2, permutations=60, seed=5)
         relabellings = np.asarray(_permutation_rows(jax.random.PRNGKey(5), 60, n1 + n2))
         labels = np.concatenate([(np.arange(n1 + n2) < n1)[None], relabellings < n1])
         numerators = np.asarray(
@@ -371,22 +375,14 @@ class TestTwoTailed:
         )
         total = numerators[0] + numerators[1]
         count_ge, count_le = int(np.sum(total[1:] >= total[0])), int(np.sum(total[1:] <= total[0]))
-        assert p_device == pytest.approx(_two_tailed_p_value(count_ge, count_le, 60))
-        assert tail_device == _tail(count_ge, count_le)
-
-    def test_alpha_is_not_an_option_and_the_analytic_mode_refused(self):
-        rng = np.random.default_rng(20)
-        x1, x2 = sample(rng, 20, 2), sample(rng, 20, 2)
-        with pytest.raises(TypeError, match="alpha"):
-            ksnd2s_jax(x1, x2, permutations=5, two_tailed=True, alpha=0.0)
-        with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
-            ksnd2s_jax(x1, x2, permutations=None, two_tailed=True)
+        assert p_upper_device == pytest.approx((1 + count_ge) / 61)
+        assert p_lower_device == pytest.approx((1 + count_le) / 61)
 
     def test_any_count_is_accepted_without_a_warning(self):
         rng = np.random.default_rng(21)
         x1, x2 = sample(rng, 20, 3), sample(rng, 20, 3)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            _, p, tail = ksnd2s_jax(x1, x2, permutations=18, seed=0, two_tailed=True)
-        assert 2 / 19 <= p <= 1
-        assert tail in ("lower", "upper", None)
+            _, p_upper, p_lower = ksnd2s_jax(x1, x2, permutations=18, seed=0)
+        assert 1 / 19 <= p_upper <= 1
+        assert 1 / 19 <= p_lower <= 1

@@ -48,7 +48,7 @@ RTOL_JAX = 1e-3
 class TestDocumentedUsage:
     def test_readme_example(self, energy_samples):
         x1, x2 = energy_samples(n_x=1000, n_y=800, shift=0.1)
-        statistic, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
+        statistic, p, _ = energynd2s_jax(x1, x2, permutations=200, seed=0)
         assert statistic > 0
         assert 1 / 201 <= p <= 1
 
@@ -190,7 +190,7 @@ class TestFloat64Route:
             assert sq.dtype == np.float64 and abs(float(sq[0, 0]) / 2e-4 - 1) < 1e-9
             rng = np.random.default_rng(0)
             x1, x2 = rng.normal(size=(50, 2)), rng.normal(size=(60, 2)) + 0.5
-            stat, p = energynd2s_jax(x1, x2, permutations=50, seed=0)
+            stat, p, _ = energynd2s_jax(x1, x2, permutations=50, seed=0)
             z = np.concatenate([x1, x2]); d = cdist(z, z); nx = 50
             ref = 2 * d[:nx, nx:].mean() - d[:nx, :nx].mean() - d[nx:, nx:].mean()
             assert abs(stat / ref - 1) < 1e-10
@@ -200,7 +200,8 @@ class TestFloat64Route:
             for law, tol in (("rank_one", 1e-10), ("three_moment", 1e-6), ("quadratic", 1e-6)):
                 got = energynd2s_jax(x1, x2, permutations=None, law=law)
                 expected = energynd2s(x1, x2, permutations=None, law=law)
-                assert all(abs(g / e - 1) < tol for g, e in zip(got, expected)), law
+                assert all(abs(g / e - 1) < tol for g, e in zip(got[:2], expected[:2])), law
+                assert got[2] is None if law != "quadratic" else abs(got[2] - expected[2]) < 1e-6
             print("ok")
             """
         )
@@ -220,8 +221,8 @@ class TestFloat64Route:
 class TestEnergyTestJax:
     def test_statistic_matches_numpy(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
-        stat_np, _ = energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(0))
-        stat_jax, _ = energynd2s_jax(x1, x2, permutations=5, seed=0)
+        stat_np = energynd2s(x1, x2, permutations=5, rng=np.random.default_rng(0))[0]
+        stat_jax = energynd2s_jax(x1, x2, permutations=5, seed=0)[0]
         assert stat_jax == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
         assert stat_jax == pytest.approx(energy_distance(x1, x2), rel=RTOL_JAX, abs=1e-4)
 
@@ -233,7 +234,7 @@ class TestEnergyTestJax:
         # one distribution, so about half of the relabellings reach the observed statistic
         x1, x2 = energy_samples(n_x=300, n_y=300)
         nx = 300
-        _, p_jax = energynd2s_jax(x1, x2, permutations=200, seed=3)
+        _, p_jax, _ = energynd2s_jax(x1, x2, permutations=200, seed=3)
         assert 1 / 201 < p_jax < 1
         relabellings = np.asarray(_permutation_rows(jax.random.PRNGKey(3), 200, nx + len(x2)))
         d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
@@ -245,7 +246,7 @@ class TestEnergyTestJax:
 
     def test_same_distribution_gives_large_p(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300)
-        _, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
+        _, p, _ = energynd2s_jax(x1, x2, permutations=200, seed=0)
         assert p > 0.05
 
     def test_the_fused_kernel_gives_the_counts_of_the_host_drawn_masks(self, energy_samples):
@@ -261,7 +262,7 @@ class TestEnergyTestJax:
 
     def test_the_device_decides_where_the_relabelings_are_drawn(self, energy_samples, monkeypatch):
         x1, x2 = energy_samples(n_x=40, n_y=50, shift=0.3)
-        expected = energynd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True)
+        expected = energynd2s_jax(x1, x2, permutations=20, seed=0)
         blocked_expected = energynd2s_jax(x1, x2, permutations=20, seed=0, batch_size=33)
         calls = []
         kernel = ndtest.energy_jax._energy_test_jax_kernel_drawn
@@ -272,7 +273,7 @@ class TestEnergyTestJax:
 
         monkeypatch.setattr(ndtest.energy_jax, "_energy_test_jax_kernel_drawn", spy)
         monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda key: False)
-        assert energynd2s_jax(x1, x2, permutations=20, seed=0, two_tailed=True) == expected
+        assert energynd2s_jax(x1, x2, permutations=20, seed=0) == expected
         assert calls == [(20, None)]
         # the blocked walk draws inside the kernel too
         calls.clear()
@@ -280,14 +281,15 @@ class TestEnergyTestJax:
         assert calls == [(20, 33)]
         # without relabellings, and in the closed-form mode, nothing is drawn
         calls.clear()
-        assert energynd2s_jax(x1, x2, permutations=0, seed=0)[1] == 1.0
+        assert energynd2s_jax(x1, x2, permutations=0, seed=0)[1:] == (1.0, 1.0)
         assert energynd2s_jax(x1, x2, permutations=None)[1] < 1.0
         assert calls == []
 
     def test_shifted_distribution_gives_smallest_p(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
-        assert p == pytest.approx(1.0 / 201)
+        _, p_upper, p_lower = energynd2s_jax(x1, x2, permutations=200, seed=0)
+        assert p_upper == pytest.approx(1.0 / 201)
+        assert p_lower == 1.0
 
     def test_seed_is_reproducible_and_the_statistic_does_not_depend_on_it(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
@@ -313,46 +315,38 @@ class TestEnergyTestJax:
         whole = energynd2s_jax(x1, x2, permutations=100, seed=0)
         blocked = energynd2s_jax(x1, x2, permutations=100, seed=0, batch_size=300)
         assert blocked[0] == pytest.approx(whole[0], rel=1e-4)
-        assert blocked[1] == whole[1]
+        assert blocked[1:] == whole[1:]
         larger = energynd2s_jax(x1, x2, permutations=100, seed=0, batch_size=5000)
         assert larger[0] == pytest.approx(whole[0], rel=1e-4)
-        assert larger[1] == whole[1]
+        assert larger[1:] == whole[1:]
 
-    def test_two_tailed_identical_samples_are_in_the_lower_tail(self, energy_samples):
+    def test_identical_samples_are_in_the_lower_tail(self, energy_samples):
         x1, _ = energy_samples(n_x=120, n_y=120)
-        stat, p, tail = energynd2s_jax(x1, x1, permutations=200, two_tailed=True, seed=0)
+        stat, p_upper, p_lower = energynd2s_jax(x1, x1, permutations=200, seed=0)
         assert stat == pytest.approx(0.0, abs=1e-4)
-        assert p == pytest.approx(2 / 201)
-        assert tail == "lower"
+        assert p_upper == 1.0
+        assert p_lower == pytest.approx(1 / 201)
+        assert min(2.0 * min(p_upper, p_lower), 1.0) == pytest.approx(2 / 201)
 
-    def test_two_tailed_shifted_and_null(self, energy_samples):
+    def test_shifted_and_null_against_numpy(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p, tail = energynd2s_jax(x1, x2, permutations=200, two_tailed=True, seed=0)
-        assert p == pytest.approx(2 / 201)
-        assert tail == "upper"
+        _, p_upper, p_lower = energynd2s_jax(x1, x2, permutations=200, seed=0)
+        assert p_upper == pytest.approx(1 / 201)
+        assert p_lower == 1.0
         x1, x2 = energy_samples(n_x=300, n_y=300)
-        _, p_np, tail_np = energynd2s(
-            x1, x2, permutations=200, rng=np.random.default_rng(0), two_tailed=True
-        )
-        _, p_jax, tail_jax = energynd2s_jax(x1, x2, permutations=200, seed=1, two_tailed=True)
+        _, p_np, _ = energynd2s(x1, x2, permutations=200, rng=np.random.default_rng(0))
+        _, p_jax, _ = energynd2s_jax(x1, x2, permutations=200, seed=1)
         # two draws of 200 relabellings of the same null: the two p-values differ by
-        # their Monte-Carlo error only, and each side is a valid outcome
+        # their Monte-Carlo error only
         assert abs(p_np - p_jax) < 0.25
-        assert tail_np in ("lower", "upper", None)
-        assert tail_jax in ("lower", "upper", None)
 
-    def test_two_tailed_alpha_is_not_an_option(self, energy_samples):
-        x1, x2 = energy_samples(n_x=20, n_y=20)
-        with pytest.raises(TypeError, match="alpha"):
-            energynd2s_jax(x1, x2, two_tailed=True, alpha=0.0, seed=0)
-
-    def test_two_tailed_any_count_is_accepted_without_a_warning(self, energy_samples):
+    def test_any_count_is_accepted_without_a_warning(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            _, p, tail = energynd2s_jax(x1, x2, permutations=18, two_tailed=True, seed=0)
-        assert 2 / 19 <= p <= 1
-        assert tail in ("lower", "upper", None)
+            _, p_upper, p_lower = energynd2s_jax(x1, x2, permutations=18, seed=0)
+        assert 1 / 19 <= p_upper <= 1
+        assert 1 / 19 <= p_lower <= 1
 
     def test_input_validation(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
@@ -374,12 +368,12 @@ class TestEnergyTestJax:
 
     def test_zero_permutations_returns_statistic_and_unit_p(self, energy_samples):
         x1, x2 = energy_samples(n_x=40, n_y=40, shift=0.3)
-        stat, p = energynd2s_jax(x1, x2, permutations=0, seed=0)
+        stat, p, _ = energynd2s_jax(x1, x2, permutations=0, seed=0)
         assert stat == pytest.approx(energy_distance(x1, x2), rel=RTOL_JAX, abs=1e-4)
         assert p == 1.0
-        _, p_batch = energynd2s_jax(x1, x2, permutations=0, seed=0, batch_size=15)
+        _, p_batch, _ = energynd2s_jax(x1, x2, permutations=0, seed=0, batch_size=15)
         assert p_batch == 1.0
-        _, p_chunk = energynd2s_jax(x1, x2, permutations=0, seed=0, chunk_size=20, chunk_iter=2)
+        _, p_chunk, _ = energynd2s_jax(x1, x2, permutations=0, seed=0, chunk_size=20, chunk_iter=2)
         assert p_chunk == 1.0
 
     def test_batch_size_must_be_a_positive_int(self, energy_samples):
@@ -396,8 +390,8 @@ class TestNumpyBackendAgreement:
 
     def test_identical_samples_zero_statistic_and_unit_p(self, energy_samples):
         x1, _ = energy_samples(n_x=120, n_y=120)
-        stat_np, p_np = energynd2s(x1, x1, permutations=50, rng=0)
-        stat_jax, p_jax = energynd2s_jax(x1, x1, permutations=50, seed=0)
+        stat_np, p_np, _ = energynd2s(x1, x1, permutations=50, rng=0)
+        stat_jax, p_jax, _ = energynd2s_jax(x1, x1, permutations=50, seed=0)
         assert stat_np == pytest.approx(0.0, abs=1e-12)
         assert stat_jax == pytest.approx(0.0, abs=1e-4)
         assert p_np == pytest.approx(1.0)
@@ -405,16 +399,16 @@ class TestNumpyBackendAgreement:
 
     def test_shifted_samples_minimal_p_on_both(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
-        stat_np, p_np = energynd2s(x1, x2, permutations=200, rng=0)
-        stat_jax, p_jax = energynd2s_jax(x1, x2, permutations=200, seed=0)
+        stat_np, p_np, _ = energynd2s(x1, x2, permutations=200, rng=0)
+        stat_jax, p_jax, _ = energynd2s_jax(x1, x2, permutations=200, seed=0)
         assert p_np == pytest.approx(1.0 / 201)
         assert p_jax == pytest.approx(1.0 / 201)
         assert stat_jax == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
 
     def test_same_distribution_gives_a_p_value_in_the_body_of_the_null(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300)
-        _, p_np = energynd2s(x1, x2, permutations=200, rng=7)
-        _, p_jax = energynd2s_jax(x1, x2, permutations=200, seed=7)
+        _, p_np, _ = energynd2s(x1, x2, permutations=200, rng=7)
+        _, p_jax, _ = energynd2s_jax(x1, x2, permutations=200, seed=7)
         assert 0.05 < p_np < 0.95
         assert 0.05 < p_jax < 0.95
 
@@ -422,8 +416,8 @@ class TestNumpyBackendAgreement:
     def test_statistic_matches_numpy_unequal_sizes(self, energy_samples, n_x, n_y):
         # asymmetric splits exercise the mask quadratic form at nx != n / 2
         x1, x2 = energy_samples(n_x=n_x, n_y=n_y, shift=0.3)
-        stat_np, _ = energynd2s(x1, x2, permutations=20, rng=0)
-        stat_jax, _ = energynd2s_jax(x1, x2, permutations=20, seed=0)
+        stat_np = energynd2s(x1, x2, permutations=20, rng=0)[0]
+        stat_jax = energynd2s_jax(x1, x2, permutations=20, seed=0)[0]
         assert stat_jax == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
 
 
@@ -438,11 +432,11 @@ class TestEnergyTestScale:
 
     def test_unit_scale_is_identity_and_a_uniform_scale_keeps_the_p_value(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=0.3)
-        stat_j, p_j = energynd2s_jax(x1, x2, permutations=200, seed=3)
-        stat_ju, p_ju = energynd2s_jax(x1, x2, permutations=200, seed=3, scale=[1.0, 1.0])
+        stat_j, p_j, _ = energynd2s_jax(x1, x2, permutations=200, seed=3)
+        stat_ju, p_ju, _ = energynd2s_jax(x1, x2, permutations=200, seed=3, scale=[1.0, 1.0])
         assert stat_ju == pytest.approx(stat_j, rel=RTOL_JAX, abs=2e-4)
         assert p_ju == p_j
-        stat_jc, p_jc = energynd2s_jax(x1, x2, permutations=200, seed=3, scale=[2.0, 2.0])
+        stat_jc, p_jc, _ = energynd2s_jax(x1, x2, permutations=200, seed=3, scale=[2.0, 2.0])
         assert stat_jc == pytest.approx(2 * stat_j, rel=RTOL_JAX, abs=2e-4)
         assert p_jc == p_j
 
@@ -451,8 +445,8 @@ class TestEnergyTestScale:
         # identical to passing that vector
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=0.3)
         pooled_std = np.std(np.concatenate([x1, x2], axis=0), axis=0)
-        stat_j, p_j = energynd2s_jax(x1, x2, permutations=200, seed=3, scale="unit_variance")
-        stat_je, p_je = energynd2s_jax(x1, x2, permutations=200, seed=3, scale=1 / pooled_std)
+        stat_j, p_j, _ = energynd2s_jax(x1, x2, permutations=200, seed=3, scale="unit_variance")
+        stat_je, p_je, _ = energynd2s_jax(x1, x2, permutations=200, seed=3, scale=1 / pooled_std)
         # float32 rounding of the statistic: the energy distance is a small difference
         # of means of O(1) distances, which amplifies the rounding of the two scale
         # vectors
@@ -476,16 +470,20 @@ class TestClosedFormPValue:
     @pytest.mark.parametrize("law", ["rank_one", "three_moment", "quadratic"])
     def test_agrees_with_numpy(self, energy_samples, law):
         x1, x2 = energy_samples(n_x=300, n_y=200, shift=0.3)
-        stat, p = energynd2s_jax(x1, x2, permutations=None, law=law)
-        stat_np, p_np = energynd2s(x1, x2, permutations=None, law=law)
+        stat, p, p_lower = energynd2s_jax(x1, x2, permutations=None, law=law)
+        stat_np, p_np, p_lower_np = energynd2s(x1, x2, permutations=None, law=law)
         assert stat == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
         assert p == pytest.approx(p_np, rel=1e-3, abs=1e-4)
+        # the lower tail exists under the quadratic law only
+        assert (p_lower is None) == (p_lower_np is None)
+        if p_lower is not None:
+            assert p_lower == pytest.approx(p_lower_np, rel=1e-3, abs=1e-4)
 
     @pytest.mark.parametrize("law", ["rank_one", "three_moment"])
     def test_batch_size_agrees_with_the_whole_matrix(self, energy_samples, law):
         x1, x2 = energy_samples(n_x=300, n_y=200, shift=0.3)
         whole = energynd2s_jax(x1, x2, permutations=None, law=law)
-        stat_np, p_np = energynd2s(x1, x2, permutations=None, law=law)
+        stat_np, p_np, _ = energynd2s(x1, x2, permutations=None, law=law)
         for batch_size in (64, 333, 5000):
             blocked = energynd2s_jax(x1, x2, permutations=None, law=law, batch_size=batch_size)
             assert blocked[0] == pytest.approx(whole[0], rel=1e-4)
@@ -503,7 +501,7 @@ class TestClosedFormPValue:
 
     def test_a_far_shift_gives_a_p_below_the_permutation_floor(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p = energynd2s_jax(x1, x2, permutations=None)
+        _, p, _ = energynd2s_jax(x1, x2, permutations=None)
         assert p < 1e-10
 
     def test_scale_is_applied(self, energy_samples):
@@ -515,7 +513,7 @@ class TestClosedFormPValue:
 
     def test_identical_samples_give_the_statistic_zero_and_a_large_p(self, energy_samples):
         x1, _ = energy_samples(n_x=60, n_y=60)
-        stat, p = energynd2s_jax(x1, x1, permutations=None)
+        stat, p, _ = energynd2s_jax(x1, x1, permutations=None)
         assert stat == pytest.approx(0.0, abs=1e-4)
         assert p > 0.99
 
@@ -592,11 +590,6 @@ class TestEnergyNullJax:
 
     def test_the_options_name_no_test(self, energy_samples):
         x1, x2 = energy_samples(n_x=50, n_y=50)
-        for bad_law in (None, "three_moment", "rank_one"):
-            with pytest.raises(
-                ValueError, match=r"requires law='quadratic'.*lower support boundary"
-            ):
-                energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law=bad_law, seed=0)
         with pytest.raises(ValueError, match="whole samples"):
             energynd2s_jax(x1, x2, permutations=None, chunk_size=20, chunk_iter=2, seed=0)
         with pytest.raises(ValueError, match="needs permutations=None"):
@@ -605,25 +598,19 @@ class TestEnergyNullJax:
             energynd2s_jax(x1, x2, permutations=None, law="chi2")
         with pytest.raises(ValueError, match="whole centered distance matrix"):
             energynd2s_jax(x1, x2, permutations=None, law="quadratic", batch_size=64)
-        with pytest.raises(ValueError, match="whole centered distance matrix"):
-            energynd2s_jax(
-                x1, x2, permutations=None, two_tailed=True, law="quadratic", batch_size=64
-            )
 
-    def test_two_tailed_quadratic_law_agrees_with_numpy(self, energy_samples):
+    def test_the_lower_tail_of_the_quadratic_law(self, energy_samples):
         x1, x2 = energy_samples(n_x=120, n_y=120, shift=0.3)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            got = energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law="quadratic")
-        expected = energynd2s(x1, x2, permutations=None, two_tailed=True, law="quadratic")
+        got = energynd2s_jax(x1, x2, permutations=None, law="quadratic")
+        expected = energynd2s(x1, x2, permutations=None, law="quadratic")
         assert got[0] == pytest.approx(expected[0], rel=RTOL_JAX, abs=1e-4)
         assert got[1] == pytest.approx(expected[1], rel=1e-3, abs=1e-4)
-        assert got[2] == expected[2]
+        assert got[2] == pytest.approx(expected[2], rel=1e-3, abs=1e-4)
+        assert got[1] + got[2] == pytest.approx(1.0, abs=1e-4)
         # identical samples lie in the deep lower tail of the law
-        stat, p, tail = energynd2s_jax(x1, x1, permutations=None, two_tailed=True, law="quadratic")
+        stat, _, p_lower = energynd2s_jax(x1, x1, permutations=None, law="quadratic")
         assert stat == pytest.approx(0.0, abs=1e-4)
-        assert p < 1e-4
-        assert tail == "lower"
+        assert p_lower < 1e-4
 
 
 class TestEnergyTestChunkedJax:
@@ -647,17 +634,21 @@ class TestEnergyTestChunkedJax:
         # the estimate of this test and the recorded estimate are two Monte-Carlo draws
         # of the same expected chunk statistic, the bias of the estimator included
         x1, x2 = energy_samples(shift=0.3)
-        stat, _ = energynd2s_jax(x1, x2, permutations=5, seed=3, chunk_size=100, chunk_iter=10)
+        stat = energynd2s_jax(x1, x2, permutations=5, seed=3, chunk_size=100, chunk_iter=10)[0]
         assert stat == pytest.approx(
             energy_reference["chunk_estimate_shift_0.3"], abs=self.ABS_CHUNK_VS_REFERENCE
         )
 
     def test_chunk_retains_discriminating_power(self, energy_samples):
         x1, x2 = energy_samples(n_x=300, n_y=300)
-        _, p_same = energynd2s_jax(x1, x2, permutations=100, seed=0, chunk_size=100, chunk_iter=10)
+        _, p_same, _ = energynd2s_jax(
+            x1, x2, permutations=100, seed=0, chunk_size=100, chunk_iter=10
+        )
         assert p_same > 0.05
         x1, x2 = energy_samples(n_x=300, n_y=300, shift=1.0)
-        _, p_shift = energynd2s_jax(x1, x2, permutations=100, seed=0, chunk_size=100, chunk_iter=10)
+        _, p_shift, _ = energynd2s_jax(
+            x1, x2, permutations=100, seed=0, chunk_size=100, chunk_iter=10
+        )
         assert p_shift < 0.05
 
     def test_is_repeatable_for_a_seed_and_draws_nothing_of_numpy(self, energy_samples, monkeypatch):
@@ -677,7 +668,7 @@ class TestEnergyTestChunkedJax:
         x2 = np.array([[0.5], [2.5]])
         expected = energy_distance(x1, x2)
         for seed in (0, 1, 2):
-            stat, _ = energynd2s_jax(x1, x2, permutations=0, seed=seed, chunk_size=2, chunk_iter=10)
+            stat = energynd2s_jax(x1, x2, permutations=0, seed=seed, chunk_size=2, chunk_iter=10)[0]
             assert stat == pytest.approx(expected, rel=1e-6)
 
     def test_sub_samples_change_with_the_seed(self):
@@ -709,20 +700,20 @@ class TestEnergyTestChunkedJax:
         )
         assert blocked == whole
 
-    def test_two_tailed_returns_the_tail(self, energy_samples):
+    def test_both_p_values_in_chunked_mode(self, energy_samples):
         # the chunked statistic of two identical samples is not 0, so the side is not
         # fixed there: this holds the plumbing
         x1, _ = energy_samples(n_x=120, n_y=120)
-        stat, p, tail = energynd2s_jax(
-            x1, x1, permutations=200, seed=0, chunk_size=50, chunk_iter=5, two_tailed=True
+        stat, p_upper, p_lower = energynd2s_jax(
+            x1, x1, permutations=200, seed=0, chunk_size=50, chunk_iter=5
         )
         assert stat > 0
-        assert 0 < p <= 1
-        assert tail in ("lower", "upper", None)
+        assert 0 < p_upper <= 1
+        assert 0 < p_lower <= 1
 
     def test_zero_permutations_give_p_one(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
-        stat, p = energynd2s_jax(x1, x2, permutations=0, seed=0, chunk_size=100, chunk_iter=10)
+        stat, p, _ = energynd2s_jax(x1, x2, permutations=0, seed=0, chunk_size=100, chunk_iter=10)
         assert stat > 0
         assert p == 1.0
 
@@ -792,7 +783,7 @@ class TestEnergyTestChunkedJax:
         assert abs(np.mean(unbiased)) < 0.03
         # retains power under shift
         xs1, xs2 = energy_samples(n_x=250, n_y=250, shift=1.0)
-        _, p_shift = energynd2s_jax(
+        _, p_shift, _ = energynd2s_jax(
             xs1, xs2, permutations=100, seed=0, chunk_size=80, chunk_iter=10, chunk_unbiased=True
         )
         assert p_shift < 0.05
@@ -832,13 +823,7 @@ class TestEnergyTestChunkedJax:
 
     def test_the_device_decides_where_the_orders_are_drawn(self, energy_samples, monkeypatch):
         x1, x2 = energy_samples(n_x=60, n_y=60, shift=0.3)
-        options = {
-            "permutations": 12,
-            "seed": 0,
-            "chunk_size": 30,
-            "chunk_iter": 3,
-            "two_tailed": True,
-        }
+        options = {"permutations": 12, "seed": 0, "chunk_size": 30, "chunk_iter": 3}
         expected = energynd2s_jax(x1, x2, **options, chunk_block_bytes=1440)
         expected_whole = energynd2s_jax(x1, x2, **options)
         draws_seen = []
@@ -922,17 +907,17 @@ class TestBudgets:
         assert small_chunk[0] == default_res[0]
         assert small_chunk[1] == pytest.approx(default_res[1], rel=1e-12)
         assert seen_chunks[0] > seen_chunks[1] == 1
-        # work_cap=1 falls back to three-moment in both one-tailed and two-tailed quadratic mode
+        # work_cap=1 falls back to the three-moment law for the upper tail and gives no
+        # lower tail
         fallback = energynd2s_jax(x1, x2, permutations=None, law="quadratic", work_cap=1)
         tm = energynd2s_jax(x1, x2, permutations=None, law="three_moment")
         assert fallback[1] == pytest.approx(tm[1], rel=1e-3, abs=1e-4)
+        assert fallback[2] is None
+        assert tm[2] is None
         # work_cap=None removes the cap
-        uncapped = energynd2s_jax(
-            x1, x2, permutations=None, two_tailed=True, law="quadratic", work_cap=None
-        )
-        default_two = energynd2s_jax(x1, x2, permutations=None, two_tailed=True, law="quadratic")
-        assert uncapped[1] == pytest.approx(default_two[1], rel=1e-12)
-        assert uncapped[2] == default_two[2]
+        uncapped = energynd2s_jax(x1, x2, permutations=None, law="quadratic", work_cap=None)
+        assert uncapped[1] == pytest.approx(default_res[1], rel=1e-12)
+        assert uncapped[2] == pytest.approx(default_res[2], rel=1e-12)
 
     def test_validation_and_mode_refusals(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)

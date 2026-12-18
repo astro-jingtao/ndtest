@@ -1,8 +1,8 @@
 """Plot lower-tail PDFs of the closed-form energy null laws against permutations.
 
 Generates the figure embedded in ``docs/energy_theory.md`` showing why the
-``rank_one`` and ``three_moment`` laws cannot serve the lower tail (and thus
-``two_tailed=True``): both have hard left support boundaries strictly to the
+``rank_one`` and ``three_moment`` laws cannot serve the lower tail (so ``p_lower``
+is None under them): both have hard left support boundaries strictly to the
 right of the quadratic form's lower endpoint, leaving 1%--11% of the
 permutation null in a zero-density region regardless of whether ``d_eff < 2``
 (density diverges at the boundary) or ``d_eff > 2`` (density vanishes at the

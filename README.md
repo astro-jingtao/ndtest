@@ -7,7 +7,7 @@ ndtest holds two tests of whether two samples of points come from one distributi
 | Kolmogorov–Smirnov | `ksnd2s` | `ksnd2s_jax` |
 | Energy | `energynd2s` | `energynd2s_jax` |
 
-Each test function returns the statistic and a p-value; a small p-value means that the two samples are significantly different. The p-value is a permutation p-value: `permutations` random relabellings of the pooled sample, 200 by default, give `(1 + number of relabellings whose statistic is at least the observed one) / (1 + permutations)`. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, the p-value is a multiple of `1 / (permutations + 1)` and it is never 0. Two modes give another p-value: `ksnd2s` in two dimensions with `permutations=None` uses an analytic approximation, and the energy tests with `permutations=None` the closed-form approximation of the null that their section describes. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
+Each test function returns the statistic and the two one-sided p-values of the permutation null, `p_upper` and `p_lower`; a small p-value means that the two samples are significantly different. The p-value of a tail is `(1 + number of relabellings whose statistic lies in that tail at least as far as the observed one) / (1 + permutations)`, over `permutations` random relabellings of the pooled sample, 200 by default. Under the null hypothesis the two samples come from one distribution and the pooled sample is exchangeable, so the test is exact at every sample size, each p-value is a multiple of `1 / (permutations + 1)` and never 0. `p_upper` is the p-value of the usual test, the two samples lying further apart than chance produces; `p_lower` is the one of the other tail, the two samples closer together than random relabellings of the pooled sample make them, the signal of a sample drawn from a model fitted to the other. The two-tailed p-value is `min(1, 2 min(p_upper, p_lower))`, exact at the levels it can attain, with the floor `2 / (permutations + 1)`. Two modes give p-values from an approximation of the null instead: `ksnd2s` in two dimensions with `permutations=None` uses an analytic approximation that has no lower tail and returns `p_lower` as None, and the energy tests with `permutations=None` the closed-form approximation of the null that their section describes, without a lower tail under two of its three laws. On the CPU `rng` takes a seed or a `numpy.random.Generator`, as `numpy.random.default_rng` does; on a jax device `seed` takes an integer. Both make the relabellings repeatable.
 
 ## Kolmogorov–Smirnov test
 
@@ -20,10 +20,10 @@ from ndtest.ks import ksnd2s
 rng = np.random.default_rng(0)
 x1 = rng.normal(size=(1000, 2))
 x2 = rng.normal(size=(1000, 2))
-D, p = ksnd2s(x1, x2)
+D, p_upper, p_lower = ksnd2s(x1, x2)
 ```
 
-Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the permutation p-value of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with a p-value of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only. In every other number of dimensions the permutation p-value is the one route, and `rng` seeds it:
+Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the two permutation p-values of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with both p-values of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only and returns `p_lower` as None. In every other number of dimensions the permutation p-value is the one route, and `rng` seeds it:
 
 ```python
 import numpy as np
@@ -32,10 +32,10 @@ from ndtest.ks import ksnd2s
 rng = np.random.default_rng(0)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(1000, 3)) + 0.1
-D, p = ksnd2s(x1, x2, permutations=200, rng=0)
+D, p_upper, p_lower = ksnd2s(x1, x2, permutations=200, rng=0)
 ```
 
-Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions, and matrix products every other number of dimensions: `method` selects the route, `n_jobs` and `backend` run the relabellings in parallel jobs, `indicator_bytes`, `count_entries` and `max_block_rows` bound the memory of the matrix-product route, and `two_tailed=True` returns the two-tailed p-value with the side of the null on which the statistic lies. [The usage guide](docs/ks_usage.md) describes each option with the measurements behind its default; [the theory document](docs/ks_theory.md) defines the statistic and its p-values.
+Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions, and matrix products every other number of dimensions: `method` selects the route, `n_jobs` and `backend` run the relabellings in parallel jobs, `indicator_bytes`, `count_entries` and `max_block_rows` bound the memory of the matrix-product route. [The usage guide](docs/ks_usage.md) describes each option with the measurements behind its default; [the theory document](docs/ks_theory.md) defines the statistic and its p-values.
 
 `ksnd2s_jax` computes the test on a jax device:
 
@@ -46,7 +46,7 @@ from ndtest.ks_jax import ksnd2s_jax
 rng = np.random.default_rng(0)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(1000, 3)) + 0.1
-D, p = ksnd2s_jax(x1, x2, permutations=200, seed=0)
+D, p_upper, p_lower = ksnd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
 `seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU test, whose `rng` is a seed or a generator of numpy. The function takes the options of `ksnd2s` but `rng`, `method`, `n_jobs` and `backend`: one call on the device draws the relabellings from `seed` and computes by matrix products only. The statistic is the same, and the counts are exact while `n1 * n2` stays below `2^31`. CPU and GPU timings and peak device memory are in [docs/performance.md](docs/performance.md). jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
@@ -62,11 +62,11 @@ from ndtest.energy import energy_null, energynd2s
 rng = np.random.default_rng(0)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(800, 3)) + 0.1
-statistic, p = energynd2s(x1, x2, permutations=200, rng=0)
+statistic, p_upper, p_lower = energynd2s(x1, x2, permutations=200, rng=0)
 null = energy_null(x1, x2)
 ```
 
-Each sample is an array of shape (n, d), one row per point. The pooled distance matrix is computed once, and the energy distance of every relabelling of the pooled sample is one matrix product with its membership mask. `energy_null(x1, x2)` is the closed-form null of the statistic over the relabellings of the pooled sample, whose p-value `energynd2s` returns with `permutations=None` under `law`: `"three_moment"` by default, `"rank_one"` or `"quadratic"`. `scale` weighs the features before the distances, `batch_size` walks the pooled distance matrix in row blocks instead of holding it whole, `chunk_size` with `chunk_iter` estimates every statistic on random sub-samples, which keeps samples beyond the reach of the pooled matrix within reach, and `two_tailed=True` returns the two-tailed p-value with the side of the null on which the statistic lies. [The usage guide](docs/energy_usage.md) describes each option with the measurements behind its default; [the theory document](docs/energy_theory.md) defines the statistic, the permutation test and the closed-form null with the measured calibration of each law.
+Each sample is an array of shape (n, d), one row per point. The pooled distance matrix is computed once, and the energy distance of every relabelling of the pooled sample is one matrix product with its membership mask. `energy_null(x1, x2)` is the closed-form null of the statistic over the relabellings of the pooled sample, whose p-value `energynd2s` returns with `permutations=None` under `law`: `"three_moment"` by default, `"rank_one"` or `"quadratic"`. `scale` weighs the features before the distances, `batch_size` walks the pooled distance matrix in row blocks instead of holding it whole, `chunk_size` with `chunk_iter` estimates every statistic on random sub-samples, which keeps samples beyond the reach of the pooled matrix within reach. With `permutations=None`, `p_lower` is None under `"three_moment"` and `"rank_one"`, which put no probability below their lower support boundary, and the lower tail of the law under `"quadratic"`. [The usage guide](docs/energy_usage.md) describes each option with the measurements behind its default; [the theory document](docs/energy_theory.md) defines the statistic, the permutation test and the closed-form null with the measured calibration of each law.
 
 `energynd2s_jax` runs the same test on a jax device, in float32 unless jax's 64-bit mode is on:
 
@@ -77,7 +77,7 @@ from ndtest.energy_jax import energynd2s_jax
 rng = np.random.default_rng(0)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(800, 3)) + 0.1
-statistic, p = energynd2s_jax(x1, x2, permutations=200, seed=0)
+statistic, p_upper, p_lower = energynd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
 It takes the options of `energynd2s` but `rng` (replaced by `seed`), `block_bytes`, `chunk_n_jobs` and `chunk_backend`, and adds `chunk_block_bytes`, the budget of one block of relabelling orders of its chunked mode. `energy_distance_jax` is the statistic on the device and `energy_null_jax` the closed-form null, returning the same `EnergyNull` as `energy_null`. CPU and GPU timings for the whole-sample, chunked, blocked (`batch_size`) and closed-form modes are in [docs/performance.md](docs/performance.md#2-energy-test).
@@ -97,7 +97,6 @@ Every option has one meaning across the four test functions. A cell holds the de
 | `indicator_bytes` | `int \| None` on `ksnd2s`, `int` on `ksnd2s_jax` | byte budget of the indicator matrices of a block of origins | `None` (60 MiB per job, 240 MiB at most) | `2**29` | -- (no indicator matrices) | -- (no indicator matrices) |
 | `count_entries` | `int \| None` | entry cap of the count buffers of a block of origins | `None` (`2**19`, scaled with `indicator_bytes`) | `None` (no cap) | -- (no count buffers) | -- (no count buffers) |
 | `max_block_rows` | `int \| None` | row cap of a block of origins | `None` (no cap) | `1024` | -- (no blocks of origins) | -- (no blocks of origins) |
-| `two_tailed` | `bool` | two-tailed p-value with `tail`, the side of the null on which the statistic lies | `False` | `False` | `False` | `False` |
 | `scale` | `ArrayLike \| None` | per-feature multipliers applied before the distances | -- (the statistic depends on the ranks alone) | -- (the statistic depends on the ranks alone) | `None` | `None` |
 | `batch_size` | `int \| None` | rows of one slab of the pooled distance matrix, held one slab at a time | -- (no distance matrix) | -- (no distance matrix) | `None` (whole matrix) | `None` (whole matrix) |
 | `chunk_size`, `chunk_iter` | `int \| None` | points of a sub-sample and draws per Monte Carlo estimate of the statistic | -- (no chunked mode) | -- (no chunked mode) | `None`, `None` | `None`, `None` |

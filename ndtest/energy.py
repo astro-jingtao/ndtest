@@ -462,22 +462,11 @@ def _rank_one_sf(z: ArrayLike) -> ArrayLike:
     return chi2.sf(1.0 + math.sqrt(2.0) * z, 1)
 
 
-def _rank_one_cdf(z: ArrayLike) -> ArrayLike:
-    """Lower-tail cumulative probability of the rank-one law: 0 below ``-1 / sqrt(2)``."""
-    return chi2.cdf(1.0 + math.sqrt(2.0) * z, 1)
-
-
 def _three_moment_sf(z: ArrayLike, skew: float) -> ArrayLike:
     """Survival function of the three-moment law: a scaled ``chi2_d`` of the
     null's skewness, ``d = 8 / skew^2``, matching mean, variance and skewness."""
     d = 8.0 / skew**2
     return chi2.sf(d + math.sqrt(2.0 * d) * z, d)
-
-
-def _three_moment_cdf(z: ArrayLike, skew: float) -> ArrayLike:
-    """Lower-tail cumulative probability of the three-moment law: 0 below ``-sqrt(d / 2)``."""
-    d = 8.0 / skew**2
-    return chi2.cdf(d + math.sqrt(2.0 * d) * z, d)
 
 
 def _qf_mu(spectrum: ArrayLike, sq_sum: float) -> np.ndarray:
@@ -499,12 +488,14 @@ def _qf_tail_probs(
     *,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, float, bool]:
+) -> tuple[float, float | None, bool]:
     """Upper and lower tail probabilities ``(P(Q > z), P(Q <= z), exact)`` for
     ``Q = sum_j mu_j (Z_j^2 - 1)`` (``sum mu_j^2 = 1/2``) via one Imhof
     characteristic-function inversion (16-node Gauss-Legendre per oscillation
     period). Falls back to the three-moment law with ``exact=False`` when
-    ``work_cap`` is not None and ``n_panels * len(mu) > work_cap``."""
+    ``work_cap`` is not None and ``n_panels * len(mu) > work_cap``: the stand-in
+    has no mass below its lower support boundary, so it gives no lower tail
+    there (None)."""
     mu = np.asarray(mu, dtype=np.float64)
     mu = np.sort(mu[mu > 0])[::-1]
     s = float(mu.sum())
@@ -525,7 +516,7 @@ def _qf_tail_probs(
     if work_cap is not None and n_panels * mu.size > work_cap:
         s2, s3 = float(np.sum(mu**2)), float(np.sum(mu**3))
         skew = math.sqrt(8.0) * s3 / s2**1.5
-        return float(_three_moment_sf(z, skew)), float(_three_moment_cdf(z, skew)), False
+        return float(_three_moment_sf(z, skew)), None, False
     edges = np.arange(n_panels + 1) * panel
     mid = 0.5 * (edges[1:] + edges[:-1])
     # the GL nodes of every panel, (n_panels, 16); panels are evaluated in
@@ -555,27 +546,6 @@ def _qf_sf(
     """Survival probability ``P(Q > z)`` via :func:`_qf_tail_probs`, returning ``(p, exact)``."""
     p_upper, _, exact = _qf_tail_probs(z, mu, work_cap=work_cap, inversion_bytes=inversion_bytes)
     return p_upper, exact
-
-
-def _qf_cdf(
-    z: float,
-    mu: np.ndarray,
-    *,
-    work_cap: int | None = _QF_WORK,
-    inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, bool]:
-    """Lower-tail probability ``P(Q <= z)`` via :func:`_qf_tail_probs`, returning ``(p, exact)``."""
-    _, p_lower, exact = _qf_tail_probs(z, mu, work_cap=work_cap, inversion_bytes=inversion_bytes)
-    return p_lower, exact
-
-
-def _closed_form_two_tailed(
-    stat: float, p_upper: float, p_lower: float
-) -> tuple[float, float, str | None]:
-    """Assemble ``(stat, p_two_tailed, tail)`` from the closed-form upper and lower tails: the
-    p-value is twice the smaller of the two, capped at 1, and the tail names the smaller one."""
-    tail = "lower" if p_lower < p_upper else "upper" if p_upper < p_lower else None
-    return float(stat), min(2.0 * min(p_upper, p_lower), 1.0), tail
 
 
 def _check_law(law: str) -> None:
@@ -706,16 +676,11 @@ def _check_layout(
     return batch_size, chunk_size, chunk_iter
 
 
-def _law_of_test(
-    permutations: int | None, law: str | None, *, two_tailed: bool, chunked: bool
-) -> str | None:
+def _law_of_test(permutations: int | None, law: str | None, *, chunked: bool) -> str | None:
     """The law that gives the closed-form p-value when `permutations` is None, the default
     law when `law` is None; None when relabellings give the p-value. With a number of
     relabellings `law` selects nothing and is refused. With `permutations=None`, the chunk
-    options are refused, and `two_tailed=True` accepts `law='quadratic'` only: `'rank_one'`
-    and `'three_moment'` put zero probability below their lower support boundary, where the
-    permutation null still carries mass, so their lower-tail p-value and the tail it names
-    would be wrong there."""
+    options are refused."""
     if permutations is not None:
         if law is not None:
             raise ValueError(
@@ -730,14 +695,6 @@ def _law_of_test(
         )
     law = DEFAULT_NULL_LAW if law is None else law
     _check_law(law)
-    if two_tailed and law != "quadratic":
-        boundary = "-1/sqrt(2)" if law == "rank_one" else "-sqrt(d/2)"
-        raise ValueError(
-            f"two_tailed=True with permutations=None requires law='quadratic': "
-            f"law={law!r} has zero probability mass below its lower support boundary "
-            f"({boundary}), where the permutation null still carries mass, so its lower-tail "
-            "p-value would be wrong there"
-        )
     return law
 
 
@@ -882,8 +839,9 @@ def _energy_null_core(
     inversion_bytes: int = _INVERSION_BYTES,
     batch_size: int | None = None,
 ) -> tuple[EnergyNull, float | None]:
-    """Compute :class:`EnergyNull` together with the quadratic lower-tail probability when
-    ``law == 'quadratic'`` (None for the other laws)."""
+    """Compute :class:`EnergyNull` together with the lower-tail probability of the quadratic
+    law when ``law == 'quadratic'`` and its inversion ran (None for the other laws and where
+    it fell back to the three-moment law)."""
     _check_law(law)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     batch_size, _, _ = _check_layout(batch_size, None, None, law)
@@ -1017,28 +975,29 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     chunk_unbiased: bool = False,
     chunk_n_jobs: int = 1,
     chunk_backend: str | None = "threading",
-    two_tailed: bool = False,
     law: str | None = None,
     block_bytes: int = _PERM_BLOCK_BYTES,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
-) -> tuple[float, float] | tuple[float, float, str | None]:
+) -> tuple[float, float, float | None]:
     """Two-sample test on the energy distance.
 
     The pooled distance matrix is computed once; the energy distance of every
     relabelling of the pooled sample follows from one matrix product of its 0/1 membership
     mask with that matrix. Small p-values mean that the two samples are significantly
-    different. The test is one-tailed by default; when ``two_tailed=True`` the p-value is
-    twice the smaller of the two one-sided p-values and a third value, ``tail``, names the
-    side of the permutation null on which the statistic lies. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
+    different. The two p-values are those of the upper and of the lower tail of the
+    permutation null; their smaller one names the side of the null on which the observed
+    statistic lies, toward the high end when the two samples differ, toward the low end
+    when they are closer together than random relabellings of the pooled sample make them,
+    and the two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
     estimate instead of the energy distance of the whole samples: each statistic, the
     observed one and that of every relabelling, is the average of ``chunk_iter`` energy
     distances, each between random sub-samples of ``chunk_size`` points of the two samples.
     One estimate costs ``O(chunk_size^2 * chunk_iter)`` instead of the square of the pooled
     size, and the test stays exact. With ``permutations=None`` no relabelling is
-    drawn: the p-value is that of the closed-form null of the statistic, whose exact mean
+    drawn: the p-values are those of the closed-form null of the statistic, whose exact mean
     and standard deviation and whose law come from the spectrum of the centred pooled
-    distance matrix (:func:`energy_null`); it has no floor and it is not exact at any
+    distance matrix (:func:`energy_null`); they have no floor and are not exact at any
     level. ``docs/energy_theory.md`` gives the details, the calibration of each law in its
     section 3.
 
@@ -1047,10 +1006,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     x1, x2 : array_like
         Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
     permutations : int or None, default=200
-        Number of random relabellings of the pooled sample that estimate the p-value; the
-        p-value is a multiple of ``1 / (1 + permutations)`` and is never 0 (see
+        Number of random relabellings of the pooled sample that estimate the two p-values;
+        each is a multiple of ``1 / (1 + permutations)`` and never 0 (see
         :func:`ndtest.permutation.permutation_resolution`). None returns instead the
-        p-value of the closed-form null under ``law``; :func:`energy_null` states what each
+        p-values of the closed-form null under ``law``; :func:`energy_null` states what each
         law costs.
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
@@ -1089,17 +1048,13 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         calling process by default, None the choice of joblib, so a
         ``joblib.parallel_backend`` context of the caller applies. Any value but the
         default is refused outside chunked mode.
-    two_tailed : bool, default=False
-        Return the two-tailed p-value and ``tail``, the side of the permutation null on
-        which the observed statistic lies: ``"lower"`` when it lies toward the low end, the
-        two samples closer together than random relabellings of the pooled sample make them,
-        ``"upper"`` when it lies toward the high end. With ``permutations=None`` only
-        ``law='quadratic'`` is accepted; ``'rank_one'`` and ``'three_moment'`` have no
-        probability mass below their lower support boundary.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
-        Law of the closed-form null that gives the p-value when ``permutations`` is None;
-        None is ``'three_moment'``. With ``two_tailed=True`` only ``'quadratic'`` is
-        accepted. With a number of relabellings it must be left None.
+        Law of the closed-form null that gives the p-values when ``permutations`` is None;
+        None is ``'three_moment'``. ``'rank_one'`` and ``'three_moment'`` have no
+        probability mass below their lower support boundary, where the permutation null
+        still carries mass, so they give no ``p_lower`` there (None); ``'quadratic'`` gives
+        both, None again where its inversion fell back to the three-moment law past
+        ``work_cap``. With a number of relabellings ``law`` must be left None.
     block_bytes : int, default=2**28
         Byte budget of one block of relabellings of the whole-sample permutation test (three
         ``(block, N + M)`` 8-byte arrays: indices, masks and ``masks @ d``; default 256 MiB).
@@ -1120,13 +1075,14 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     test_stat : float
         Energy distance between ``x1`` and ``x2``, or its Monte Carlo estimate with the
         chunk options.
-    p_value : float
-        One-tailed or two-tailed permutation p-value, or with ``permutations=None`` the
-        p-value of the closed-form null.
-    tail : str or None, optional
-        Returned only when ``two_tailed=True``: ``"lower"`` or ``"upper"``, the side of the
-        null on which the statistic lies; None when the two tails are equally extreme,
-        which makes the two-tailed p-value 1.
+    p_upper : float
+        The p-value of the upper tail: with a number of relabellings the probability, under
+        the null hypothesis, of a statistic at least as large as the observed one; with
+        ``permutations=None`` the upper-tail p-value of the closed-form null.
+    p_lower : float or None
+        The p-value of the lower tail, the probability of a statistic at most as large as
+        the observed one; None with ``permutations=None`` under ``'rank_one'`` and
+        ``'three_moment'``, and under ``'quadratic'`` where the inversion fell back.
 
     Raises
     ------
@@ -1136,8 +1092,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         integer or a boolean, ``scale``, ``batch_size``, the chunk options, or the
         budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid, or
         the options name no test: ``law`` with a number of relabellings, ``permutations=None``
-        with the chunk options, ``permutations=None`` with ``two_tailed=True`` and a law
-        other than ``'quadratic'``, ``batch_size`` with the chunk options or
+        with the chunk options, ``batch_size`` with the chunk options or
         ``law='quadratic'``, a non-default ``block_bytes`` outside the whole-sample
         permutation test, ``chunk_n_jobs`` as 0 or not an integer, a non-default
         ``chunk_n_jobs`` or ``chunk_backend`` outside chunked mode, or a non-default
@@ -1145,7 +1100,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)
-    law = _law_of_test(permutations, law, two_tailed=two_tailed, chunked=chunked)
+    law = _law_of_test(permutations, law, chunked=chunked)
     block_bytes = _check_mode_budget(
         "block_bytes",
         block_bytes,
@@ -1177,9 +1132,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             work_cap=work_cap,
             inversion_bytes=inversion_bytes,
         )
-        if two_tailed:
-            return _closed_form_two_tailed(null.stat, null.p, p_lower)
-        return null.stat, null.p
+        return null.stat, null.p, p_lower
     scale = _resolve_scale(scale, x1, x2)
 
     rng = np.random.default_rng(rng)
@@ -1207,6 +1160,4 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             backend=chunk_backend,
         )
 
-    return _assemble_pvalue(
-        test_stat, count_ge, count_le, permutations=permutations, two_tailed=two_tailed
-    )
+    return _assemble_pvalue(test_stat, count_ge, count_le, permutations=permutations)

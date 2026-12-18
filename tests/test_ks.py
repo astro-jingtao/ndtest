@@ -64,16 +64,16 @@ class TestDocumentedUsage:
         rng = np.random.default_rng(0)
         x1 = rng.normal(size=(1000, 2))
         x2 = rng.normal(size=(1000, 2))
-        D, p = ksnd2s(x1, x2)
+        D, p, _ = ksnd2s(x1, x2)
         assert 0 <= D <= 1
         assert 1 / 201 <= p <= 1
         # the analytic approximation is the explicit choice of two dimensions
-        D, p = ksnd2s(x1, x2, permutations=None)
+        D, p, _ = ksnd2s(x1, x2, permutations=None)
         assert 0 <= D <= 1
         assert 0 <= p <= 1
         x1 = rng.normal(size=(1000, 3))
         x2 = rng.normal(size=(1000, 3)) + 0.1
-        D, p = ksnd2s(x1, x2, permutations=200, rng=0)
+        D, p, _ = ksnd2s(x1, x2, permutations=200, rng=0)
         assert 0 <= D <= 1
         assert 0 <= p <= 1
 
@@ -155,7 +155,7 @@ class TestAnalyticPValue:
     def test_is_the_approximation_of_press_2007(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         n1, n2 = len(x1), len(x2)
-        D, p = ksnd2s(np.column_stack([x1, y1]), np.column_stack([x2, y2]), permutations=None)
+        D, p, _ = ksnd2s(np.column_stack([x1, y1]), np.column_stack([x2, y2]), permutations=None)
         sqen = np.sqrt(n1 * n2 / (n1 + n2))
         r = np.sqrt(1 - 0.5 * (pearsonr(x1, y1)[0] ** 2 + pearsonr(x2, y2)[0] ** 2))
         expected = kstwobign.sf(D * sqen / (1 + r * (0.25 - 0.75 / sqen)))
@@ -164,7 +164,7 @@ class TestAnalyticPValue:
     def test_is_finite_for_a_linear_coordinate(self):
         rng = np.random.default_rng(12)
         x1, x2 = rng.normal(size=(2, 300))
-        _, p = ksnd2s(
+        _, p, _ = ksnd2s(
             np.column_stack([x1, 2 * x1]), np.column_stack([x2, -3 * x2]), permutations=None
         )
         assert np.isfinite(p)
@@ -176,7 +176,7 @@ class TestAnalyticPValue:
         small = 0
         for _ in range(300):
             first, second = rng.normal(size=(2, 1000, 2))
-            _, p = ksnd2s(first, second, permutations=None)
+            _, p, _ = ksnd2s(first, second, permutations=None)
             small += p <= 0.05
         assert 0.02 <= small / 300 <= 0.12
 
@@ -190,7 +190,7 @@ class TestTwoDimensionalKernelRoute:
         # observed statistic are relabellings at or above it
         rng = np.random.default_rng(10)
         x, y = tied_sample(rng, 300)
-        statistic, p = ksnd2s(np.column_stack([x, y]), np.column_stack([x, y]), permutations=100)
+        statistic, p, _ = ksnd2s(np.column_stack([x, y]), np.column_stack([x, y]), permutations=100)
         assert statistic == 0.0
         assert p == 1.0
 
@@ -227,7 +227,7 @@ class TestTwoDimensionalKernelRoute:
         small = 0
         for _ in range(300):
             first, second = rng.normal(size=(2, 40, 2))
-            _, p = ksnd2s(first, second, permutations=99, rng=rng)
+            _, p, _ = ksnd2s(first, second, permutations=99, rng=rng)
             small += p <= 0.05
         assert 0.01 <= small / 300 <= 0.10
 
@@ -251,10 +251,10 @@ class TestPermutationStatistic:
             assert _relabeled_numerator(pooled, relabelling) == expected
 
 
-class TestTwoTailed:
-    """Two-tailed mode of the permutation p-value: the smaller of the two one-sided p-values
-    doubles, and `tail` names the side of the null on which the statistic lies, as in
-    `energynd2s`."""
+class TestOneSidedPValues:
+    """The two p-values are those of the upper and of the lower tail of the permutation
+    null, as in `energynd2s`; the two-tailed p-value, `min(1, 2 min(p_upper, p_lower))`, is
+    formed from them."""
 
     @staticmethod
     def _relabelling_numerators(monkeypatch, numerators) -> None:
@@ -263,40 +263,43 @@ class TestTwoTailed:
         following = itertools.cycle(numerators)
         monkeypatch.setattr(ndtest.ks, "_relabeled_numerator", lambda *args: next(following))
 
-    def test_counts_to_pvalue_and_tail(self, monkeypatch, two_samples):
+    @staticmethod
+    def _two_tailed(p_upper: float, p_lower: float) -> float:
+        return min(1.0, 2.0 * min(p_upper, p_lower))
+
+    def test_counts_to_pvalues(self, monkeypatch, two_samples):
         (x1, y1), (x2, y2) = two_samples
         first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
-        d, _ = ksnd2s(first, second, permutations=0)
+        d, p_upper0, p_lower0 = ksnd2s(first, second, permutations=0)
+        assert p_upper0 == p_lower0 == 1.0
         observed = round(d * 2 * 300 * 350)
         P = 99
         # observed above 79 of 99 relabelled statistics: it lies toward the high end
         self._relabelling_numerators(monkeypatch, [observed - 1] * 79 + [observed + 1] * 20)
-        stat, p, tail = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
+        stat, p_upper, p_lower = ksnd2s(first, second, permutations=P, rng=0)
         assert stat == d
-        assert p == pytest.approx(2 * 21 / (1 + P))
-        assert tail == "upper"
-        assert p.dtype == np.float64
-        assert ksnd2s(first, second, permutations=P, rng=0) == (
-            stat,
-            pytest.approx((1 + 20) / (1 + P)),
-        )
-        # both tails sizable: 50 relabellings above and 49 below, the doubled smaller tail
-        # reaches 1 and the side is the one with fewer relabellings
+        assert p_upper == pytest.approx((1 + 20) / (1 + P))
+        assert p_lower == pytest.approx((1 + 79) / (1 + P))
+        assert self._two_tailed(p_upper, p_lower) == pytest.approx(2 * 21 / (1 + P))
+        assert p_upper.dtype == p_lower.dtype == np.float64
+        # both tails sizable: 50 relabellings above and 49 below, the doubled smaller
+        # tail is capped at 1
         self._relabelling_numerators(monkeypatch, [observed - 1] * 49 + [observed + 1] * 50)
-        _, p, tail = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
-        assert p == pytest.approx(1.0)
-        assert tail == "lower"
+        p_upper, p_lower = ksnd2s(first, second, permutations=P, rng=0)[1:]
+        assert (p_upper, p_lower) == (pytest.approx(51 / 100), pytest.approx(50 / 100))
+        assert self._two_tailed(p_upper, p_lower) == 1.0
         # observed at the bottom of the null: the lower side, the two-tailed floor
         self._relabelling_numerators(monkeypatch, [observed + 1] * P)
-        _, p, tail = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
-        assert p == pytest.approx(2 / (1 + P))
-        assert tail == "lower"
-        assert p == pytest.approx(permutation_resolution(permutations=P, two_tailed=True).p_min)
-        # ties count in both tails: the two sides count the same and the p-value is 1
+        p_upper, p_lower = ksnd2s(first, second, permutations=P, rng=0)[1:]
+        assert p_upper == 1.0
+        assert p_lower == pytest.approx(1 / (1 + P))
+        assert self._two_tailed(p_upper, p_lower) == pytest.approx(
+            permutation_resolution(permutations=P, two_tailed=True).p_min
+        )
+        # ties count in both tails: the two sides count the same and the two-tailed p is 1
         self._relabelling_numerators(monkeypatch, [observed] * P)
-        _, p, tail = ksnd2s(first, second, permutations=P, rng=0, two_tailed=True)
-        assert p == pytest.approx(1.0)
-        assert tail is None
+        p_upper, p_lower = ksnd2s(first, second, permutations=P, rng=0)[1:]
+        assert p_upper == p_lower == 1.0
 
     def test_matrix_products_route_counts_both_tails(self, monkeypatch):
         rng = np.random.default_rng(40)
@@ -309,89 +312,78 @@ class TestTwoTailed:
         numerators[:, 1:] = half + 1
         numerators[:, P] = half - 1
         monkeypatch.setattr(ndtest.ks, "_product_numerators", lambda *args, **kwargs: numerators)
-        stat, p, tail = ksnd2s(x1, x2, permutations=P, rng=0, two_tailed=True)
+        stat, p_upper, p_lower = ksnd2s(x1, x2, permutations=P, rng=0)
         assert stat == np.float64(2 * half / (2 * 30 * 40))
-        assert p == pytest.approx(2 * 2 / (1 + P))
-        assert tail == "lower"
+        assert p_upper == pytest.approx((1 + 98) / (1 + P))
+        assert p_lower == pytest.approx(2 / (1 + P))
 
-    def test_alpha_is_not_an_option(self, two_samples):
+    def test_the_analytic_p_value_has_no_lower_tail(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
         first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
-        # the label names the side whatever the p-value: no level enters the mode
-        with pytest.raises(TypeError, match="alpha"):
-            ksnd2s(first, second, two_tailed=True, permutations=10, alpha=0.1)
-
-    def test_analytic_p_value_takes_no_two_tailed_mode(self, two_samples):
-        (x1, y1), (x2, y2) = two_samples
-        first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
-        with pytest.raises(ValueError, match="two_tailed=True needs the permutation p-value"):
-            ksnd2s(first, second, permutations=None, two_tailed=True)
+        _, p_upper, p_lower = ksnd2s(first, second, permutations=None)
+        assert 0 <= p_upper <= 1
+        assert p_lower is None
 
     def test_any_count_is_accepted_without_a_warning(self, monkeypatch, two_samples):
         (x1, y1), (x2, y2) = two_samples
         first, second = np.column_stack([x1, y1]), np.column_stack([x2, y2])
-        d, _ = ksnd2s(first, second, permutations=0)
+        d, _, _ = ksnd2s(first, second, permutations=0)
         observed = round(d * 2 * 300 * 350)
         self._relabelling_numerators(monkeypatch, [observed + 1] * 30)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            _, p, tail = ksnd2s(first, second, permutations=18, two_tailed=True)
-            assert p == pytest.approx(2 / 19)
-            assert tail == "lower"
-            _, p, tail = ksnd2s(first, second, permutations=1, two_tailed=True)
-            assert p == pytest.approx(1.0)
-            assert tail == "lower"
+            _, p_upper, p_lower = ksnd2s(first, second, permutations=18)
+            assert self._two_tailed(p_upper, p_lower) == pytest.approx(2 / 19)
+            _, p_upper, p_lower = ksnd2s(first, second, permutations=1)
+            assert self._two_tailed(p_upper, p_lower) == pytest.approx(1.0)
 
     def test_identical_samples_are_in_the_lower_tail(self):
         rng = np.random.default_rng(41)
         x = rng.normal(size=(120, 2))
-        stat, p, tail = ksnd2s(x, x, permutations=200, rng=0, two_tailed=True)
+        stat, p_upper, p_lower = ksnd2s(x, x, permutations=200, rng=0)
         assert stat == 0.0
-        assert p == pytest.approx(2 / 201)
-        assert tail == "lower"
+        assert p_upper == 1.0
+        assert p_lower == pytest.approx(1 / 201)
+        assert self._two_tailed(p_upper, p_lower) == pytest.approx(2 / 201)
         # the same in the matrix-product route and in five dimensions
-        assert ksnd2s(x, x, permutations=200, rng=0, two_tailed=True, method="matmul")[1:] == (
-            pytest.approx(2 / 201),
-            "lower",
-        )
+        assert ksnd2s(x, x, permutations=200, rng=0, method="matmul")[1:] == (p_upper, p_lower)
         x5 = rng.normal(size=(60, 5))
-        assert ksnd2s(x5, x5, permutations=99, rng=0, two_tailed=True)[1:] == (
-            pytest.approx(2 / 100),
-            "lower",
-        )
+        assert ksnd2s(x5, x5, permutations=99, rng=0)[1:] == (1.0, pytest.approx(1 / 100))
 
     def test_shifted_samples_small_p_upper_tail(self):
         rng = np.random.default_rng(42)
         x1 = rng.normal(size=(200, 2))
         x2 = rng.normal(size=(200, 2)) + 2.0
-        _, p, tail = ksnd2s(x1, x2, permutations=200, rng=0, two_tailed=True)
-        assert p == pytest.approx(2 / 201)
-        assert tail == "upper"
+        _, p_upper, p_lower = ksnd2s(x1, x2, permutations=200, rng=0)
+        assert p_upper == pytest.approx(1 / 201)
+        assert p_lower == 1.0
+        assert self._two_tailed(p_upper, p_lower) == pytest.approx(2 / 201)
 
     def test_routes_and_job_counts_agree(self):
         rng = np.random.default_rng(43)
         x1, x2 = rng.normal(size=(60, 2)), rng.normal(size=(80, 2)) + 0.3
-        kernel = ksnd2s(x1, x2, permutations=40, rng=7, two_tailed=True, method="kernel")
-        products = ksnd2s(x1, x2, permutations=40, rng=7, two_tailed=True, method="matmul")
+        kernel = ksnd2s(x1, x2, permutations=40, rng=7, method="kernel")
+        products = ksnd2s(x1, x2, permutations=40, rng=7, method="matmul")
         assert kernel[0] == pytest.approx(products[0], rel=1e-12)
         assert kernel[1:] == products[1:]
-        parallel = ksnd2s(x1, x2, permutations=40, rng=7, two_tailed=True, n_jobs=2)
+        parallel = ksnd2s(x1, x2, permutations=40, rng=7, n_jobs=2)
         assert parallel[1:] == kernel[1:]
 
     def test_size_and_sides_under_the_null(self):
-        # under H0 the two-tailed p-value rejects at the level 0.05 with the probability
-        # 0.04 (4 of the 100 attainable p-values at most 0.05 with 99 relabellings); the
-        # observed statistic falls on either side of the null about half of the time
+        # under H0 the two-tailed p-value formed from the two rejects at the level 0.05 with
+        # the probability 0.04 (4 of the 100 attainable p-values at most 0.05 with 99
+        # relabellings); the observed statistic falls on either side of the null about half
+        # of the time
         rng = np.random.default_rng(44)
         rejected = 0
         sides = {"lower": 0, "upper": 0}
         for _ in range(200):
             x1 = rng.normal(size=(100, 2))
             x2 = rng.normal(size=(100, 2))
-            _, p, tail = ksnd2s(x1, x2, permutations=99, rng=rng, two_tailed=True)
-            rejected += p <= 0.05
-            if tail is not None:
-                sides[tail] += 1
+            _, p_upper, p_lower = ksnd2s(x1, x2, permutations=99, rng=rng)
+            rejected += self._two_tailed(p_upper, p_lower) <= 0.05
+            if p_upper != p_lower:
+                sides["upper" if p_upper < p_lower else "lower"] += 1
         assert rejected <= 22
         assert 65 <= sides["lower"] <= 135
         assert 65 <= sides["upper"] <= 135
@@ -411,7 +403,7 @@ class TestKsnd2s:
         else:
             x1 = rng.normal(size=(n1, dims))
             x2 = rng.normal(size=(n2, dims)) + 0.2
-        statistic, _ = ksnd2s(x1, x2, permutations=5, rng=0)
+        statistic = ksnd2s(x1, x2, permutations=5, rng=0)[0]
         assert statistic == pytest.approx(reference_avgmaxdist(x1, x2), rel=1e-12)
 
     def test_the_size_of_a_block_does_not_change_the_result(self, monkeypatch):
@@ -427,14 +419,14 @@ class TestKsnd2s:
     def test_p_value_is_on_the_grid_of_its_count(self):
         rng = np.random.default_rng(23)
         x1, x2 = rng.normal(size=(100, 3)), rng.normal(size=(150, 3))
-        _, p = ksnd2s(x1, x2, permutations=40, rng=0)
+        _, p, _ = ksnd2s(x1, x2, permutations=40, rng=0)
         assert 1 / 41 <= p <= 1
         assert p * 41 == pytest.approx(round(p * 41))
 
     def test_zero_permutations_give_the_statistic_with_p_one(self):
         rng = np.random.default_rng(23)
         x1, x2 = rng.normal(size=(100, 3)), rng.normal(size=(150, 3)) + 0.3
-        statistic, p = ksnd2s(x1, x2, permutations=0)
+        statistic, p, _ = ksnd2s(x1, x2, permutations=0)
         assert statistic == ksnd2s(x1, x2, permutations=40, rng=0)[0]
         assert p == 1.0
 
@@ -455,7 +447,7 @@ class TestKsnd2s:
     def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(25)
         x = rng.integers(0, 5, size=(400, 3)).astype(float)
-        statistic, p = ksnd2s(x, x, permutations=20, rng=0)
+        statistic, p, _ = ksnd2s(x, x, permutations=20, rng=0)
         assert statistic == 0.0
         assert p == 1.0
 
@@ -470,9 +462,9 @@ class TestKsnd2s:
         x1, x2 = rng.normal(size=(60, dims)), rng.normal(size=(80, dims)) + 0.2
         if tie:
             x1, x2 = np.round(x1, 1), np.round(x2, 1)
-        statistic, p = ksnd2s(x1, x2, permutations=0)
+        res = ksnd2s(x1, x2, permutations=0)
         moved = [np.column_stack([np.exp(x[:, dim]) for dim in range(dims)]) for x in (x1, x2)]
-        assert ksnd2s(*moved, permutations=0) == (statistic, p)
+        assert ksnd2s(*moved, permutations=0) == res
 
     def test_a_decreasing_transformation_can_change_the_statistic(self):
         # an orthant is closed below the origin and open above it, so an origin lies in its own
@@ -493,9 +485,9 @@ class TestKsnd2s:
         rng = np.random.default_rng(1)
         x1, x2 = rng.normal(size=(60, dims)), rng.normal(size=(80, dims))
         x1[:, 0], x2[:, 0] = np.round(x1[:, 0], 1), np.round(x2[:, 0], 1)
-        statistic, _ = ksnd2s(x1, x2, permutations=0)
+        statistic = ksnd2s(x1, x2, permutations=0)[0]
         x1[:, 0], x2[:, 0] = -x1[:, 0], -x2[:, 0]
-        moved_statistic, _ = ksnd2s(x1, x2, permutations=0)
+        moved_statistic = ksnd2s(x1, x2, permutations=0)[0]
         assert round(moved_statistic * 2 * 60 * 80) != round(statistic * 2 * 60 * 80)
 
     @pytest.mark.parametrize("dims", [2, 3])
@@ -522,7 +514,7 @@ class TestKsnd2s:
         else:
             x1 = rng.normal(size=(n1, dims))
             x2 = rng.normal(size=(n2, dims)) + 0.2
-        statistic, _ = ksnd2s(x1, x2, permutations=0)
+        statistic = ksnd2s(x1, x2, permutations=0)[0]
         expected = (reference_maxdist(x1, x2) + reference_maxdist(x2, x1)) / 2
         assert statistic == pytest.approx(expected, rel=1e-12, abs=1e-12)
 
@@ -546,7 +538,7 @@ class TestKsnd2s:
             )
             expected = ks_2samp(x1, x2).statistic
             assert max(numerators[:, 0]) / (n1 * n2) == pytest.approx(expected, rel=1e-12)
-            statistic, _ = ksnd2s(first, second, permutations=0)
+            statistic = ksnd2s(first, second, permutations=0)[0]
             assert statistic <= expected + 1e-12
 
     def test_analytic_p_value_needs_two_dimensions(self):
@@ -555,7 +547,7 @@ class TestKsnd2s:
         with pytest.raises(ValueError, match="two dimensions"):
             ksnd2s(x1, x2, permutations=None)
         # the default count of relabellings runs in any number of dimensions
-        D, p = ksnd2s(x1, x2)
+        D, p, _ = ksnd2s(x1, x2)
         assert 0 <= D <= 1
         assert 1 / 201 <= p <= 1
 
@@ -609,7 +601,7 @@ class TestKernel3:
     def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(32)
         x = rng.integers(0, 5, size=(70, 3)).astype(float)
-        statistic, p = ksnd2s(x, x, permutations=20, rng=0)
+        statistic, p, _ = ksnd2s(x, x, permutations=20, rng=0)
         assert statistic == 0.0
         assert p == 1.0
 
@@ -642,7 +634,7 @@ class TestKernel3Routing:
         rng = np.random.default_rng(34)
         x1 = rng.integers(0, 4, size=(60, 3)).astype(float)
         x2 = rng.integers(0, 4, size=(80, 3)).astype(float) + 0.5
-        statistic, _ = ksnd2s(x1, x2, permutations=5, rng=0)
+        statistic = ksnd2s(x1, x2, permutations=5, rng=0)[0]
         for _ in range(5):
             a = x1[rng.permutation(60)], x2[rng.permutation(80)]
             assert ksnd2s(*a, permutations=5, rng=0)[0] == statistic
@@ -661,7 +653,7 @@ class TestKernel3Routing:
         large = rng.normal(size=(5000, 3)), rng.normal(size=(5000, 3))
         ksnd2s(*small, permutations=3, rng=0)
         assert calls == []
-        statistic, p = ksnd2s(*large, permutations=3, rng=0)
+        statistic, p, _ = ksnd2s(*large, permutations=3, rng=0)
         assert calls == [10_000]
         assert 0 <= statistic <= 1
         assert 1 / 4 <= p <= 1
@@ -744,7 +736,7 @@ class TestKernel4:
     def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(52)
         x = rng.integers(0, 5, size=(60, 4)).astype(float)
-        statistic, p = ksnd2s(x, x, permutations=20, rng=0, method="kernel")
+        statistic, p, _ = ksnd2s(x, x, permutations=20, rng=0, method="kernel")
         assert statistic == 0.0
         assert p == 1.0
 
@@ -775,7 +767,7 @@ class TestKernel4Routing:
         rng = np.random.default_rng(54)
         x1 = rng.integers(0, 4, size=(50, 4)).astype(float)
         x2 = rng.integers(0, 4, size=(70, 4)).astype(float) + 0.5
-        statistic, _ = ksnd2s(x1, x2, permutations=5, rng=0, method="kernel")
+        statistic = ksnd2s(x1, x2, permutations=5, rng=0, method="kernel")[0]
         for _ in range(5):
             a = x1[rng.permutation(50)], x2[rng.permutation(70)]
             assert ksnd2s(*a, permutations=5, rng=0, method="kernel")[0] == statistic
@@ -828,8 +820,8 @@ class TestMethod:
         else:
             x1, x2 = sample(rng, 80), sample(rng, 100)
         x1, x2 = np.column_stack(x1), np.column_stack(x2)
-        d_k, p_k = ksnd2s(x1, x2, permutations=None, method="kernel")
-        d_m, p_m = ksnd2s(x1, x2, permutations=None, method="matmul")
+        d_k, p_k, _ = ksnd2s(x1, x2, permutations=None, method="kernel")
+        d_m, p_m, _ = ksnd2s(x1, x2, permutations=None, method="matmul")
         assert d_m == pytest.approx(d_k, rel=1e-12)
         assert p_m == pytest.approx(p_k, rel=1e-12)
         res_k = ksnd2s(x1, x2, permutations=40, rng=7, method="kernel")
@@ -845,7 +837,7 @@ class TestMethod:
             "avgmaxdist",
             lambda *args: pytest.fail("method='matmul' called avgmaxdist"),
         )
-        d, p = ksnd2s(x1, x2, permutations=10, rng=0, method="matmul")
+        d, p, _ = ksnd2s(x1, x2, permutations=10, rng=0, method="matmul")
         assert 0 <= d <= 1
         assert 1 / 11 <= p <= 1
 
@@ -1023,7 +1015,7 @@ class TestSplitLabels:
 
 class TestInputs:
     def test_lists_are_accepted(self):
-        d, _ = ksnd2s([[1, 1], [2, 2]], [[1, 1], [2, 2]], permutations=0)
+        d = ksnd2s([[1, 1], [2, 2]], [[1, 1], [2, 2]], permutations=0)[0]
         assert d == 0.0
 
     def test_ksnd2s_rejects_empty_non_finite_and_bad_permutations(self):
