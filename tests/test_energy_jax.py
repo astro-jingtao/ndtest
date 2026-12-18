@@ -553,16 +553,9 @@ class TestEnergyNullJax:
         assert got.p_three_moment == pytest.approx(expected.p_three_moment, rel=1e-3, abs=1e-4)
         assert got.skew == pytest.approx(expected.skew, rel=1e-2)
         if law == "quadratic":
-            # the device gives the eigenvalues only: the kurtosis comes from them, while
-            # numpy takes it from a float32 product of the whole matrix
-            assert got.kurtosis == pytest.approx(expected.kurtosis, rel=0.1)
             assert got.p_quadratic == pytest.approx(expected.p_quadratic, rel=1e-3, abs=1e-4)
             assert got.quadratic_exact is expected.quadratic_exact is True
             assert got.top_share == pytest.approx(expected.top_share, rel=1e-3)
-        else:
-            # under the three-moment law both backends take the kurtosis from a float32
-            # product of the whole matrix
-            assert got.kurtosis == pytest.approx(expected.kurtosis, rel=1e-2)
 
     @pytest.mark.parametrize("law", ["rank_one", "three_moment"])
     def test_batch_size_agrees_with_the_whole_matrix(self, energy_samples, law):

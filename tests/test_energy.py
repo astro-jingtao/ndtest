@@ -488,7 +488,6 @@ class TestEnergyNull:
         assert null.p == pytest.approx(float(chi2.sf(1 + np.sqrt(2) * null.z, 1)))
         assert null.law == "rank_one"
         assert null.skew is None
-        assert null.kurtosis is None
         assert null.p_three_moment is None
 
     def test_moments_match_the_permutation_null_and_the_law_tracks_its_p_value(self):
@@ -545,16 +544,14 @@ class TestEnergyNull:
         assert null.p == null.p_three_moment
         assert null.p == pytest.approx(float(chi2.sf(d_eff + np.sqrt(2 * d_eff) * null.z, d_eff)))
         # the spectral moments: S2 is the sum of squared entries of the
-        # centered matrix; S3 and S4 match the float64 eigenvalues of it
+        # centered matrix; S3 matches the float64 eigenvalues of it
         d = cdist(np.concatenate([x1, x2]), np.concatenate([x1, x2]))
         row = d.mean(axis=1)
         a = -(d - row[:, None] - row[None, :] + d.mean())
         lam = np.linalg.eigvalsh(a)
-        s2, s3, s4 = _spectrum_moments(a)
+        s2, s3 = _spectrum_moments(a)
         np.testing.assert_allclose(s2, np.sum(lam**2), rtol=1e-5)
         np.testing.assert_allclose(s3, np.sum(lam**3), rtol=1e-4)
-        np.testing.assert_allclose(s4, np.sum(lam**4), rtol=1e-4)
-        assert null.kurtosis == pytest.approx(12 * s4 / s2**2)
         # no spectrum yet: the quadratic-form fields stay empty
         assert null.p_quadratic is None
         assert null.quadratic_exact is None
@@ -647,7 +644,6 @@ class TestEnergyNull:
         assert ridge.law == "quadratic"
         assert ridge.top_share > 0.85
         assert 2.3 < ridge.skew <= np.sqrt(8) + 1e-6
-        assert 8 < ridge.kurtosis <= 12 + 1e-6
         assert ridge.d_eff == pytest.approx(8 / ridge.skew**2, rel=1e-6)
         assert ridge.d_eff < 1.5
         assert ridge.p == ridge.p_quadratic

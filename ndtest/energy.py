@@ -441,16 +441,15 @@ def _centered_distances(d: np.ndarray) -> np.ndarray:
     return -(d - row[:, None] - row[None, :] + d.mean())
 
 
-def _spectrum_moments(a: np.ndarray) -> tuple[float, float, float]:
-    """``(S2, S3, S4)``, the second, third and fourth power sums of the
-    eigenvalues of the symmetric matrix ``a``, from ``B = a a`` through one
-    float32 matmul: ``S2 = sum a_ij^2``, ``S3 = sum B_ij a_ij = tr a^3``,
-    ``S4 = sum B_ij^2 = tr a^4``. The float32 product rounds at about
-    ``n 2^-24`` relative (1e-6 at n = 10^4), far below what the skewness and
-    kurtosis it feeds resolve; float64 would cost twice the time."""
+def _spectrum_moments(a: np.ndarray) -> tuple[float, float]:
+    """``(S2, S3)``, the second and third power sums of the eigenvalues of the
+    symmetric matrix ``a``, from ``B = a a`` through one float32 matmul:
+    ``S2 = sum a_ij^2``, ``S3 = sum B_ij a_ij = tr a^3``. The float32 product
+    rounds at about ``n 2^-24`` relative (1e-6 at n = 10^4), far below what
+    the skewness it feeds resolves; float64 would cost twice the time."""
     a32 = np.asarray(a, dtype=np.float32)
     b = a32 @ a32
-    return float(np.sum(a * a)), float(np.einsum("ij,ij->", b, a32)), float(np.sum(b * b))
+    return float(np.sum(a * a)), float(np.einsum("ij,ij->", b, a32))
 
 
 def _law_skew(trace_cube: float, sq_sum: float) -> float:
@@ -747,8 +746,7 @@ class EnergyNull(NamedTuple):
     observed ``stat``, exact permutation ``mean`` and ``sd``, standardized
     ``z``, selected ``law`` and its ``p``, ``p_rank_one``, plus spectral
     fields populated as required by ``law`` (``p_three_moment``,
-    ``p_quadratic``, ``quadratic_exact``, ``skew``, ``kurtosis``,
-    ``top_share``, ``d_eff``)."""
+    ``p_quadratic``, ``quadratic_exact``, ``skew``, ``top_share``, ``d_eff``)."""
 
     stat: float
     mean: float
@@ -761,7 +759,6 @@ class EnergyNull(NamedTuple):
     p_quadratic: float | None = None
     quadratic_exact: bool | None = None
     skew: float | None = None
-    kurtosis: float | None = None
     top_share: float | None = None
     d_eff: float | None = None
 
@@ -769,8 +766,8 @@ class EnergyNull(NamedTuple):
 class _NullSums(NamedTuple):
     """The quantities that :func:`_assemble_energy_null` reads: the observed statistic, the
     trace, the sum of the squared entries and the sum of the squared diagonal of the
-    centered matrix, and what the law adds (the trace of its cube and the fourth power sum
-    for the three-moment law, the eigenvalues for the quadratic law)."""
+    centered matrix, and what the law adds (the trace of its cube for the three-moment law,
+    the eigenvalues for the quadratic law)."""
 
     stat: float
     trace: float
@@ -779,7 +776,6 @@ class _NullSums(NamedTuple):
     nx: int
     n: int
     trace_cube: float | None = None
-    fourth: float | None = None
     spectrum: np.ndarray | None = None
 
 
@@ -802,24 +798,17 @@ def _assemble_energy_null(
     }
     if law == "rank_one":
         return EnergyNull(p=out["p_rank_one"], **out), None
-    # the three-moment fields are filled under the quadratic law too, from the spectrum when
-    # the trace of the cube and the fourth power sum were not computed on their own (the
-    # device computes eigenvalues only, so under the three-moment law it gives no kurtosis)
+    # the skewness is filled under the quadratic law too, from the spectrum when the trace
+    # of the cube was not computed on its own
     trace_cube = (
         float(np.sum(np.asarray(sums.spectrum, dtype=np.float64) ** 3))
         if sums.trace_cube is None and sums.spectrum is not None
         else sums.trace_cube
     )
-    fourth = (
-        float(np.sum(np.asarray(sums.spectrum, dtype=np.float64) ** 4))
-        if sums.fourth is None and sums.spectrum is not None
-        else sums.fourth
-    )
     skew = _law_skew(trace_cube, sums.sq_sum)
     out.update(
         p_three_moment=_law_p_value("three_moment", z, sq_sum=sums.sq_sum, trace_cube=trace_cube),
         skew=skew,
-        kurtosis=None if fourth is None else 12.0 * fourth / sums.sq_sum**2,
         d_eff=8.0 / skew**2,
     )
     if law == "three_moment":
@@ -837,8 +826,8 @@ def _assemble_energy_null(
 
 def _energy_null_blocked_sums(
     z: np.ndarray, nx: int, law: str, batch_size: int
-) -> tuple[float, float, float, float, float | None, float | None]:
-    """Compute ``(stat, trace, sq_sum, diag_sq, trace_cube, fourth)`` by walking row slabs
+) -> tuple[float, float, float, float, float | None]:
+    """Compute ``(stat, trace, sq_sum, diag_sq, trace_cube)`` by walking row slabs
     of ``batch_size`` pooled points without holding the ``(N, N)`` distance matrix."""
     n = z.shape[0]
     ny = n - nx
@@ -861,7 +850,7 @@ def _energy_null_blocked_sums(
         d_ij = cdist(z[first:last], z)
         return -(d_ij - row_mean[first:last, None] - row_mean[None, :] + grand_mean)
 
-    trace = sq_sum = diag_sq = trace_cube = fourth = 0.0
+    trace = sq_sum = diag_sq = trace_cube = 0.0
     for idx_i, (i0, i1) in enumerate(slabs):
         a_ij = centered_slab(i0, i1)
         diag = np.diag(a_ij[:, i0:i1])
@@ -878,10 +867,9 @@ def _energy_null_blocked_sums(
                 b_block = a_i32 @ a_j32.T
                 weight = 1.0 if idx_j == idx_i else 2.0
                 trace_cube += weight * float(np.einsum("ij,ij->", b_block, a_i32[:, j0:j1]))
-                fourth += weight * float(np.sum(b_block * b_block))
     if law == "rank_one":
-        return stat, trace, sq_sum, diag_sq, None, None
-    return stat, trace, sq_sum, diag_sq, trace_cube, fourth
+        return stat, trace, sq_sum, diag_sq, None
+    return stat, trace, sq_sum, diag_sq, trace_cube
 
 
 def _energy_null_core(
@@ -910,11 +898,11 @@ def _energy_null_core(
         x2 = x2 * scale
     z_pts = np.concatenate([x1, x2])
     if batch_size is not None:
-        stat, trace, sq_sum, diag_sq, trace_cube, fourth = _energy_null_blocked_sums(
+        stat, trace, sq_sum, diag_sq, trace_cube = _energy_null_blocked_sums(
             z_pts, nx, law, batch_size
         )
         return _assemble_energy_null(
-            _NullSums(stat, trace, sq_sum, diag_sq, nx, n, trace_cube, fourth, None),
+            _NullSums(stat, trace, sq_sum, diag_sq, nx, n, trace_cube, None),
             law=law,
             work_cap=work_cap,
             inversion_bytes=inversion_bytes,
@@ -934,14 +922,14 @@ def _energy_null_core(
             work_cap=work_cap,
             inversion_bytes=inversion_bytes,
         )
-    s2, trace_cube, fourth = _spectrum_moments(centered)
+    s2, trace_cube = _spectrum_moments(centered)
     spectrum = (
         np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
         if law == "quadratic"
         else None
     )
     return _assemble_energy_null(
-        _NullSums(stat, trace, s2, diag_sq, nx, n, trace_cube, fourth, spectrum),
+        _NullSums(stat, trace, s2, diag_sq, nx, n, trace_cube, spectrum),
         law=law,
         work_cap=work_cap,
         inversion_bytes=inversion_bytes,
