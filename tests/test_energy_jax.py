@@ -143,14 +143,18 @@ class TestEnergyDistance:
 
     def test_skip_check_leaves_the_checks_to_the_caller(self, energy_samples):
         x1, x2 = energy_samples(shift=0.3)
+        clean = float(energy_distance_jax(x1, x2, skip_check=True))
         bad = x1.copy()
         bad[0, 0] = np.nan
         with pytest.raises(ValueError, match="NaN or Inf"):
             energy_distance_jax(bad, x2)
-        # unchecked, the NaN reaches the statistic and a wrong shape fails inside jax
+        # unchecked, the NaNs reach the kernel: whether the statistic comes out NaN or as a
+        # wrong number is XLA's (a fused maximum(NaN, 0) gives 0 on jax 0.10.2), never the
+        # clean value; a wrong shape fails inside jax
+        bad[:, 0] = np.nan
         got = energy_distance_jax(bad, x2, skip_check=True)
         assert got.dtype == jnp.float32
-        assert np.isnan(float(got))
+        assert np.isnan(float(got)) or not np.isclose(float(got), clean, rtol=1e-3)
         with pytest.raises(IndexError):
             energy_distance_jax(jnp.zeros(10), jnp.zeros(10), skip_check=True)
 
