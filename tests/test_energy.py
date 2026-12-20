@@ -1011,7 +1011,9 @@ class TestBudgets:
 
     def test_batch_size_agrees_with_the_whole_matrix_in_the_closed_form(self, energy_samples):
         # the power sums of the three-moment law come from float32 products on both paths,
-        # at their own rounding, so the p-values agree to about 1e-7 relative there
+        # at their own rounding, so the p-values agree to about 3e-8 relative on Linux and
+        # 2.3e-7 on Windows (the tail of the law amplifies the last bits of the sums): held
+        # to 1e-6
         x1, x2 = energy_samples(n_x=150, n_y=230, shift=0.3)
         for law in ("rank_one", "three_moment"):
             whole = energynd2s(x1, x2, permutations=None, law=law)
@@ -1019,12 +1021,12 @@ class TestBudgets:
             for batch_size in (1, 37, 128, 5000):
                 blocked = energynd2s(x1, x2, permutations=None, law=law, batch_size=batch_size)
                 assert blocked[0] == pytest.approx(whole[0], rel=1e-12)
-                assert blocked[1] == pytest.approx(whole[1], rel=1e-7)
+                assert blocked[1] == pytest.approx(whole[1], rel=1e-6)
                 null_blocked = energy_null(x1, x2, law=law, batch_size=batch_size)
                 assert null_blocked.stat == pytest.approx(null_whole.stat, rel=1e-12)
                 assert null_blocked.mean == pytest.approx(null_whole.mean, rel=1e-12)
                 assert null_blocked.sd == pytest.approx(null_whole.sd, rel=1e-7)
-                assert null_blocked.p == pytest.approx(null_whole.p, rel=1e-7)
+                assert null_blocked.p == pytest.approx(null_whole.p, rel=1e-6)
 
     def test_batch_size_refusals(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
