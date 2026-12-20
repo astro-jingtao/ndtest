@@ -84,6 +84,9 @@ def _as_jax_energy_samples(
         raise ValueError("both samples must be non-empty")
     if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(x2))):
         raise ValueError("Input contains NaN or Inf")
+    # the two samples are transferred apart: one transfer of their concatenation would save
+    # about 0.1 ms at 1,000 points on a Tesla V100, for a loop on host arrays, at the price of
+    # a (z, nx) form of the whole-sample kernels beside their (x1, x2)
     return _as_jax_float(x1), _as_jax_float(x2)
 
 
