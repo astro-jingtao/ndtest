@@ -113,7 +113,7 @@ def energy_distance_jax(x1: ArrayLike, x2: ArrayLike, *, skip_check: bool = Fals
         Skip the validation of the samples: the caller vouches for two-dimensional samples
         of the same number of features, neither empty, whose values are all finite. A sample
         that breaks one of these then gives a wrong statistic, a NaN, or an error of jax in
-        place of the `ValueError`.
+        place of the `ValueError`; which of the three comes out depends on the version of jax.
 
     Raises
     ------
@@ -452,7 +452,9 @@ def energy_null_jax(
         device, and with ``skip_check=True`` a device-resident sample reaches the kernel
         without that copy. The caller vouches for two-dimensional samples of the same
         number of features, neither empty, whose values are all finite; the check for
-        fewer than 4 pooled points and for a pooled sample without spread stays.
+        fewer than 4 pooled points and for a pooled sample without spread stays. A sample
+        that breaks one of these then gives a wrong null, a NaN, or an error of jax in
+        place of the `ValueError`; which of the three comes out depends on the version of jax.
 
     Returns
     -------
@@ -715,7 +717,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         without that copy. The caller vouches for two-dimensional samples of the same
         number of features, neither empty, whose values are all finite; a sample that breaks
         one of these then gives a wrong statistic, a NaN, or an error of jax in place of
-        the `ValueError`.
+        the `ValueError`, and which of the three comes out depends on the version of jax.
     scale : array_like, {'unit_variance'}, or None, optional
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
