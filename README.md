@@ -80,7 +80,7 @@ x2 = rng.normal(size=(800, 3)) + 0.1
 statistic, p_upper, p_lower = energynd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-It takes the options of `energynd2s` but `rng` (replaced by `seed`), `block_bytes`, `chunk_n_jobs` and `chunk_backend`, and adds `chunk_block_bytes`, the budget of one block of relabelling orders of its chunked mode. `energy_distance_jax` is the statistic on the device and `energy_null_jax` the closed-form null, returning the same `EnergyNull` as `energy_null`. CPU and GPU timings for the whole-sample, chunked, blocked (`batch_size`) and closed-form modes are in [docs/performance.md](docs/performance.md#2-energy-test).
+It takes the options of `energynd2s` but `rng` (replaced by `seed`), `block_bytes`, `chunk_n_jobs` and `chunk_backend`, and adds `chunk_block_bytes`, the budget of one block of relabelling orders of its chunked mode. `energy_distance_jax` is the statistic on the device and `energy_null_jax` the closed-form null, returning the same `EnergyNull` as `energy_null`. The tests take the samples as they are and are right within the range of float32; `normalize(x1, x2)` centres and scales two samples into that range for samples in units it cannot hold, and returns the scale to undo on the statistic. CPU and GPU timings for the whole-sample, chunked, blocked (`batch_size`) and closed-form modes are in [docs/performance.md](docs/performance.md#2-energy-test).
 
 ## The options side by side
 

@@ -1,6 +1,7 @@
 """Tests of the energy test on a jax device."""
 
 import inspect
+import math
 import os
 import subprocess
 import sys
@@ -38,6 +39,7 @@ from ndtest.energy_jax import (
     energy_distance_jax,
     energy_null_jax,
     energynd2s_jax,
+    normalize,
 )
 from ndtest.permutation_jax import _key_argument, _permutation_rows
 
@@ -220,6 +222,69 @@ class TestFloat64Route:
         )
         assert run.returncode == 0, run.stderr
         assert "ok" in run.stdout
+
+
+class TestNormalize:
+    """`normalize`: two samples centred and scaled into float32 for the device, and the scale
+    that undoes it."""
+
+    def test_centres_and_scales_by_a_power_of_two(self, energy_samples):
+        x1, x2 = energy_samples(shift=0.3)
+        a, b, scale = normalize(x1, x2)
+        assert a.dtype == b.dtype == np.float32
+        assert a.shape == x1.shape
+        assert b.shape == x2.shape
+        assert scale > 0
+        assert scale == 2.0 ** round(math.log2(scale))
+        pooled = np.concatenate([a, b]).astype(np.float64)
+        assert np.abs(pooled.mean(axis=0)).max() < 1e-6
+        assert 0.5 < np.abs(pooled).max() <= 1
+
+    def test_the_statistic_of_the_device_times_the_scale_is_the_statistic(self, energy_samples):
+        x1, x2 = energy_samples(shift=0.3)
+        a, b, scale = normalize(x1, x2)
+        assert float(energy_distance_jax(a, b)) * scale == pytest.approx(
+            energy_distance(x1, x2), rel=RTOL_JAX
+        )
+        # the samples of float32 that normalize returns reach the kernels unchanged
+        assert energynd2s_jax(a, b, permutations=0, skip_check=True)[0] * scale == pytest.approx(
+            energy_distance(x1, x2), rel=RTOL_JAX
+        )
+
+    def test_brings_samples_float32_cannot_hold_into_its_range(self):
+        # 3.1e21 cm in one coordinate overflow the squared distances of float32, a spread of
+        # 40 minutes at a Julian day of 2.46 million lies below the float32 spacing of the
+        # offset, and int64 milliseconds wrap in the int32 of the cast: the device gives NaN
+        # and 0 for the first two as they are, and the statistic of the normalized samples
+        # times the scale is the numpy one
+        rng = np.random.default_rng(0)
+        centimetres = (rng.normal(size=(200, 3)), rng.normal(size=(200, 3)) * 3.086e21)
+        days = (
+            2.46e6 + rng.normal(0, 40 / 1440, size=(30, 1)),
+            2.46e6 + 30 / 1440 + rng.normal(0, 40 / 1440, size=(30, 1)),
+        )
+        milliseconds = (
+            (1.7e12 + rng.normal(0, 1e5, size=(200, 1))).astype(np.int64),
+            (1.7e12 + 5e4 + rng.normal(0, 1e5, size=(200, 1))).astype(np.int64),
+        )
+        assert not np.isfinite(float(energy_distance_jax(*centimetres)))
+        assert float(energy_distance_jax(*days)) == 0.0
+        for x1, x2 in (centimetres, days, milliseconds):
+            a, b, scale = normalize(x1, x2)
+            assert float(energy_distance_jax(a, b)) * scale == pytest.approx(
+                energy_distance(x1, x2), rel=1e-5
+            )
+
+    def test_validation(self):
+        for bad in (
+            (np.zeros(3), np.zeros((3, 2))),
+            (np.zeros((3, 2)), np.zeros((3, 3))),
+            (np.zeros((0, 2)), np.zeros((3, 2))),
+            (np.array([[np.nan, 0.0]]), np.zeros((3, 2))),
+        ):
+            with pytest.raises(ValueError, match=r"2D|feature shape|non-empty|NaN|no spread"):
+                normalize(*bad)
+        assert normalize(np.zeros((3, 2)), np.ones((3, 2)) * 2.0)[2] == 1.0
 
 
 class TestEnergyTestJax:

@@ -3,12 +3,14 @@
 :func:`energynd2s_jax` is the test of :func:`ndtest.energy.energynd2s` on a device, with
 its permutation p-value, its closed-form p-value and its chunked estimation;
 :func:`energy_distance_jax` is its statistic. Both compute in float32 unless jax's 64-bit
-mode is on and the inputs are float64.
+mode is on and the inputs are float64; :func:`normalize` centres and scales a pair of samples
+into that dtype for samples whose units float32 cannot hold.
 """
 
 from __future__ import annotations
 
 from functools import partial
+import math
 
 import jax
 import jax.numpy as jnp
@@ -20,6 +22,7 @@ from ndtest.energy import (
     _QF_WORK,
     DEFAULT_NULL_LAW,
     EnergyNull,
+    _as_energy_samples,
     _assemble_energy_null,
     _check_law,
     _check_layout,
@@ -37,7 +40,80 @@ from ndtest.permutation import (
 )
 from ndtest.permutation_jax import _is_cpu, _key_argument, _permutation_rows, _xla_relabel_rows
 
-__all__ = ["energy_distance_jax", "energy_null_jax", "energynd2s_jax"]
+__all__ = ["energy_distance_jax", "energy_null_jax", "energynd2s_jax", "normalize"]
+
+
+def normalize(x1: ArrayLike, x2: ArrayLike) -> tuple[np.ndarray, np.ndarray, float]:
+    """Two samples centred and scaled for the float32 of a jax device, and the scale to undo.
+
+    The tests on a jax device compute in float32 unless jax's 64-bit mode is on, and cast the
+    samples as they are: a sample whose squared distances overflow float32 (above about
+    1.8e19 per distance) gives an inf or a NaN, and a sample whose spread lies below the
+    float32 spacing of its offset (0.25 days at a Julian day of 2.46 million) collapses to a
+    few values. The test
+    is right within the range of its dtype, as any float32 computation is, and the caller
+    holds the units. This function prepares a pair of samples for it: the energy distance is
+    the same under a common translation of the two samples and scales under a common
+    scaling, so the pooled mean of every feature is subtracted and every coordinate is
+    divided by a power of two that brings the largest absolute coordinate to 1 at most; the
+    samples are then float32. Returns ``(x1, x2, scale)`` with float32 arrays of the shapes
+    given, and the energy distance of the samples given equal to ``scale * energy_distance_jax(x1, x2)``
+    up to the rounding of float32; the scaling by a power of two rounds nothing.
+
+    Parameters
+    ----------
+    x1, x2 : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``, checked as
+        :func:`ndtest.energy.energynd2s` checks them.
+
+    Returns
+    -------
+    x1, x2 : numpy.ndarray, float32
+        The samples centred on their pooled mean and scaled, of the shapes given.
+    scale : float
+        The positive power of two that the coordinates were divided by.
+
+    Raises
+    ------
+    ValueError
+        If a sample is not two-dimensional, the numbers of features differ, a sample is empty
+        or holds a value that is not finite, or every coordinate of the pooled sample equals
+        its mean, a sample without spread, which has no scale.
+
+    Examples
+    --------
+    Two samples in centimetres, 3.1e21 apart in one coordinate, overflow float32:
+
+    >>> cm = 3.086e21
+    >>> x1 = np.array([[0.0, 0.0], [1.0, 1.0]])
+    >>> x2 = np.array([[cm, 2.0], [cm, 3.0]]) + 1.0
+    >>> energy_distance_jax(x1, x2)
+    Array(inf, dtype=float32)
+    >>> a, b, scale = normalize(x1, x2)
+    >>> scale, a.dtype
+    (2.3611832414348226e+21, dtype('float32'))
+    >>> float(energy_distance_jax(a, b)) * scale
+    6.171999767626449e+21
+    >>> energy_distance(x1, x2)
+    6.172e+21
+
+    See Also
+    --------
+    ndtest.energy_jax.energynd2s_jax : the test on a jax device.
+    ndtest.energy.energy_distance : the statistic with numpy, in float64.
+    """
+    x1, x2 = _as_energy_samples(x1, x2)
+    pooled = np.concatenate([x1, x2], axis=0)
+    centre = pooled.mean(axis=0)
+    largest = np.abs(pooled - centre).max()
+    if largest == 0:
+        raise ValueError("the pooled sample has no spread: there is no scale to bring it to 1")
+    scale = float(2.0 ** math.ceil(math.log2(largest)))
+    return (
+        ((x1 - centre) / scale).astype(np.float32),
+        ((x2 - centre) / scale).astype(np.float32),
+        scale,
+    )
 
 
 def _exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
@@ -103,6 +179,12 @@ def energy_distance_jax(x1: ArrayLike, x2: ArrayLike, *, skip_check: bool = Fals
     host, so a sample that already lies on the device is copied back for it; with
     ``skip_check=True`` the samples reach the kernel as they are and a device-resident
     sample makes the call one dispatch.
+
+    The samples are cast to float32 as they are, unless jax's 64-bit mode is on and they are
+    float64, so the statistic is right within the range of float32: a sample whose squared
+    distances overflow it or whose spread lies below its spacing at the offset of the sample
+    gives an inf, a NaN or a wrong value, and the caller holds the units. :func:`normalize`
+    centres and scales a pair of samples into the range and gives the scale that undoes it.
 
     Parameters
     ----------
@@ -437,7 +519,12 @@ def energy_null_jax(
 ) -> EnergyNull:
     """Closed-form permutation null of the energy distance between ``x1`` and ``x2``, on a
     jax device: :func:`ndtest.energy.energy_null` with the pooled distance matrix and the
-    sums of its centered form computed on the device, in its working dtype.
+    sums of its centered form computed on the device, in its working dtype, float32 unless
+    jax's 64-bit mode is on and the samples are float64: a sample outside the range of
+    float32 (squared distances overflowing it, or a spread below its spacing at the offset
+    of the sample) gives a wrong null, and the caller holds the units; :func:`normalize`
+    centres and scales a pair of samples into the range, and the statistic it returns is in
+    the units of the samples given to it.
 
     Parameters
     ----------
@@ -696,7 +783,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     ranks of random keys that `jax.random` draws for `seed`, so the same seed does not give the
     p-values of the CPU test. With ``permutations=None`` no relabelling is drawn and the
     p-values are those of the closed-form null under ``law``. The whole pooled distance matrix
-    is held on the device unless `batch_size` is given, and never in the chunked mode.
+    is held on the device unless `batch_size` is given, and never in the chunked mode. The
+    samples are cast to float32 as they are, unless jax's 64-bit mode is on and they are
+    float64, so the test is right within the range of float32: a sample whose squared
+    distances overflow it or whose spread lies below its spacing at the offset of the sample
+    gives a wrong statistic or a NaN, and the caller holds the units; :func:`normalize`
+    centres and scales a pair of samples into the range and gives the scale that undoes it
+    on the statistic.
 
     Parameters
     ----------
