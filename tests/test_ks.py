@@ -24,6 +24,7 @@ from ndtest.ks import (
     _kernel1_numerators,
     _kernel3_numerators,
     _kernel4_numerators,
+    _label_rows,
     _plan3,
     _plan4,
     _product_numerators,
@@ -694,6 +695,16 @@ class TestKernel3:
         expected = np.asarray(_product_numerators(ranks, labels.T, n1, n_jobs=1, backend=None))
         got = _kernel3_numerators(_plan3(ranks), labels, n1, n_jobs=1, backend=None)
         assert np.array_equal(got, expected)
+        # the rows one at a time, from the same seed: the same numbers, in jobs or not
+        plan = _plan3(ranks)
+        rows = _label_rows(n1, n2, 30, 5)
+        assert np.array_equal(_kernel3_numerators(plan, rows, n1, n_jobs=1, backend=None), expected)
+        assert np.array_equal(
+            _kernel3_numerators(
+                plan, _label_rows(n1, n2, 30, 5), n1, n_jobs=3, backend="threading"
+            ),
+            expected,
+        )
 
     @pytest.mark.parametrize(
         "kind", ["identical tied", "one coordinate tied", "two coordinates tied", "a line"]
@@ -781,6 +792,22 @@ class TestKernel3Routing:
         ksnd2s(np.zeros((10_000, 2)), np.zeros((10_000, 2)) + 1.0, permutations=3, rng=0)
         ksnd2s(np.zeros((10_000, 4)), np.zeros((10_000, 4)) + 1.0, permutations=3, rng=0)
         assert calls == [10_000]
+
+    def test_the_kernel_route_holds_no_labels_of_the_whole_count(self, monkeypatch):
+        # the labels reach the kernel of three dimensions one row at a time, drawn as the
+        # jobs reach them, as the two-dimensional kernel draws its relabellings
+        monkeypatch.setattr(ndtest.ks, "_KERNEL3_POINTS", 2)
+        monkeypatch.setattr(
+            ndtest.ks,
+            "_split_labels",
+            lambda *args: pytest.fail("the kernel route built the labels of all the splits"),
+        )
+        rng = np.random.default_rng(37)
+        x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
+        expected = ksnd2s(x1, x2, permutations=5, rng=0)
+        assert expected[0] == ksnd2s(x1, x2, permutations=0)[0]
+        assert ksnd2s(x1, x2, permutations=5, rng=0) == expected
+        assert ksnd2s(x1, x2, permutations=5, rng=0, n_jobs=2) == expected
 
     def test_zero_jobs_are_refused(self, monkeypatch):
         monkeypatch.setattr(ndtest.ks, "_KERNEL3_POINTS", 2)
@@ -1146,6 +1173,17 @@ class TestBlockBudget:
 
 
 class TestSplitLabels:
+    def test_the_rows_of_the_generator_are_those_of_the_array(self):
+        # `_label_rows` yields the rows of `_split_labels` one at a time, as int32, in the
+        # same order from the same seed, for the kernels of three and four dimensions
+        array = _split_labels(30, 40, 25, 9)
+        rows = list(_label_rows(30, 40, 25, 9))
+        assert [row.dtype for row in rows] == [np.int32] * 26
+        assert np.array_equal(np.asarray(rows), array.astype(np.int32))
+        observed = list(_label_rows(30, 40, 0, None))
+        assert len(observed) == 1
+        assert np.array_equal(observed[0], array[0].astype(np.int32))
+
     def test_a_relabelling_is_the_first_n1_entries_of_one_permutation(self):
         labels = _split_labels(3, 5, 4, 7)
         rng = np.random.default_rng(7)

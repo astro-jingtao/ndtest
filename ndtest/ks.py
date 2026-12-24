@@ -13,6 +13,7 @@ decide.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
 from joblib import Parallel, delayed, effective_n_jobs
@@ -280,7 +281,9 @@ def _permutation_counts(  # noqa: PLR0913 - the options are those of the test
     """The statistic of the observed split and the numbers of relabellings whose statistic is
     at least and at most it, as whole numbers over n1 n2, over `permutations` relabellings
     (0 gives the statistic alone, with counts of 0). The two-dimensional kernel route draws its
-    relabellings one at a time; every other route holds the labels of all the splits at once."""
+    relabellings one at a time, and the kernels of three and four dimensions take the labels of their
+    splits one row at a time; the one-dimensional kernel and the matrix-product route hold the
+    labels of all the splits at once."""
     n1, n2 = len(x1), len(x2)
     dims = x1.shape[1]
     if dims == 2 and route == "kernel":
@@ -297,18 +300,19 @@ def _permutation_counts(  # noqa: PLR0913 - the options are those of the test
         labels = _sorted_labels(pooled.place, n1, permutations, rng)
         numerators = _kernel1_numerators(pooled.ranks, labels, n1, n_jobs=n_jobs, backend=backend)
     else:
-        labels = _split_labels(n1, n2, permutations, rng)
         ranks = _ranks(x1, x2)
         if route == "kernel":
+            rows = _label_rows(n1, n2, permutations, rng)
             if dims == 3:
                 numerators = _kernel3_numerators(
-                    _plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend
+                    _plan3(ranks), rows, n1, n_jobs=n_jobs, backend=backend
                 )
             else:
                 numerators = _kernel4_numerators(
-                    _plan4(ranks), labels, n1, n_jobs=n_jobs, backend=backend
+                    _plan4(ranks), rows, n1, n_jobs=n_jobs, backend=backend
                 )
         else:
+            labels = _split_labels(n1, n2, permutations, rng)
             numerators = np.asarray(
                 _product_numerators(
                     ranks,
@@ -714,12 +718,13 @@ def _split_labels(
 ) -> np.ndarray:
     """Row 0 is the observed split of the pooled sample, 1 for its first n1 points; the
     next `permutations` rows are random relabellings with n1 ones each: shape
-    (1 + permutations, n1 + n2).
+    (1 + permutations, n1 + n2), the layout the matrix-product route multiplies with.
 
     A relabelling is one row of `_relabellings`, whose first n1 entries name the pooled
     points of the first sample, counted from the first point of the first sample given;
-    the two-dimensional kernel route draws its relabellings from the same function, in the
-    same order.
+    `_label_rows` yields the same rows one at a time for the kernels of three and four
+    dimensions, and the two-dimensional kernel route draws its relabellings from the same
+    function, in the same order.
     """
     observed = np.zeros((1, n1 + n2), dtype=np.int64)
     observed[0, :n1] = 1
@@ -729,6 +734,32 @@ def _split_labels(
     masks = np.zeros((permutations, n1 + n2), dtype=np.int64)
     masks[np.arange(permutations)[:, None], relabellings[:, :n1]] = 1
     return np.concatenate([observed, masks])
+
+
+def _label_rows(
+    n1: int, n2: int, permutations: int | None, rng: np.random.Generator | int | None
+) -> Iterator[np.ndarray]:
+    """The rows of `_split_labels` one at a time, as int32 arrays, so that the jobs of the
+    kernels of three and four dimensions never hold the labels of the whole count: the
+    observed split first, then every relabelling drawn from `rng` as it is reached, in the
+    order of the whole block."""
+    n = n1 + n2
+    observed = np.zeros(n, dtype=np.int32)
+    observed[:n1] = 1
+    yield observed
+    rng = np.random.default_rng(rng)
+    for _ in range(permutations or 0):
+        row = np.zeros(n, dtype=np.int32)
+        row[_relabellings(n, 1, rng)[0][:n1]] = 1
+        yield row
+
+
+def _int32_rows(labels: np.ndarray | Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+    """The rows of `labels` as int32 arrays: a 2-D array is converted once, an iterable of rows
+    (`_label_rows`) yields them one at a time."""
+    if isinstance(labels, np.ndarray):
+        return iter(np.asarray(labels, dtype=np.int32))
+    return (np.asarray(row, dtype=np.int32) for row in labels)
 
 
 class _Plan3(NamedTuple):
@@ -847,16 +878,16 @@ def _kernel3_numerators(
     plan: _Plan3, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
 ) -> np.ndarray:
     """The statistic of every split in `labels` as two whole numbers over n1 n2, an array of
-    shape (2, splits). Every split is one evaluation of the plan; with more than one job the
-    jobs share the plan, which they only read."""
+    shape (2, splits). `labels` is an array of the rows or an iterable that yields them one
+    at a time (`_label_rows`). Every split is one evaluation of the plan; with more than one
+    job the jobs share the plan, which they only read."""
     if n_jobs == 0:
         raise ValueError("n_jobs must be a non-zero integer")
-    labels = np.asarray(labels, dtype=np.int32)
+    rows = _int32_rows(labels)
     if n_jobs == 1:
-        rows = range(len(labels))
-        return np.asarray([_eval3(plan, labels[row], n1) for row in rows], dtype=np.int64).T
+        return np.asarray([_eval3(plan, row, n1) for row in rows], dtype=np.int64).T
     with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
-        parts = parallel(delayed(_eval3)(plan, labels[row], n1) for row in range(len(labels)))
+        parts = parallel(delayed(_eval3)(plan, row, n1) for row in rows)
     return np.asarray(parts, dtype=np.int64).T
 
 
@@ -1109,13 +1140,13 @@ def _eval4(plan: _Plan4, lab: np.ndarray, n1: int) -> tuple[int, int]:
 def _kernel4_numerators(
     plan: _Plan4, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
 ) -> np.ndarray:
-    """The statistic of every 4-D split in `labels` as two whole numbers over n1 n2."""
+    """The statistic of every 4-D split in `labels` as two whole numbers over n1 n2, from an
+    array of rows or an iterable that yields them one at a time (`_label_rows`)."""
     if n_jobs == 0:
         raise ValueError("n_jobs must be a non-zero integer")
-    labels = np.asarray(labels, dtype=np.int32)
+    rows = _int32_rows(labels)
     if n_jobs == 1:
-        rows = range(len(labels))
-        return np.asarray([_eval4(plan, labels[row], n1) for row in rows], dtype=np.int64).T
+        return np.asarray([_eval4(plan, row, n1) for row in rows], dtype=np.int64).T
     with Parallel(n_jobs=n_jobs, backend=backend) as parallel:
-        parts = parallel(delayed(_eval4)(plan, labels[row], n1) for row in range(len(labels)))
+        parts = parallel(delayed(_eval4)(plan, row, n1) for row in rows)
     return np.asarray(parts, dtype=np.int64).T
