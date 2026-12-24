@@ -112,8 +112,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
 
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
     both samples in each orthant are compared: the statistic is the largest absolute difference
-    between the two fractions, averaged over the two samples as origins, and small p-values mean
-    that the two samples are significantly different. A linear Fortran kernel handles one
+    between the two fractions, averaged over the two samples as origins, and a small `p_upper`
+    means that the two samples are significantly different. A linear Fortran kernel handles one
     dimension and sub-quadratic kernels two (`n log n`), three (`n log^2 n`) and four
     (`n log^3 n`) dimensions; everywhere else, and in three or four dimensions below their
     crossover size when relabellings are asked, every pooled
