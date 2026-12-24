@@ -39,7 +39,7 @@ from ndtest.energy_jax import (
     energy_null_jax,
     energynd2s_jax,
 )
-from ndtest.permutation_jax import _permutation_rows
+from ndtest.permutation_jax import _key_argument, _permutation_rows
 
 # float32 roundoff of the device: the energy distance is a small difference of large sums
 RTOL_JAX = 1e-3
@@ -263,6 +263,29 @@ class TestEnergyTestJax:
         host = np.asarray(_energy_test_jax_kernel(a, b, masks, None))
         fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, 7, 25, None))
         assert np.array_equal(fused, host)
+
+    def test_the_drawn_kernels_take_a_seed_from_2_31_on(self, energy_samples, monkeypatch):
+        # the kernels that draw inside their jitted call build the key there, where a Python
+        # int is traced as int32 and overflows from 2^31 on, below the `2^32 - 1` the tests
+        # accept: the entry points hand the seed over as a uint32 array or an eager key
+        x1, x2 = energy_samples(n_x=40, n_y=50, shift=0.3)
+        a, b = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
+        monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda array: False)
+        for seed in (2**31, 2**32 - 2):
+            masks = _relabelling_masks(90, 40, 25, jax.random.PRNGKey(seed))
+            host = np.asarray(_energy_test_jax_kernel(a, b, masks, None))
+            fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, _key_argument(seed), 25, None))
+            assert np.array_equal(fused, host)
+            expected = (float(host[0]), (1 + host[1]) / 26, (1 + host[2]) / 26)
+            assert energynd2s_jax(x1, x2, permutations=25, seed=seed) == expected
+            # the chunked mode builds its keys eagerly from the seed, block by block
+            first = energynd2s_jax(x1, x2, permutations=6, seed=seed, chunk_size=20, chunk_iter=2)
+            again = energynd2s_jax(x1, x2, permutations=6, seed=seed, chunk_size=20, chunk_iter=2)
+            other = energynd2s_jax(
+                x1, x2, permutations=6, seed=seed ^ 1, chunk_size=20, chunk_iter=2
+            )
+            assert first == again
+            assert first[0] != other[0]
 
     def test_the_device_decides_where_the_relabelings_are_drawn(self, energy_samples, monkeypatch):
         x1, x2 = energy_samples(n_x=40, n_y=50, shift=0.3)

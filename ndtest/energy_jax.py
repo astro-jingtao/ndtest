@@ -35,7 +35,7 @@ from ndtest.permutation import (
     _check_optional_nonnegative_int,
     _fresh_seed,
 )
-from ndtest.permutation_jax import _is_cpu, _permutation_rows, _xla_relabel_rows
+from ndtest.permutation_jax import _is_cpu, _key_argument, _permutation_rows, _xla_relabel_rows
 
 __all__ = ["energy_distance_jax", "energy_null_jax", "energynd2s_jax"]
 
@@ -842,7 +842,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         masks = _relabelling_masks(n, x1.shape[0], permutations, key)
         out = _energy_test_jax_kernel(x1, x2, masks.astype(x1.dtype), batch_size)
     elif permutations:
-        out = _energy_test_jax_kernel_drawn(x1, x2, seed, permutations, batch_size)
+        out = _energy_test_jax_kernel_drawn(x1, x2, _key_argument(seed), permutations, batch_size)
     else:
         out = _energy_test_jax_kernel(x1, x2, jnp.zeros((0, n), x1.dtype), batch_size)
     # one transfer of the whole output: each scalar read on its own is a dispatch

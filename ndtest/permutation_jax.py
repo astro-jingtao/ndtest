@@ -20,6 +20,13 @@ def _is_cpu(array: jax.Array) -> bool:
     return next(iter(array.devices())).platform == "cpu"
 
 
+def _key_argument(seed: int) -> jax.Array:
+    """The seed as the uint32 array that a jitted kernel takes and builds its key from: a
+    Python int is traced as int32 and overflows from 2^31 on, below the `2^32 - 1` the tests
+    accept, while the key of `jax.random` is uint32."""
+    return jnp.asarray(seed, dtype=jnp.uint32)
+
+
 def _permutation_rows(key: jax.Array, draws: int, size: int, first: int = 0) -> jax.Array:
     """Rows ``first`` to ``first + draws - 1`` of the relabellings of a key on a CPU device, an
     array of shape `(draws, size)`: row ``p`` is a random permutation of `size` elements, the

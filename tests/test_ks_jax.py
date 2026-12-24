@@ -13,7 +13,7 @@ from ndtest.energy_jax import energynd2s_jax
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
 from ndtest.ks_jax import _INDICATOR_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
-from ndtest.permutation_jax import _permutation_rows
+from ndtest.permutation_jax import _key_argument, _permutation_rows
 
 
 def sample(rng, n, dims, center=0.0, tie=False):
@@ -188,6 +188,32 @@ class TestPValue:
         host = np.asarray(ndtest.ks_jax._numerators(ranks, labels, n1, block))
         fused = np.asarray(ndtest.ks_jax._drawn_numerators(ranks, 5, n1, 30, block))
         assert np.array_equal(fused, host)
+
+    def test_the_drawn_kernel_takes_a_seed_from_2_31_on(self, monkeypatch):
+        # the kernel builds its key inside the jitted call, where a Python int is traced as
+        # int32 and overflows from 2^31 on, below the `2^32 - 1` the tests accept: the entry
+        # point hands the seed over as a uint32 array, and the numerators are those of the
+        # host-drawn labels of the same key
+        rng = np.random.default_rng(26)
+        x1, x2 = sample(rng, 60, 3), sample(rng, 80, 3, center=0.2)
+        n1, n2 = len(x1), len(x2)
+        ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
+        block = _jax_block_rows(n1 + n2, 3, 21)
+        monkeypatch.setattr(ndtest.ks_jax, "_is_cpu", lambda key: False)
+        for seed in (2**31, 2**32 - 2):
+            key = jax.random.PRNGKey(seed)
+            labels = jnp.asarray(
+                ndtest.ks_jax._split_labels(n1, n1 + n2, 20, key).T, dtype=jnp.float32
+            )
+            host = np.asarray(ndtest.ks_jax._numerators(ranks, labels, n1, block))
+            total = host[0] + host[1]
+            p_upper = (1 + np.sum(total[1:] >= total[0])) / 21
+            p_lower = (1 + np.sum(total[1:] <= total[0])) / 21
+            assert ksnd2s_jax(x1, x2, permutations=20, seed=seed)[1:] == (p_upper, p_lower)
+            fused = np.asarray(
+                ndtest.ks_jax._drawn_numerators(ranks, _key_argument(seed), n1, 20, block)
+            )
+            assert np.array_equal(fused, host)
 
     def test_the_device_decides_where_the_relabelings_are_drawn(self, monkeypatch):
         rng = np.random.default_rng(25)

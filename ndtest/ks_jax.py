@@ -21,7 +21,7 @@ from ndtest.permutation import (
     _check_positive_int,
     _fresh_seed,
 )
-from ndtest.permutation_jax import _is_cpu, _permutation_rows, _xla_relabel_rows
+from ndtest.permutation_jax import _is_cpu, _key_argument, _permutation_rows, _xla_relabel_rows
 
 __all__ = ["ksnd2s_jax"]
 
@@ -151,7 +151,7 @@ def ksnd2s_jax(
             labels = jnp.asarray(_split_labels(n1, n1 + n2, permutations, key).T, dtype=jnp.float32)
             numerators = _numerators(ranks, labels, n1, block)
         else:
-            numerators = _drawn_numerators(ranks, seed, n1, permutations, block)
+            numerators = _drawn_numerators(ranks, _key_argument(seed), n1, permutations, block)
     else:
         observed = jnp.asarray((np.arange(n1 + n2) < n1)[:, None], dtype=jnp.float32)
         numerators = _numerators(ranks, observed, n1, block)
@@ -199,7 +199,8 @@ def _drawn_numerators(
     ranks: jax.Array, seed: jax.Array, n1: int, permutations: int, block: int
 ) -> jax.Array:
     """The numerators of :func:`_numerators_of_labels` for the observed split and
-    `permutations` relabellings drawn inside the call, from the key of `seed` through
+    `permutations` relabellings drawn inside the call, from the key of `seed` (the uint32
+    array of :func:`ndtest.permutation_jax._key_argument`) through
     :func:`ndtest.permutation_jax._xla_relabel_rows`: on a device where every eager operation
     costs a host dispatch, the draw and the counts are one dispatch, and the key is built on
     the device from the seed. The rows are those of the CPU device from the same seed."""

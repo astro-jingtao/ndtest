@@ -6,7 +6,7 @@ import pytest
 jax = pytest.importorskip("jax")
 import jax.numpy as jnp
 
-from ndtest.permutation_jax import _permutation_rows, _xla_relabel_rows
+from ndtest.permutation_jax import _key_argument, _permutation_rows, _xla_relabel_rows
 
 
 class TestPermutationRows:
@@ -56,3 +56,18 @@ class TestPermutationRows:
         # a traced `first` changes no shape: the same compiled call serves every block
         later = drawn(key, 15, 300, jnp.asarray(25))
         assert np.array_equal(np.asarray(later), whole[25:40])
+
+
+class TestKeyArgument:
+    """The seed as the kernels that draw inside a jitted call take it."""
+
+    def test_a_seed_from_2_31_on_builds_its_key_inside_a_jitted_call(self):
+        # a Python int is traced as int32 and overflows from 2^31 on, below the `2^32 - 1`
+        # the tests accept; the uint32 array gives the key of the eager call at every seed
+        build = jax.jit(jax.random.PRNGKey)
+        for seed in (0, 2**31 - 1, 2**31, 2**32 - 2):
+            argument = _key_argument(seed)
+            assert argument.dtype == jnp.uint32
+            assert np.array_equal(np.asarray(build(argument)), np.asarray(jax.random.PRNGKey(seed)))
+        with pytest.raises(OverflowError):
+            build(2**31)

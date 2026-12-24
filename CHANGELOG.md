@@ -5,6 +5,7 @@
 ### Fixed
 
 - `inversion_bytes` now bounds every array of Imhof's inversion under `law="quadratic"`: the edges and the Gauss-Legendre nodes of the panels were built for the whole grid before the chunk loop, 2.5 GB for the 18.5 million panels that a form of one term integrates at `z = 9`, against the 16 MiB the budget names. The grid of one chunk is built inside the loop; the p-values are bit-identical and the time is unchanged (15.0 s against 14.6 s at `z = 9`, interleaved, on a 20-processor job of an Intel Xeon Gold 6248), and the peak memory of that call falls from 2.7 GB to 0.24 GB.
+- `ksnd2s_jax`, `energynd2s_jax` and their chunked mode take a `seed` from 2^31 on, as their docstrings promise (below `2^32 - 1`): the kernels that draw their relabellings inside a jitted call built the key from a Python int there, which jax traces as int32, so a seed of 2^31 or more raised `OverflowError` on a GPU. The seed reaches them as a uint32 array now.
 
 ## 0.5.0 -- 2026-12-21
 
