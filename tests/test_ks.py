@@ -18,8 +18,10 @@ from ndtest.ks import (
     _COUNT_ENTRIES,
     _INDICATOR_ENTRIES,
     _block_rows,
+    _eval1,
     _eval3,
     _eval4,
+    _kernel1_numerators,
     _kernel3_numerators,
     _kernel4_numerators,
     _plan3,
@@ -27,6 +29,8 @@ from ndtest.ks import (
     _product_numerators,
     _ranks,
     _relabeled_numerator,
+    _sorted1,
+    _sorted_labels,
     _sorted_pooled,
     _split_labels,
     _Workspace,
@@ -575,6 +579,103 @@ class TestKsnd2s:
             ksnd2s(np.zeros(10), np.zeros((10, 3)), permutations=5, rng=0)
 
 
+class TestKernel1:
+    """The kernel of one dimension against the matrix products, which the definition holds:
+    the same whole numbers on every split."""
+
+    @staticmethod
+    def samples(rng, tie, n1=60, n2=80) -> tuple[np.ndarray, np.ndarray]:
+        if tie:
+            return (
+                rng.integers(0, 4, size=(n1, 1)).astype(float),
+                rng.integers(0, 4, size=(n2, 1)).astype(float) + 0.5,
+            )
+        return rng.normal(size=(n1, 1)), rng.normal(size=(n2, 1)) + 0.2
+
+    @staticmethod
+    def numerators(x1, x2, permutations, seed) -> tuple[np.ndarray, np.ndarray]:
+        """The two whole numbers of every split from the kernel, on the labels in the order of
+        the coordinate, and from the matrix products, on the same splits in the order of the
+        input: both label the relabellings of `_relabellings` from `seed`."""
+        n1 = len(x1)
+        pooled = _sorted1(x1, x2)
+        kernel = _kernel1_numerators(
+            pooled.ranks,
+            _sorted_labels(pooled.place, n1, permutations, seed),
+            n1,
+            n_jobs=1,
+            backend=None,
+        )
+        expected = np.asarray(
+            _product_numerators(
+                _ranks(x1, x2),
+                _split_labels(n1, len(x2), permutations, seed).T,
+                n1,
+                n_jobs=1,
+                backend=None,
+            )
+        )
+        return kernel, expected
+
+    @pytest.mark.parametrize("tie", [False, True])
+    @pytest.mark.parametrize(("n1", "n2"), [(30, 40), (200, 150)])
+    def test_gives_the_numerators_of_the_matrix_products(self, tie, n1, n2):
+        rng = np.random.default_rng(50)
+        x1, x2 = self.samples(rng, tie, n1, n2)
+        assert np.array_equal(*self.numerators(x1, x2, 30, 5))
+
+    @pytest.mark.parametrize(
+        "kind", ["identical tied", "two values", "every point equal", "one point"]
+    )
+    def test_agrees_on_samples_full_of_ties(self, kind):
+        rng = np.random.default_rng(51)
+        x1, x2 = self.samples(rng, False)
+        if kind == "identical tied":
+            x2 = x1[: len(x2)].copy()
+            x1, x2 = np.round(x1), np.round(x2)
+        elif kind == "two values":
+            x1 = (x1 > 0).astype(float) * 0.1
+            x2 = (x2 > 0).astype(float) * 0.1
+        elif kind == "every point equal":
+            x1, x2 = np.zeros_like(x1), np.zeros_like(x2)
+        else:
+            x1, x2 = x1[:1], x2[:1]
+        assert np.array_equal(*self.numerators(x1, x2, 30, 6))
+
+    def test_the_relabellings_are_those_of_the_other_routes(self):
+        # the splits are those of `_split_labels` from the same seed, in the order of the
+        # coordinate: the p-values of the kernel are those of the matrix products, and the
+        # jobs change nothing
+        rng = np.random.default_rng(52)
+        x1, x2 = self.samples(rng, False)
+        expected = ksnd2s(x1, x2, permutations=40, rng=7, method="matmul")
+        assert expected[1] < 1.0
+        assert ksnd2s(x1, x2, permutations=40, rng=7) == expected
+        assert ksnd2s(x1, x2, permutations=40, rng=7, n_jobs=3) == expected
+        assert ksnd2s(x1, x2, permutations=0, rng=7)[0] == expected[0]
+
+    def test_tied_coordinates_do_not_depend_on_the_order_of_the_points(self):
+        rng = np.random.default_rng(53)
+        x1, x2 = self.samples(rng, True)
+        statistic = ksnd2s(x1, x2, permutations=5, rng=0)[0]
+        for _ in range(5):
+            a = x1[rng.permutation(len(x1))], x2[rng.permutation(len(x2))]
+            assert ksnd2s(*a, permutations=5, rng=0)[0] == statistic
+
+    def test_identical_tied_samples_give_zero(self):
+        rng = np.random.default_rng(54)
+        x = rng.integers(0, 5, size=(70, 1)).astype(float)
+        statistic, p, _ = ksnd2s(x, x, permutations=20, rng=0)
+        assert statistic == 0.0
+        assert p == 1.0
+
+    def test_zero_jobs_are_refused(self):
+        rng = np.random.default_rng(55)
+        x1, x2 = self.samples(rng, False)
+        with pytest.raises(ValueError, match="non-zero"):
+            ksnd2s(x1, x2, permutations=5, rng=0, n_jobs=0)
+
+
 class TestKernel3:
     """The kernel of three dimensions against the matrix products, which the definition
     holds: the same whole numbers on every split."""
@@ -916,11 +1017,39 @@ class TestMethod:
         assert matmul_calls == [90]
         assert res_k == res_m
 
-    @pytest.mark.parametrize("dims", [1, 5])
-    def test_kernel_is_refused_outside_two_three_and_four_dimensions(self, dims):
+    def test_one_dimension_kernel_and_matmul_override_auto(self, monkeypatch):
+        sort_calls = []
+        matmul_calls = []
+        orig_sort = ndtest.ks._sorted1
+        orig_matmul = ndtest.ks._product_numerators
+
+        def spy_sort(x1, x2):
+            sort_calls.append(len(x1) + len(x2))
+            return orig_sort(x1, x2)
+
+        def spy_matmul(*args, **kwargs):
+            matmul_calls.append(len(args[0]))
+            return orig_matmul(*args, **kwargs)
+
+        monkeypatch.setattr(ndtest.ks, "_sorted1", spy_sort)
+        monkeypatch.setattr(ndtest.ks, "_product_numerators", spy_matmul)
+        rng = np.random.default_rng(46)
+        small = rng.normal(size=(40, 1)), rng.normal(size=(50, 1)) + 0.2
+        res_k = ksnd2s(*small, permutations=20, rng=3, method="kernel")
+        assert sort_calls == [90]
+        assert matmul_calls == []
+        res_m = ksnd2s(*small, permutations=20, rng=3, method="matmul")
+        assert matmul_calls == [90]
+        assert res_m == res_k
+        # the automatic route takes the kernel at every size in one dimension
+        assert ksnd2s(*small, permutations=20, rng=3) == res_k
+        assert sort_calls == [90, 90]
+
+    @pytest.mark.parametrize("dims", [5])
+    def test_kernel_is_refused_outside_one_to_four_dimensions(self, dims):
         rng = np.random.default_rng(41)
         x1, x2 = rng.normal(size=(20, dims)), rng.normal(size=(20, dims))
-        with pytest.raises(ValueError, match="two, three and four dimensions only"):
+        with pytest.raises(ValueError, match="one, two, three and four dimensions only"):
             ksnd2s(x1, x2, permutations=5, rng=0, method="kernel")
         assert ksnd2s(x1, x2, permutations=5, rng=0, method="matmul") == ksnd2s(
             x1, x2, permutations=5, rng=0, method="auto"
@@ -1168,6 +1297,30 @@ class TestGIL:
         time.sleep(0.05)
         start[0] = time.perf_counter()
         _eval4(plan, lab, n)
+        end = time.perf_counter()
+        watcher.join()
+        assert first_run[0] - start[0] < (end - start[0]) / 4
+
+    def test_the_kernel_of_one_dimension_releases_the_gil_during_its_call(self):
+        # the labels need no relabellings here: the kernel counts whatever column it is given
+        rng = np.random.default_rng(0)
+        n = 400_000
+        pooled = _sorted1(rng.normal(size=(n, 1)), rng.normal(size=(n, 1)))
+        labels = (rng.random((200, 2 * n)) < 0.5).astype(np.int32)
+        _eval1(pooled.ranks, labels, 0, 200, n)
+        start = [None]
+        first_run = [None]
+
+        def note_first_run():
+            while first_run[0] is None:
+                if start[0] is not None:
+                    first_run[0] = time.perf_counter()
+
+        watcher = threading.Thread(target=note_first_run)
+        watcher.start()
+        time.sleep(0.05)
+        start[0] = time.perf_counter()
+        _eval1(pooled.ranks, labels, 0, 200, n)
         end = time.perf_counter()
         watcher.join()
         assert first_run[0] - start[0] < (end - start[0]) / 4

@@ -11,7 +11,7 @@ Each test function returns the statistic and the two one-sided p-values of the p
 
 ## Kolmogorov–Smirnov test
 
-`ksnd2s` runs the test in any number of dimensions; in two dimensions the Fortran kernel computes the statistic:
+`ksnd2s` runs the test in any number of dimensions; in one and two dimensions the Fortran kernel computes the statistic at every size:
 
 ```python
 import numpy as np
@@ -35,7 +35,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p_upper, p_lower = ksnd2s(x1, x2, permutations=200, rng=0)
 ```
 
-Sub-quadratic Fortran kernels handle two (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions, and matrix products every other number of dimensions: `method` selects the route, `n_jobs` and `backend` run the relabellings in parallel jobs, `indicator_bytes`, `count_entries` and `max_block_rows` bound the memory of the matrix-product route. [The usage guide](docs/ks_usage.md) describes each option with the measurements behind its default; [the theory document](docs/ks_theory.md) defines the statistic and its p-values.
+A linear Fortran kernel handles one dimension, sub-quadratic kernels two (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions, and matrix products every other number of dimensions: `method` selects the route, `n_jobs` and `backend` run the relabellings in parallel jobs, `indicator_bytes`, `count_entries` and `max_block_rows` bound the memory of the matrix-product route. [The usage guide](docs/ks_usage.md) describes each option with the measurements behind its default; [the theory document](docs/ks_theory.md) defines the statistic and its p-values.
 
 `ksnd2s_jax` computes the test on a jax device:
 
@@ -94,7 +94,7 @@ Every option has one meaning across the four test functions. A cell holds the de
 | `seed` | `int \| None` | integer seed of the relabellings that `jax.random` draws | -- (drawn from `rng`) | `None` | -- (drawn from `rng`) | `None` |
 | `skip_check` | `bool` | skip the validation of the samples, which reads them on the host and copies back a sample that lies on the device | -- (validation and computation both run in numpy) | -- (the ranks are computed on the host anyway) | -- (validation and computation both run in numpy) | `False` |
 | `n_jobs`, `backend` | `int`, `str \| None` | joblib jobs that share the relabellings (`kernel` method) or the origins (`matmul` method), and their backend | `1`, `"threading"` | -- (one call on the device) | -- (the matrix products run in the threads of the BLAS) | -- (one call on the device) |
-| `method` | `str` | route of the statistic: the Fortran kernel (`kernel`) or the matrix products (`matmul`) | `"auto"` (the Fortran kernel in two dimensions, in three from 8,192 pooled points on and at every size with `permutations=0`, in four from 8,192 pooled points on and from 1,024 with `permutations=0`; the matrix products elsewhere) | -- (matrix products only) | -- (one route) | -- (one route) |
+| `method` | `str` | route of the statistic: the Fortran kernel (`kernel`) or the matrix products (`matmul`) | `"auto"` (the Fortran kernel in one and two dimensions, in three from 8,192 pooled points on and at every size with `permutations=0`, in four from 8,192 pooled points on and from 1,024 with `permutations=0`; the matrix products elsewhere) | -- (matrix products only) | -- (one route) | -- (one route) |
 | `indicator_bytes` | `int \| None` on `ksnd2s`, `int` on `ksnd2s_jax` | byte budget of the indicator matrices of a block of origins | `None` (60 MiB per job, 240 MiB at most) | `2**29` | -- (no indicator matrices) | -- (no indicator matrices) |
 | `count_entries` | `int \| None` | entry cap of the count buffers of a block of origins | `None` (`2**19`, scaled with `indicator_bytes`) | `None` (no cap) | -- (no count buffers) | -- (no count buffers) |
 | `max_block_rows` | `int \| None` | row cap of a block of origins | `None` (no cap) | `1024` | -- (no blocks of origins) | -- (no blocks of origins) |
@@ -153,10 +153,11 @@ On Windows a [MinGW-w64](https://www.mingw-w64.org/) toolchain provides both the
 
 ## Performance
 
-In two, three and four dimensions `ksnd2s` runs sub-quadratic Fortran kernels (n log n, n log² n and n log³ n) that release the GIL, so the relabellings of `n_jobs` threads run at the same time and start no worker processes; outside those dimensions (and below the 3-D/4-D crossover with relabellings, or on a jax device) the Kolmogorov–Smirnov test compares every pair of pooled points once, in origin blocks of a fixed memory budget. The energy test computes the pooled distance matrix once, or estimates the statistic on sub-samples in chunked mode. Representative times on an Intel Xeon Gold 6248 CPU and a Tesla V100:
+In one dimension `ksnd2s` runs a linear Fortran kernel, in two, three and four dimensions sub-quadratic ones (n log n, n log² n and n log³ n), all of which release the GIL, so the relabellings of `n_jobs` threads run at the same time and start no worker processes; outside those dimensions (and below the 3-D/4-D crossover with relabellings, or on a jax device) the Kolmogorov–Smirnov test compares every pair of pooled points once, in origin blocks of a fixed memory budget. The energy test computes the pooled distance matrix once, or estimates the statistic on sub-samples in chunked mode. Representative times on an Intel Xeon Gold 6248 CPU and a Tesla V100:
 
 | Test | Dimensions | Points per sample | CPU (numpy / Fortran) | Tesla V100 (`_jax`) |
 |---|---|---|---|---|
+| Kolmogorov–Smirnov | 1 | 10,000 | 0.13 s (1.9 ms with `permutations=0`) | 24 ms |
 | Kolmogorov–Smirnov | 2 | 10,000 | 0.47 s (3.5 ms with `permutations=None`) | 61 ms |
 | Kolmogorov–Smirnov | 3 | 10,000 | 2.3 s (0.74 s, `n_jobs=4`) | 0.14 s |
 | Kolmogorov–Smirnov | 4 | 10,000 | 9.6 s (2.84 s, `n_jobs=4`) | 0.32 s |

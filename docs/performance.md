@@ -30,6 +30,19 @@ A permutation p-value sorts and ranks the pooled sample once and evaluates the s
 
 The Fortran kernel and numpy sorting release the GIL, so threads run concurrently without spawning worker processes. Processes pay about 0.65 s of worker start-up on the first call; subsequent calls in the same process reuse the workers (0.45 s with `n_jobs=4` at 50,000 points per sample, against 0.34 s with four threads). Setting `backend=None` defers to an enclosing `joblib.parallel_backend` context.
 
+### One dimension: the linear kernel
+
+`ksnd2s` in one dimension takes the Fortran kernel at every size under `method="auto"`: the pooled sample is sorted once and every split is one pass over its labels in that order, so the kernel itself takes microseconds and the time of a permutation p-value is that of drawing the relabellings. `tools/benchmark_ks.py --dims 1 --method kernel matmul` times both routes on two samples of standard normal points (minima of 5 batches over two rounds in a 20-processor job of the Xeon Gold 6248):
+
+| Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` | `ksnd2s`, matrix products, statistic alone | `ksnd2s`, matrix products, 200 relabellings |
+|---|---|---|---|---|---|
+| 1,000 | 0.20 ms | 9.6 ms | 19 ms | 4.4 ms | 34 ms |
+| 2,000 | 0.36 ms | 20 ms | 24 ms | 25 ms | 73 ms |
+| 10,000 | 1.9 ms | 0.13 s | 0.11 s | 0.33 s | 0.89 s |
+| 30,000 | 6.4 ms | 0.41 s | 0.33 s | 2.9 s | 6.3 s |
+
+The kernel returns the whole numbers of the matrix products and draws the same relabellings from the same `rng`, so the two routes give the same p-values; the matrix products lose at every size, and `n_jobs` gains little because the relabelling draw, which is serial, makes most of the time of the kernel route. `ksnd2s_jax` in one dimension computes by matrix products: on the CPU device 200 relabellings take 22 ms at 1,000 points per sample, 0.30 s at 10,000 and 2.1 s at 30,000; on a Tesla V100 1.1 ms, 24 ms and 169 ms.
+
 ### Three and four dimensions: CPU and jax device
 
 Under `method="auto"`, `ksnd2s` selects between the sub-quadratic Fortran kernels and the quadratic matrix-product route by sample size: in three dimensions the $n \log^2 n$ kernel runs from 8,192 pooled points on and at every size when `permutations=0`; in four dimensions the $n \log^3 n$ kernel runs from 8,192 pooled points on and, with `permutations=0`, from 1,024 pooled points on. One dimension and five or more dimensions always use the matrix-product route. `method="kernel"` (two, three and four dimensions) and `method="matmul"` (any dimension) select either route explicitly.
@@ -318,6 +331,7 @@ With 200 relabellings a slab is built once and multiplied with 201 mask columns,
 Install the package (with `pip install ".[jax]"` for the jax rows) and run the scripts under `tools/`:
 
 - **Kolmogorov–Smirnov, two dimensions:** `python tools/benchmark_ks.py --n 1000 5000 10000 20000 50000 100000` (add `--generic` to compare against matrix products).
+- **Kolmogorov–Smirnov, one dimension:** `python tools/benchmark_ks.py --dims 1 --n 1000 2000 10000 30000 --method kernel matmul --permutations 200 --n-jobs 4 --repeats 5` (add `--jax --device cpu` or `--jax-only --device gpu` for the jax backend).
 - **Kolmogorov–Smirnov, workers:** `python tools/benchmark_ks.py --n 10000 50000 --permutations 100 --n-jobs 2 4` (add `--backend loky` for processes).
 - **Kolmogorov–Smirnov, three and four dimensions:** `python tools/benchmark_ks.py --dims 3 --n 1000 3000 10000 50000 --permutations 200 --n-jobs 4 --jax --repeats 5` (replace `--dims 3` with `--dims 4`; add `--device cpu` or `--device gpu`, `--jax-only`, or `--method kernel matmul` to compare the Fortran kernel against matrix products side by side).
 - **Kolmogorov–Smirnov, the int64 numerators of the device:** `JAX_ENABLE_X64=1 python tools/benchmark_ks.py --dims 2 --n 49999 --n2 50000 --permutations 200 --jax-only --device gpu --memory --repeats 5` (replace `--dims 2` by `--dims 3`; `--n 50000` without `--n2` is the int32 path of the same size, in and out of the mode).

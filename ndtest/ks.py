@@ -2,7 +2,7 @@
 """Two-sample Kolmogorov-Smirnov tests with Fortran kernels, on the CPU.
 
 - :func:`ksnd2s` is the test in any number of dimensions: it takes the points of the two
-  samples, arrays of shape (n, d). Fortran kernels handle two, three and four dimensions,
+  samples, arrays of shape (n, d). Fortran kernels handle one, two, three and four dimensions,
   and in two dimensions `permutations=None` gives the analytic approximation of the p-value.
 - :func:`avgmaxdist` is the statistic of the two-dimensional kernel alone.
 
@@ -20,7 +20,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
 
-from ndtest.maxdist import ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
+from ndtest.maxdist import ksnd1eval, ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
 from ndtest.permutation import (
     _assemble_pvalue,
     _check_optional_nonnegative_int,
@@ -43,8 +43,8 @@ _COUNT_ENTRIES = 2**19
 # kernels of `maxdist.f90` (`n log^2 n` in 3-D, `n log^3 n` in 4-D); below, the matrix
 # products are faster when relabellings are asked. With `permutations=0`, 3-D takes the kernel
 # at every size and 4-D from `_KERNEL4_STAT_POINTS` on (below that size the 4-D plan build
-# outweighs the small matrix product). Matrix products are the only route outside 2-D, 3-D
-# and 4-D.
+# outweighs the small matrix product). One dimension takes a linear kernel at every size.
+# Matrix products are the only route outside 1-D, 2-D, 3-D and 4-D.
 _KERNEL3_POINTS = 2**13
 _KERNEL4_POINTS = 2**13
 _KERNEL4_STAT_POINTS = 2**10
@@ -57,15 +57,15 @@ def _resolve_method(method: str, dims: int, n: int, permutations: int | None) ->
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, not {method!r}")
     if method == "kernel":
-        if dims not in (2, 3, 4):
+        if dims not in (1, 2, 3, 4):
             raise ValueError(
-                f"method='kernel' is available in two, three and four dimensions only, not {dims}; "
-                "use method='auto' or method='matmul'"
+                f"method='kernel' is available in one, two, three and four dimensions only, "
+                f"not {dims}; use method='auto' or method='matmul'"
             )
         return "kernel"
     if method == "matmul":
         return "matmul"
-    if dims == 2:
+    if dims in (1, 2):
         return "kernel"
     if dims == 3 and (n >= _KERNEL3_POINTS or permutations == 0):
         return "kernel"
@@ -112,9 +112,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
     both samples in each orthant are compared: the statistic is the largest absolute difference
     between the two fractions, averaged over the two samples as origins, and small p-values mean
-    that the two samples are significantly different. Sub-quadratic Fortran kernels handle two
-    (`n log n`), three (`n log^2 n`) and four (`n log^3 n`) dimensions; everywhere else, and in
-    three or four dimensions below their crossover size when relabellings are asked, every pooled
+    that the two samples are significantly different. A linear Fortran kernel handles one
+    dimension and sub-quadratic kernels two (`n log n`), three (`n log^2 n`) and four
+    (`n log^3 n`) dimensions; everywhere else, and in three or four dimensions below their
+    crossover size when relabellings are asked, every pooled
     point is compared with every other once and the counts of every split are matrix products of
     the 0/1 comparison matrices with the labels.
 
@@ -144,11 +145,11 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         choice to joblib, so a `joblib.parallel_backend` context of the caller applies.
     method : {'auto', 'kernel', 'matmul'}, optional
         Route that computes the statistic. `"auto"` (the default) uses the Fortran kernel in
-        two dimensions, in three dimensions when the pooled sample holds at least 8,192 points
-        or `permutations` is 0, in four dimensions when the pooled sample holds at least 8,192
-        points (or at least 1,024 points with `permutations=0`), and matrix products
-        everywhere else. `"kernel"` forces the Fortran kernel (available in two, three and
-        four dimensions only). `"matmul"` forces the matrix products in any number of
+        one and two dimensions, in three dimensions when the pooled sample holds at least 8,192
+        points or `permutations` is 0, in four dimensions when the pooled sample holds at least
+        8,192 points (or at least 1,024 points with `permutations=0`), and matrix products
+        everywhere else. `"kernel"` forces the Fortran kernel (available in one, two, three
+        and four dimensions only). `"matmul"` forces the matrix products in any number of
         dimensions.
     indicator_bytes : int or None, optional
         Total byte budget across all jobs for the float32 indicator matrices of the
@@ -182,11 +183,13 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     -----
     All routes return the same statistic: the points are compared through their ranks, and
     the statistic is the whole number over `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax`
-    returns on a jax device. Sub-quadratic Fortran kernels are implemented for two dimensions
-    (`n log n`), three dimensions (`n log^2 n`) and four dimensions (`n log^3 n`); other
-    dimensions use the matrix-product route, whose time grows with the square of the size of
-    the pooled sample. The origins are walked in blocks, so the memory of the matrix-product
-    route is that of one block per job whatever the sample.
+    returns on a jax device. A linear Fortran kernel is implemented for one dimension, where
+    both orthants of an origin give the same absolute difference and the statistic of a split
+    is one pass over the pooled sample in the order of its coordinate, and sub-quadratic
+    kernels for two dimensions (`n log n`), three dimensions (`n log^2 n`) and four
+    dimensions (`n log^3 n`); other dimensions use the matrix-product route, whose time grows
+    with the square of the size of the pooled sample. The origins are walked in blocks, so the
+    memory of the matrix-product route is that of one block per job whatever the sample.
 
     The statistic is the largest absolute difference between the fractions of the two
     samples, so a deviation of either sign counts, the first sample above the second in an
@@ -218,7 +221,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         empty or holds a value that is not finite, `permutations` is negative, not an integer
         or a boolean, `permutations` is None for a number of dimensions other than two,
         `n_jobs` is 0, `method` is not one of `'auto'`, `'kernel'`, `'matmul'`,
-        `method='kernel'` is requested outside two, three and four dimensions, or any of
+        `method='kernel'` is requested outside one, two, three and four dimensions, or any of
         `indicator_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
         passed together with `method='kernel'`).
 
@@ -289,31 +292,36 @@ def _permutation_counts(  # noqa: PLR0913 - the options are those of the test
             pooled, round(D * 2 * n1 * n2), permutations, n_jobs=n_jobs, rng=rng, backend=backend
         )
         return D, count_ge, count_le
-    labels = _split_labels(n1, n2, permutations, rng)
-    ranks = _ranks(x1, x2)
-    if route == "kernel":
-        if dims == 3:
-            numerators = _kernel3_numerators(
-                _plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend
-            )
-        else:
-            numerators = _kernel4_numerators(
-                _plan4(ranks), labels, n1, n_jobs=n_jobs, backend=backend
-            )
+    if dims == 1 and route == "kernel":
+        pooled = _sorted1(x1, x2)
+        labels = _sorted_labels(pooled.place, n1, permutations, rng)
+        numerators = _kernel1_numerators(pooled.ranks, labels, n1, n_jobs=n_jobs, backend=backend)
     else:
-        numerators = np.asarray(
-            _product_numerators(
-                ranks,
-                labels.T,
-                n1,
-                n_jobs=n_jobs,
-                backend=backend,
-                indicator_bytes=indicator_bytes,
-                count_entries=count_entries,
-                max_block_rows=max_block_rows,
-            ),
-            dtype=np.int64,
-        )
+        labels = _split_labels(n1, n2, permutations, rng)
+        ranks = _ranks(x1, x2)
+        if route == "kernel":
+            if dims == 3:
+                numerators = _kernel3_numerators(
+                    _plan3(ranks), labels, n1, n_jobs=n_jobs, backend=backend
+                )
+            else:
+                numerators = _kernel4_numerators(
+                    _plan4(ranks), labels, n1, n_jobs=n_jobs, backend=backend
+                )
+        else:
+            numerators = np.asarray(
+                _product_numerators(
+                    ranks,
+                    labels.T,
+                    n1,
+                    n_jobs=n_jobs,
+                    backend=backend,
+                    indicator_bytes=indicator_bytes,
+                    count_entries=count_entries,
+                    max_block_rows=max_block_rows,
+                ),
+                dtype=np.int64,
+            )
     total = numerators[0] + numerators[1]
     D = np.float64(total[0] / (2 * n1 * n2))
     return D, int(np.sum(total[1:] >= total[0])), int(np.sum(total[1:] <= total[0]))
@@ -385,6 +393,75 @@ def _relabeled_numerator(pooled: _SortedPooled, relabelling: np.ndarray) -> int:
     maxdist(x1, rank1, x2, rank2, forward)
     maxdist(x2, rank2, x1, rank1, backward)
     return round((forward[0] + backward[0]) * pooled.n1 * pooled.n2)
+
+
+class _SortedOne(NamedTuple):
+    """The pooled sample of one dimension in the order of its coordinate: `ranks` holds the
+    dense rank of every point, nondecreasing, so that a tie group is a run of equal ranks, and
+    `place` maps a pooled point, counted from the first point of sample 1, to its position in
+    that order."""
+
+    ranks: np.ndarray
+    place: np.ndarray
+
+
+def _sorted1(x1: np.ndarray, x2: np.ndarray) -> _SortedOne:
+    """Sort and rank the pooled sample of one dimension once for every relabelling."""
+    x = np.concatenate([x1[:, 0], x2[:, 0]])
+    order = np.argsort(x, kind="stable")
+    sorted_x = x[order]
+    new_value = np.empty(len(x), dtype=bool)
+    new_value[0] = True
+    new_value[1:] = sorted_x[1:] != sorted_x[:-1]
+    place = np.empty(len(x), dtype=np.intp)
+    place[order] = np.arange(len(x))
+    return _SortedOne(np.cumsum(new_value, dtype=np.int32) - 1, place)
+
+
+def _sorted_labels(
+    place: np.ndarray, n1: int, permutations: int, rng: np.random.Generator | int | None
+) -> np.ndarray:
+    """Row 0 is the observed split of the pooled sample of one dimension in the order of its
+    coordinate, 1 for its first n1 points; the next `permutations` rows are the relabellings
+    of `_split_labels`, in the same order from the same `rng`, each in that order through
+    `place`: an int32 array of shape (1 + permutations, n), the layout the kernel of one
+    dimension reads."""
+    n = len(place)
+    labels = np.zeros((1 + permutations, n), dtype=np.int32)
+    labels[0, place[:n1]] = 1
+    if permutations:
+        relabellings = _relabellings(n, permutations, np.random.default_rng(rng))
+        for row, relabelling in zip(labels[1:], relabellings):
+            row[place[relabelling[:n1]]] = 1
+    return labels
+
+
+def _eval1(ranks: np.ndarray, labels: np.ndarray, first: int, last: int, n1: int) -> np.ndarray:
+    """The statistic of the splits `labels[first:last]` as two whole numbers over n1 n2, an
+    array of shape (2, last - first), from the kernel of one dimension, which reads the splits
+    as the columns of `lab`: the transposed view of the block, without a copy."""
+    return np.asarray(ksnd1eval(ranks, labels[first:last].T, n1), dtype=np.int64)
+
+
+def _kernel1_numerators(
+    ranks: np.ndarray, labels: np.ndarray, n1: int, *, n_jobs: int, backend: str | None
+) -> np.ndarray:
+    """The statistic of every split in `labels` as two whole numbers over n1 n2, an array of
+    shape (2, splits): every split is one pass of the kernel of one dimension over its column,
+    so the splits go to the kernel as one block, and with more than one job every job takes a
+    contiguous range of them."""
+    if n_jobs == 0:
+        raise ValueError("n_jobs must be a non-zero integer")
+    workers = min(effective_n_jobs(n_jobs), len(labels))
+    if workers == 1:
+        return _eval1(ranks, labels, 0, len(labels), n1)
+    bounds = np.arange(workers + 1) * len(labels) // workers
+    with Parallel(n_jobs=workers, backend=backend) as parallel:
+        parts = parallel(
+            delayed(_eval1)(ranks, labels, int(bounds[job]), int(bounds[job + 1]), n1)
+            for job in range(workers)
+        )
+    return np.concatenate(parts, axis=1)
 
 
 class _Comparison(NamedTuple):

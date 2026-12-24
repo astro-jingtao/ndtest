@@ -632,3 +632,47 @@ subroutine ksnd4eval(pxy, zxy, wxy, nxy, pxz, wxz, nxz, pyz, wyz, nyz, p4, w4, n
     num(1) = num1
     num(2) = num2
 end subroutine
+
+! The statistics of splits of a pooled sample of one dimension: for every split two whole numbers over n1 n2, the maxima of the terms of
+! the points of each sample as origins. The points come in the order of their coordinate as `rank`, their dense ranks, nondecreasing;
+! column s of `lab` is 1 at the points of the first sample of split s. In one dimension an orthant is a ray: the ray at most the
+! coordinate of the origin holds the whole tie group of the origin and the ray above it holds the rest, and the two rays give the same
+! absolute difference of the fractions, |c1 n - hi n1| over n1 n2, with c1 the points of the first sample among the first hi points of
+! the order and hi the end of the tie group; the origin lies in the ray at most its coordinate. Every split is one pass over its column
+! of `lab`, so the splits of a block cost the block alone.
+subroutine ksnd1eval(rank, lab, n, splits, n1, num)
+    ! The wrapper releases the GIL around the call, so threads may run the kernel at the same time: the kernel must stay reentrant,
+    ! with no saved state and its work arrays allocated on every call.
+    !f2py threadsafe
+    implicit none
+    integer, parameter :: i8 = selected_int_kind(18)
+    integer, intent(in) :: n, splits, n1
+    integer, intent(in) :: rank(n), lab(n, splits)
+    integer(i8), intent(out) :: num(2, splits)
+    integer(i8) :: c1, term, num1, num2
+    integer :: s, j, k, hi, group1
+
+    do s = 1, splits
+        c1 = 0
+        num1 = 0
+        num2 = 0
+        j = 1
+        do while (j <= n)
+            hi = j
+            do while (hi < n .and. rank(hi + 1) == rank(hi))
+                hi = hi + 1
+            end do
+            group1 = 0
+            do k = j, hi
+                group1 = group1 + lab(k, s)
+            end do
+            c1 = c1 + group1
+            term = abs(c1 * int(n, i8) - int(hi, i8) * int(n1, i8))
+            if (group1 > 0) num1 = max(num1, term)
+            if (hi - j + 1 > group1) num2 = max(num2, term)
+            j = hi + 1
+        end do
+        num(1, s) = num1
+        num(2, s) = num2
+    end do
+end subroutine

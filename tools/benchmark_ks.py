@@ -415,8 +415,8 @@ def parse_args() -> argparse.Namespace:
             parser.error("--generic needs --dims 2")
         if "matmul" not in args.method:
             args.method.append("matmul")
-    if "kernel" in args.method and args.dims not in (2, 3, 4):
-        parser.error("--method kernel needs two, three or four dimensions")
+    if "kernel" in args.method and args.dims not in (1, 2, 3, 4):
+        parser.error("--method kernel needs one to four dimensions")
     if args.jax_only:
         args.jax = True
     limited = (
