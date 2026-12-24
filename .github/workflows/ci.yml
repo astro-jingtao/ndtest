@@ -68,6 +68,26 @@ jobs:
         # first on sys.path, where the package has no compiled extension.
         run: pytest
 
+  test-floor:
+    name: test with the minimum dependency versions (py3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      # The oldest numpy, scipy and joblib that pyproject.toml declares, pinned: the
+      # build against the numpy of the isolated build environment and the suite must
+      # hold on them, whatever the latest releases do.
+      - name: Install the package on the declared minimum versions
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "numpy==1.26.4" "scipy==1.10.1" "joblib==1.2.0"
+          python -m pip install ".[test]"
+      - name: Test the installed package
+        run: pytest
+
   test-jax:
     name: test with jax (py${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
