@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `inversion_bytes` now bounds every array of Imhof's inversion under `law="quadratic"`: the edges and the Gauss-Legendre nodes of the panels were built for the whole grid before the chunk loop, 2.5 GB for the 18.5 million panels that a form of one term integrates at `z = 9`, against the 16 MiB the budget names. The grid of one chunk is built inside the loop; the p-values are bit-identical and the time is unchanged (15.0 s against 14.6 s at `z = 9`, interleaved, on a 20-processor job of an Intel Xeon Gold 6248), and the peak memory of that call falls from 2.7 GB to 0.24 GB.
+
 ## 0.5.0 -- 2026-12-21
 
 ### Added

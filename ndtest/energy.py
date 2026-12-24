@@ -54,8 +54,9 @@ DEFAULT_NULL_LAW = "three_moment"
 _GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 # The product of the panels and the terms that one quadratic-form p-value may integrate
 _QF_WORK = 20_000_000
-# Byte budget for one chunk's (panels, nodes, terms) float64 tensor during Imhof's inversion:
-# 16 MiB holds 2^21 float64 entries, enough for a chunk of 2^21 / (16 * n_terms) panels
+# Byte budget for the (panels, nodes, terms) float64 tensor of one chunk of Imhof's inversion,
+# whose grid of (panels, nodes) nodes is built per chunk as well: 16 MiB holds 2^21 float64
+# entries, enough for a chunk of 2^21 / (16 * n_terms) panels
 _INVERSION_BYTES = 2**24
 
 
@@ -517,16 +518,16 @@ def _qf_tail_probs(
         s2, s3 = float(np.sum(mu**2)), float(np.sum(mu**3))
         skew = math.sqrt(8.0) * s3 / s2**1.5
         return float(_three_moment_sf(z, skew)), None, False
-    edges = np.arange(n_panels + 1) * panel
-    mid = 0.5 * (edges[1:] + edges[:-1])
-    # the GL nodes of every panel, (n_panels, 16); panels are evaluated in
-    # chunks so that one chunk's (panels, nodes, terms) tensor stays within inversion_bytes
-    t = mid[:, None] + 0.5 * panel * _GL_NODES[None, :]
     total = 0.0
     per_chunk = _inversion_chunk_panels(mu.size, inversion_bytes)
     weights = 0.5 * panel * _GL_WEIGHTS
     for c in range(0, n_panels, per_chunk):
-        tt = t[c : c + per_chunk]
+        # the edges and the GL nodes of the panels of one chunk, (panels, 16), are built
+        # here: the budget bounds every array of the inversion, and a form of few terms
+        # integrates millions of panels
+        edges = (c + np.arange(min(per_chunk, n_panels - c) + 1)) * panel
+        mid = 0.5 * (edges[1:] + edges[:-1])
+        tt = mid[:, None] + 0.5 * panel * _GL_NODES[None, :]
         arg = 2.0 * tt[:, :, None] * mu[None, None, :]
         theta = 0.5 * np.arctan(arg).sum(axis=2) - tt * (z + s)
         log_rho = 0.25 * np.log1p(arg**2).sum(axis=2)
