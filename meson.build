@@ -85,6 +85,9 @@ py.extension_module(
   subdir: 'ndtest',
 )
 
+# The marker of PEP 561: the package is typed, and type checkers read its annotations.
+py.install_sources(['ndtest/py.typed'], subdir: 'ndtest')
+
 py.install_sources(
   [
     'ndtest/__init__.py',

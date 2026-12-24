@@ -178,7 +178,7 @@ pytest
 
 An editable install keeps the build tools in the environment itself and is therefore installed without build isolation: the package rebuilds the Fortran kernel at the next import after a source changed. The build tools must be on `PATH` at that import, which an activated environment provides.
 
-The sources are formatted and linted with ruff; `ruff format --check .` and `ruff check .` report nothing. The version of the package is declared in `meson.build`. `python -m build` creates the source distribution and the wheel from a git checkout.
+The sources are formatted and linted with ruff; `ruff format --check .` and `ruff check .` report nothing. The version of the package is declared in `meson.build`, and `ndtest.__version__` reports the version of the installed package. The package is marked as typed (`py.typed`), so type checkers read the annotations of its functions. `python -m build` creates the source distribution and the wheel from a git checkout.
 
 ## Acknowledgements
 
