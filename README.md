@@ -49,7 +49,7 @@ x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p_upper, p_lower = ksnd2s_jax(x1, x2, permutations=200, seed=0)
 ```
 
-`seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU test, whose `rng` is a seed or a generator of numpy. The function takes the options of `ksnd2s` but `rng`, `method`, `n_jobs` and `backend`: one call on the device draws the relabellings from `seed` and computes by matrix products only. The statistic is the same, and the counts are exact while `n1 * n2` stays below `2^31`. CPU and GPU timings and peak device memory are in [docs/performance.md](docs/performance.md). jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
+`seed` is an integer: the relabellings are those of `jax.random`, so they are not those of the CPU test, whose `rng` is a seed or a generator of numpy. The function takes the options of `ksnd2s` but `rng`, `method`, `n_jobs` and `backend`: one call on the device draws the relabellings from `seed` and computes by matrix products only. The statistic is the same, and the counts are exact: their numerators fit int32 while `n1 * n2 / gcd(n1, n2)` stays below `2^31`, which holds at every size for two samples of one size; beyond they are int64 and the call needs jax's 64-bit mode (`JAX_ENABLE_X64=1`), without which it raises `ValueError`. CPU and GPU timings and peak device memory are in [docs/performance.md](docs/performance.md). jax is an optional dependency: `pip install ".[jax]"` installs it with the package.
 
 ## Energy test
 

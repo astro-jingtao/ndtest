@@ -1,6 +1,10 @@
 """Tests of the Kolmogorov-Smirnov test on a jax device."""
 
 import inspect
+import os
+import subprocess
+import sys
+import textwrap
 import warnings
 
 import numpy as np
@@ -12,7 +16,13 @@ import jax.numpy as jnp
 from ndtest.energy_jax import energynd2s_jax
 from ndtest.ks import _product_numerators, _ranks, ksnd2s
 import ndtest.ks_jax
-from ndtest.ks_jax import _INDICATOR_BYTES, _MAX_BLOCK_ROWS, _jax_block_rows, ksnd2s_jax
+from ndtest.ks_jax import (
+    _INDICATOR_BYTES,
+    _MAX_BLOCK_ROWS,
+    _jax_block_rows,
+    _reduced_sizes,
+    ksnd2s_jax,
+)
 from ndtest.permutation_jax import _key_argument, _permutation_rows
 
 
@@ -261,6 +271,106 @@ class TestPValue:
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
         with pytest.raises(ValueError, match="two dimensions"):
             ksnd2s_jax(x1, x2, permutations=None)
+
+
+class TestInt32Limit:
+    """The numerators of the device: the sizes over their common factor, int32 below 2^31 and
+    int64 beyond, which needs jax's 64-bit mode."""
+
+    def test_the_sizes_are_reduced_by_their_common_factor(self):
+        assert _reduced_sizes(50_000, 50_000) == (1, 1, False)
+        assert _reduced_sizes(30, 45) == (2, 3, False)
+        # 46,340 x 46,341 stays below 2^31 and 46,341 x 46,342 reaches it
+        assert _reduced_sizes(46_340, 46_341) == (46_340, 46_341, False)
+        assert _reduced_sizes(46_341, 46_342) == (46_341, 46_342, True)
+        assert _reduced_sizes(49_999, 50_000) == (49_999, 50_000, True)
+
+    def test_two_samples_of_one_size_keep_the_statistic_where_int32_overflowed(self):
+        # n1 n2 = 2.5e9: the terms of the unreduced sizes overflowed int32 and wrapped, and
+        # the statistic came out at 0.72 instead of about 1; with the sizes reduced to 1 and 1
+        # every term is a count. In one dimension the whole number of a direction is the
+        # largest difference of the two empirical distribution functions over the points of
+        # one sample, ties included through the end of the tie group
+        n = 50_000
+        rng = np.random.default_rng(27)
+        x1, x2 = rng.normal(size=(n, 1)), rng.normal(size=(n, 1)) + 4.0
+        pooled = np.concatenate([x1[:, 0], x2[:, 0]])
+        first = np.concatenate([np.ones(n, dtype=np.int64), np.zeros(n, dtype=np.int64)])
+        order = np.argsort(pooled, kind="stable")
+        value, label = pooled[order], first[order]
+        through = np.cumsum(label)
+        end = np.searchsorted(value, value, side="right")
+        term = np.abs(through[end - 1] * 2 * n - end * n)
+        numerators = term[label == 1].max(), term[label == 0].max()
+        statistic = ksnd2s_jax(x1, x2, permutations=0)[0]
+        assert round(statistic * 2 * n * n) == sum(numerators)
+        assert statistic > 0.9
+
+    def test_the_int64_variant_is_refused_without_the_64_bit_mode(self, monkeypatch):
+        # the suite runs with jax's 64-bit mode off, where jax truncates int64 to int32: with
+        # the bound lowered so that small samples outgrow it, the call refuses instead of
+        # returning the truncated numerators, and says what would make them fit
+        rng = np.random.default_rng(28)
+        x1, x2 = sample(rng, 60, 3), sample(rng, 80, 3, center=0.2)
+        ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
+        labels = jnp.asarray(np.ones((140, 1)), dtype=jnp.float32)
+        monkeypatch.setattr(ndtest.ks_jax, "_INT32_LIMIT", 100)
+        with pytest.raises(ValueError, match="64-bit mode"):
+            ndtest.ks_jax._numerators_of_labels(ranks, labels, 60, 140)
+        jax.clear_caches()
+        with pytest.raises(ValueError, match="64-bit mode"):
+            ksnd2s_jax(x1, x2, permutations=0)
+        monkeypatch.undo()
+        jax.clear_caches()
+        assert 0 <= ksnd2s_jax(x1, x2, permutations=0)[0] <= 1
+
+    def test_the_int64_variant_gives_the_numerators_of_int32(self):
+        # jax's 64-bit mode must be on before jax is imported, so the check runs in a fresh
+        # interpreter: with the bound lowered, small samples take the int64 variant, and the
+        # whole numbers and the p-values are those of int32
+        script = textwrap.dedent(
+            """
+            import numpy as np
+            import jax
+            import jax.numpy as jnp
+            import ndtest.ks_jax
+            from ndtest.ks import _ranks, ksnd2s
+            from ndtest.ks_jax import _jax_block_rows, ksnd2s_jax
+            from ndtest.permutation_jax import _key_argument
+            assert jax.config.jax_enable_x64
+            rng = np.random.default_rng(28)
+            x1, x2 = rng.normal(size=(60, 3)), rng.normal(size=(80, 3)) + 0.2
+            n1, n2 = len(x1), len(x2)
+            ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
+            block = _jax_block_rows(n1 + n2, 3, 21)
+            key = jax.random.PRNGKey(5)
+            labels = jnp.asarray(ndtest.ks_jax._split_labels(n1, n1 + n2, 20, key).T, dtype=jnp.float32)
+            narrow = np.asarray(ndtest.ks_jax._numerators(ranks, labels, n1, block))
+            expected = ksnd2s_jax(x1, x2, permutations=20, seed=5)
+            assert expected[0] == ksnd2s(x1, x2, permutations=20, rng=5)[0]
+            ndtest.ks_jax._INT32_LIMIT = 100
+            wide = ndtest.ks_jax._numerators_of_labels(ranks, labels, n1, block)
+            assert wide.dtype == jnp.int64, wide.dtype
+            assert np.array_equal(np.asarray(wide), narrow)
+            jax.clear_caches()
+            drawn = ndtest.ks_jax._drawn_numerators(ranks, _key_argument(5), n1, 20, block)
+            assert drawn.dtype == jnp.int64, drawn.dtype
+            assert np.array_equal(np.asarray(drawn), narrow)
+            assert ksnd2s_jax(x1, x2, permutations=20, seed=5) == expected
+            print("ok")
+            """
+        )
+        env = {**os.environ, "JAX_ENABLE_X64": "1", "JAX_PLATFORMS": "cpu"}
+        run = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        assert run.returncode == 0, run.stderr
+        assert "ok" in run.stdout
 
 
 class TestInputs:

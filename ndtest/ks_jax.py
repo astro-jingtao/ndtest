@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+import math
 
 import jax
 import jax.numpy as jnp
@@ -31,6 +32,22 @@ __all__ = ["ksnd2s_jax"]
 # sample in two dimensions, 52 rows take five times the time of 838.
 _INDICATOR_BYTES = 2**29
 _MAX_BLOCK_ROWS = 1024
+# The numerators of the statistic are int32 while they stay below this bound
+_INT32_LIMIT = 2**31
+
+
+def _reduced_sizes(n1: int, n2: int) -> tuple[int, int, bool]:
+    """`n1` and `n2` divided by their greatest common divisor, and whether the numerators of
+    the statistic outgrow int32.
+
+    A term of the statistic is |c1 n2 - c2 n1| over n1 n2. The division by the common factor
+    divides every term by the same factor and leaves the comparison of the splits unchanged,
+    so the terms are whole numbers over n1 n2 / g, with g the divisor: two samples of one
+    size keep int32 at every size, and two sizes without a common factor lose it where their
+    product reaches `_INT32_LIMIT`, 46,341 points per sample, where int64 takes over.
+    """
+    divisor = math.gcd(n1, n2)
+    return n1 // divisor, n2 // divisor, n1 * n2 // divisor >= _INT32_LIMIT
 
 
 def _jax_block_rows(
@@ -109,11 +126,15 @@ def ksnd2s_jax(
 
     Notes
     -----
-    The counts are whole numbers below 2^24 in float32 and the numerators are int32, so the
-    comparison of the relabellings with the observed statistic is exact while the product
-    n1 * n2 stays below 2^31. The comparisons of the pooled points do not depend on the
-    relabellings: the device builds the indicator matrices of a block of origins once and
-    obtains the counts of every relabelling as one matrix product with the labels.
+    The counts are whole numbers below 2^24 in float32, so the comparison of the relabellings
+    with the observed statistic is exact. The numerators are int32 while n1 n2 divided by the
+    greatest common divisor of n1 and n2 stays below 2^31, at every size for two samples of
+    one size. Beyond, they are int64, which the device has under jax's 64-bit mode only
+    (`jax.config.update("jax_enable_x64", True)` before the first call): without it a call of
+    such sizes raises `ValueError` instead of returning a wrong statistic. The variant of
+    int64 is compiled only where it is needed. The comparisons of the pooled points do not
+    depend on the relabellings: the device builds the indicator matrices of a block of origins
+    once and obtains the counts of every relabelling as one matrix product with the labels.
 
     Raises
     ------
@@ -122,7 +143,9 @@ def ksnd2s_jax(
         empty or holds a value that is not finite, `permutations` is None for a number
         of dimensions other than two or is negative, not an integer or a boolean,
         `indicator_bytes` is None, or any of `indicator_bytes`, `count_entries`,
-        `max_block_rows` is not a positive integer.
+        `max_block_rows` is not a positive integer. Also when n1 n2 over the greatest
+        common divisor of n1 and n2 is at least 2^31 and jax's 64-bit mode is off, which
+        the int64 numerators of such sizes need.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     indicator_bytes = _check_positive_int("indicator_bytes", indicator_bytes)
@@ -157,7 +180,9 @@ def ksnd2s_jax(
         numerators = _numerators(ranks, observed, n1, block)
     numerators = np.asarray(numerators, dtype=np.int64)
     total = numerators[0] + numerators[1]
-    D = np.float64(total[0] / (2 * n1 * n2))
+    # the numerators are whole numbers over n1 n2 divided by the common factor of the sizes
+    _, n2_reduced, _ = _reduced_sizes(n1, n2)
+    D = np.float64(total[0] / (2 * n1 * n2_reduced))
     if permutations is None:
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D), None
     stat, p_upper, p_lower = _assemble_pvalue(
@@ -217,11 +242,21 @@ def _numerators_of_labels(ranks: jax.Array, labels: jax.Array, n1: int, block: i
     `ranks` holds the dense rank of every pooled point along every dimension, (n, d), and
     column c of `labels` is 1 where the pooled point lies in the first sample of split c,
     (n, columns). Row 0 maximizes over the origins of the first sample and row 1 over the
-    origins of the second sample.
+    origins of the second sample. The sizes enter the terms divided by their common factor
+    (:func:`_reduced_sizes`), which divides every numerator by it; in int64 where the
+    numerators outgrow int32, which needs jax's 64-bit mode and is refused without it.
     """
     n, dims = ranks.shape
     columns = labels.shape[1]
-    n2 = n - n1
+    n1_reduced, n2_reduced, wide = _reduced_sizes(n1, n - n1)
+    if wide and not jax.config.jax_enable_x64:
+        raise ValueError(
+            f"the numerators of the statistic outgrow int32 for samples of {n1} and {n - n1} "
+            "points: their product over their greatest common divisor is at least 2^31. The "
+            "int64 of the device needs jax's 64-bit mode "
+            "(jax.config.update('jax_enable_x64', True) before the first call); or test "
+            "samples whose sizes share a common factor, or use ksnd2s on the CPU"
+        )
     # the last column of the product counts the points of both samples in a region
     both = jnp.concatenate([labels, jnp.ones((n, 1), labels.dtype)], axis=1)
     constant = jnp.concatenate(
@@ -259,11 +294,14 @@ def _numerators_of_labels(ranks: jax.Array, labels: jax.Array, n1: int, block: i
         second = orthant[:, :, columns:] - first
         count_own = own[:, None] * first + (1 - own[:, None]) * second
         count_other = first + second - count_own
-        n_own = (n2 + own * (n1 - n2))[:, None, :]
-        n_other = n - n_own
-        # the term of an orthant is |count_own * n_other - count_other * n_own| over n1 * n2: the
-        # absolute difference of the fractions of the two samples, the origin counted in the
-        # orthant of the full mask, where it lies
+        n_own = (n2_reduced + own * (n1_reduced - n2_reduced))[:, None, :]
+        n_other = n1_reduced + n2_reduced - n_own
+        if wide:
+            count_own, count_other = count_own.astype(jnp.int64), count_other.astype(jnp.int64)
+            n_own, n_other = n_own.astype(jnp.int64), n_other.astype(jnp.int64)
+        # the term of an orthant is |count_own * n_other - count_other * n_own| over n1 n2
+        # divided by the common factor of the sizes: the absolute difference of the fractions
+        # of the two samples, the origin counted in the orthant of the full mask, where it lies
         best = jnp.max(jnp.abs(count_own * n_other - count_other * n_own), axis=1)
         return jnp.stack([jnp.max(own * best, axis=0), jnp.max((1 - own) * best, axis=0)])
 

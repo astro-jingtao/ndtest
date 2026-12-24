@@ -1,6 +1,7 @@
 """Measure the running time of the Kolmogorov-Smirnov tests of the package.
 
-For each size in `--n`, two samples of that many points in `--dims` dimensions are drawn.
+For each size in `--n`, two samples of that many points in `--dims` dimensions are drawn,
+the second of `--n2` points when it is given.
 Sample 1 has independent standard normal coordinates and in sample 2 the last coordinate is
 the sum of the first and standard normal noise. In two dimensions the script times one
 evaluation of the statistic in one direction and one call of `ksnd2s` with its analytic
@@ -48,11 +49,11 @@ class Row:
     memory: Callable[[], str] | None = None
 
 
-def samples(n: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
-    """Return the two samples, arrays of shape (n, dims)."""
+def samples(n: int, n2: int, dims: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return the two samples, arrays of shape (n, dims) and (n2, dims)."""
     rng = np.random.default_rng(seed)
     x1 = rng.normal(0, 1, (n, dims))
-    x2 = rng.normal(0, 1, (n, dims))
+    x2 = rng.normal(0, 1, (n2, dims))
     x2[:, -1] += x2[:, 0]
     return x1, x2
 
@@ -314,8 +315,9 @@ def measure(args: argparse.Namespace, n: int, rows: list[Row], width: int) -> No
     width = max(36, width, max((len(row.label) for row in rows), default=0))
     for row in rows:
         smallest, median = per_call_ms(row.call, args.repeats)
+        sizes = f"n={n}" if args.n2 in (None, n) else f"n={n}+{args.n2}"
         text = (
-            f"{row.label:{width}s} d={args.dims} n={n}: "
+            f"{row.label:{width}s} d={args.dims} {sizes}: "
             f"min {smallest:.2f} ms, median {median:.2f} ms"
         )
         if row.memory is not None:
@@ -340,6 +342,7 @@ def parse_args() -> argparse.Namespace:
     """Parse command-line options for the Kolmogorov-Smirnov benchmark."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n", type=int, nargs="+", default=[10_000], help="points per sample")
+    parser.add_argument("--n2", type=int, default=None, help="points of the second sample")
     parser.add_argument("--dims", type=int, default=2, help="number of dimensions")
     parser.add_argument("--repeats", type=int, default=7, help="timed batches per measurement")
     parser.add_argument("--seed", type=int, default=0, help="seed of the sample generation")
@@ -441,7 +444,7 @@ def main() -> None:
     memory = device_memory(ks_jax) if ks_jax is not None and args.memory else None
 
     for n in args.n:
-        x1, x2 = samples(n, args.dims, args.seed)
+        x1, x2 = samples(n, args.n2 or n, args.dims, args.seed)
         rows = [] if args.jax_only else cpu_measurements(args, x1, x2, settings)
         if ks_jax is not None:
             names = jax_row_names(args) if args.row is None else [args.row]
