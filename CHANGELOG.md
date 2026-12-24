@@ -5,6 +5,7 @@
 ### Added
 
 - `ksnd2s` in one dimension runs a linear Fortran kernel at every size under `method="auto"`, and `method="kernel"` accepts one dimension: the pooled sample is sorted once and every split is one pass over the labels in that order, which returns the whole numbers of the matrix products and draws the same relabellings from the same `rng`, so the p-values of the two routes agree. With 200 relabellings at 10,000 points per sample the kernel takes 0.13 s against 0.89 s for the matrix products, and at 30,000 points 0.41 s against 6.3 s; the statistic alone takes 1.9 ms against 0.33 s at 10,000 points.
+- `tools/benchmark_energy.py --memory` reports the peak resident memory of every CPU row, each in a process of its own. With it, the memory figures of the row-block walk (`batch_size`) in the usage guide and in `docs/performance.md` are corrected: at 10,000 points per sample in three dimensions, 200 relabellings take 1.0 GB with `batch_size=2500` against 3.4 GB with the whole matrix, a third and not a twelfth, and the same time on a quiet machine.
 
 ### Fixed
 

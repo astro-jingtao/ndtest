@@ -14,7 +14,9 @@ joblib backend `--chunk-backend`. With `--block-bytes B ...` every budget of B M
 whole-sample mode (its `block_bytes`) and for `energynd2s_jax` in chunked mode (its
 `chunk_block_bytes`); `--work-cap` and
 `--inversion-bytes MIB ...` adjust the quadratic-law Imhof inversion when `--law quadratic` is
-timed, every inversion budget a row of its own.
+timed, every inversion budget a row of its own. With `--memory` every CPU row also reports the
+peak resident memory of its calls and runs in a process of its own, because the peak of a
+process never falls.
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 import os
+import resource
 import statistics
+import subprocess
 import sys
 import time
 
@@ -228,6 +232,8 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     """Reject incompatible CLI budget and mode combinations."""
     if args.batch_size is not None and args.chunk > 0:
         parser.error("--batch-size walks the pooled distance matrix: leave it out with --chunk")
+    if args.memory and args.jax_only:
+        parser.error("--memory reports the CPU rows: leave out --jax-only")
     if args.chunk == 0 and (
         any(j != 1 for j in args.chunk_n_jobs) or args.chunk_backend != "threading"
     ):
@@ -316,6 +322,13 @@ def parse_args() -> argparse.Namespace:
         help="chunk byte budgets in MiB for Imhof inversion under --law quadratic, each a row "
         "of its own",
     )
+    parser.add_argument(
+        "--memory",
+        action="store_true",
+        help="report the peak resident memory of every CPU row, each in a process of its own",
+    )
+    parser.add_argument("--row", type=int, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--jax", action="store_true", help="also time the jax backend")
     parser.add_argument("--jax-only", action="store_true", help="time the jax backend only")
     parser.add_argument(
@@ -329,6 +342,30 @@ def parse_args() -> argparse.Namespace:
         args.jax = True
     _validate_args(parser, args)
     return args
+
+
+def run_row(args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray, index: int) -> None:
+    """Time one CPU row of the size at hand in this process and print its line with the peak
+    resident memory of the process, in MiB."""
+    label, func = cpu_measurements(args, x1, x2)[index]
+    smallest, median = per_call_ms(func, args.repeats)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # ru_maxrss is in bytes on macOS and in kibibytes everywhere else
+    peak = peak / 2**20 if sys.platform == "darwin" else peak / 2**10
+    print(
+        f"{label:{48}s} d={args.dims} n={len(x1)}: min {smallest:.2f} ms, "
+        f"median {median:.2f} ms; peak RSS {peak:.0f} MiB",
+        flush=True,
+    )
+
+
+def run_isolated(args: argparse.Namespace, x1: np.ndarray, x2: np.ndarray) -> None:
+    """Run every CPU row of the size at hand in a process of its own."""
+    for index in range(len(cpu_measurements(args, x1, x2))):
+        subprocess.run(
+            [sys.executable, __file__, *sys.argv[1:], "--row", str(index), "--isolated"],
+            check=True,
+        )
 
 
 def main() -> None:
@@ -354,7 +391,13 @@ def main() -> None:
 
     for n in args.n:
         x1, x2 = samples(n, args.dims, args.seed)
+        if args.row is not None:
+            run_row(args, x1, x2, args.row)
+            continue
         rows = [] if args.jax_only else cpu_measurements(args, x1, x2)
+        if args.memory and rows and not args.isolated:
+            run_isolated(args, x1, x2)
+            rows = []
         if jax_tests is not None:
             rows += jax_measurements(args, x1, x2, **jax_tests)
         width = max(48, max((len(label) for label, _ in rows), default=0))
