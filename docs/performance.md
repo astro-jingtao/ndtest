@@ -45,7 +45,7 @@ The kernel returns the whole numbers of the matrix products and draws the same r
 
 ### Three and four dimensions: CPU and jax device
 
-Under `method="auto"`, `ksnd2s` selects between the sub-quadratic Fortran kernels and the quadratic matrix-product route by sample size: in three dimensions the $n \log^2 n$ kernel runs from 8,192 pooled points on and at every size when `permutations=0`; in four dimensions the $n \log^3 n$ kernel runs from 8,192 pooled points on and, with `permutations=0`, from 1,024 pooled points on. One dimension and five or more dimensions always use the matrix-product route. `method="kernel"` (two, three and four dimensions) and `method="matmul"` (any dimension) select either route explicitly.
+Under `method="auto"`, `ksnd2s` selects between the sub-quadratic Fortran kernels and the quadratic matrix-product route by sample size: in three dimensions the $n \log^2 n$ kernel runs from 8,192 pooled points on and at every size when `permutations=0`; in four dimensions the $n \log^3 n$ kernel runs from 8,192 pooled points on and, with `permutations=0`, from 1,024 pooled points on. One and two dimensions always take their Fortran kernels and five or more dimensions the matrix-product route. `method="kernel"` (one, two, three and four dimensions) and `method="matmul"` (any dimension) select either route explicitly.
 
 Measured `ksnd2s` times on the CPU (minima of 3 calls up to 10,000 points per sample; minima of 5 batches in a 20-core job at 50,000 points per sample):
 
