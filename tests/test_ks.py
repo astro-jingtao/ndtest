@@ -7,7 +7,7 @@ import threading
 import time
 import warnings
 
-from joblib import Parallel
+from joblib import Parallel, effective_n_jobs
 import numpy as np
 import pytest
 from scipy.stats import ks_2samp, kstwobign, pearsonr
@@ -443,6 +443,25 @@ class TestKsnd2s:
         x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
         with pytest.raises(ValueError, match="non-zero"):
             ksnd2s(x1, x2, permutations=5, rng=0, n_jobs=0)
+
+    def test_a_negative_job_count_reads_as_in_joblib(self, monkeypatch):
+        # -2 is all CPUs but one on every route, as joblib reads a negative count, and not
+        # two jobs: the matrix-product route, which splits the origins itself, asks joblib
+        # for the count joblib would use; the kernel routes hand the count over as it is
+        rng = np.random.default_rng(45)
+        x1, x2 = rng.normal(size=(60, 2)), rng.normal(size=(80, 2)) + 0.3
+        asked = []
+
+        def spy(**kwargs):
+            asked.append(kwargs["n_jobs"])
+            return Parallel(**kwargs)
+
+        monkeypatch.setattr("ndtest.ks.Parallel", spy)
+        serial = ksnd2s(x1, x2, permutations=40, rng=7, method="matmul")
+        assert ksnd2s(x1, x2, permutations=40, rng=7, n_jobs=-2, method="matmul") == serial
+        assert asked == [effective_n_jobs(-2)]
+        assert ksnd2s(x1, x2, permutations=40, rng=7, n_jobs=-2, method="kernel")[1:] == serial[1:]
+        assert asked[1:] == [-2]
 
     def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(25)

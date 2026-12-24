@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from joblib import Parallel, cpu_count, delayed
+from joblib import Parallel, delayed, effective_n_jobs
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import kstwobign
@@ -132,7 +132,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     n_jobs : int, optional
         The number of jobs. With the kernels each job runs relabellings; with the matrix
         products each job walks a contiguous range of the pooled points, for the observed
-        split and every relabelling together. If -1, all CPUs are used.
+        split and every relabelling together. -1 uses all CPUs and -2 all but one, as joblib
+        reads a negative count.
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
         takes one: a seed or a generator.
@@ -537,7 +538,8 @@ def _product_numerators(
     comparison = _Comparison(ranks, labels, both, n1)
     if n_jobs == 0:
         raise ValueError("n_jobs must be a non-zero integer")
-    workers = min(cpu_count() if n_jobs == -1 else abs(n_jobs), n)
+    # a negative count leaves CPUs idle as joblib reads it: -1 takes them all, -2 all but one
+    workers = min(effective_n_jobs(n_jobs), n)
     rows = _block_rows(
         n,
         ranks.shape[1],
