@@ -17,10 +17,10 @@ Each test function returns the statistic and the two one-sided p-values of the p
 import numpy as np
 from ndtest.ks import ksnd2s
 
-rng = np.random.default_rng(0)
+rng = np.random.default_rng(42)
 x1 = rng.normal(size=(1000, 2))
 x2 = rng.normal(size=(1000, 2))
-D, p_upper, p_lower = ksnd2s(x1, x2)
+D, p_upper, p_lower = ksnd2s(x1, x2, rng=0)
 ```
 
 Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the two permutation p-values of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with both p-values of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only and returns `p_lower` as None. In every other number of dimensions the permutation p-value is the one route, and `rng` seeds it:
@@ -29,7 +29,7 @@ Each sample is an array of shape (n, d), one row per point; in two dimensions th
 import numpy as np
 from ndtest.ks import ksnd2s
 
-rng = np.random.default_rng(0)
+rng = np.random.default_rng(42)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p_upper, p_lower = ksnd2s(x1, x2, permutations=200, rng=0)
@@ -43,7 +43,7 @@ A linear Fortran kernel handles one dimension, sub-quadratic kernels two (`n log
 import numpy as np
 from ndtest.ks_jax import ksnd2s_jax
 
-rng = np.random.default_rng(0)
+rng = np.random.default_rng(42)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(1000, 3)) + 0.1
 D, p_upper, p_lower = ksnd2s_jax(x1, x2, permutations=200, seed=0)
@@ -59,7 +59,7 @@ D, p_upper, p_lower = ksnd2s_jax(x1, x2, permutations=200, seed=0)
 import numpy as np
 from ndtest.energy import energy_null, energynd2s
 
-rng = np.random.default_rng(0)
+rng = np.random.default_rng(42)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(800, 3)) + 0.1
 statistic, p_upper, p_lower = energynd2s(x1, x2, permutations=200, rng=0)
@@ -74,7 +74,7 @@ Each sample is an array of shape (n, d), one row per point. The pooled distance 
 import numpy as np
 from ndtest.energy_jax import energynd2s_jax
 
-rng = np.random.default_rng(0)
+rng = np.random.default_rng(42)
 x1 = rng.normal(size=(1000, 3))
 x2 = rng.normal(size=(800, 3)) + 0.1
 statistic, p_upper, p_lower = energynd2s_jax(x1, x2, permutations=200, seed=0)
