@@ -783,7 +783,7 @@ class TestEnergyTestChunked:
         scale_xx, scale_yy = _chunk_within_scales(nx, ny, c, True)
         cx, cy = min(nx, c), min(ny, c)
         estimates = [
-            _chunk_energy_distance(x1[list(a)], x2[list(b)], scale_xx, scale_yy)
+            _chunk_energy_distance(x1[list(a)], x2[list(b)], scale_xx, scale_yy)[0]
             for a in itertools.combinations(range(nx), cx)
             for b in itertools.combinations(range(ny), cy)
         ]
@@ -1213,13 +1213,56 @@ class TestTieTolerance:
         for good in (0, 1e-8, 1, np.float32(1e-6), np.float64(0.5)):
             energynd2s(x1, x2, permutations=5, rng=0, r_tol=good)
 
-    def test_refused_outside_the_whole_sample_test(self, energy_samples):
+    def test_refused_with_the_closed_form_law(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
-        with pytest.raises(ValueError, match="whole-sample permutation test only"):
-            energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2, r_tol=0)
         for law in ("rank_one", "three_moment", "quadratic"):
-            with pytest.raises(ValueError, match="whole-sample permutation test only"):
+            with pytest.raises(ValueError, match="permutation test only"):
                 energynd2s(x1, x2, permutations=None, law=law, r_tol=1e-6)
-        # the default passes in both modes
+        # the default and other values pass in chunked mode
         energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2)
-        energynd2s(x1, x2, permutations=None, law="three_moment")
+        energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2, r_tol=1e-4)
+
+    def test_chunked_mode_counts_the_ties_at_the_default(self):
+        # With chunk_size covering the whole sample a chunked estimate is the energy
+        # distance of the whole split, so every relabelling with the observed |k1 - k2| is
+        # a tie and the exact p-values follow from the counts of nonzero values alone, as
+        # the relabellings do from the generators that rng spawns: the ties of the chunked
+        # estimates differ from the observed one by at most 4e-16 of the mean sub-sample
+        # distance, so the default takes them all in and the exact comparison leaves them
+        # to one side
+        x1, x2 = self._binary(100, 0.05, 0.1, 7)
+        pooled = np.concatenate((x1[:, 0] != 0, x2[:, 0] != 0))
+        k_obs, k_total = pooled[:100].sum(), pooled.sum()
+        for permutations, seed in ((100, 0), (200, 11)):
+            children = np.random.default_rng(seed).spawn(permutations + 1)
+            k1 = np.array([pooled[c.permutation(200)[:100]].sum() for c in children[1:]])
+            level = (2 * k1 - k_total) ** 2
+            observed = (2 * k_obs - k_total) ** 2
+            exact = (
+                (1 + np.sum(level >= observed)) / (1 + permutations),
+                (1 + np.sum(level <= observed)) / (1 + permutations),
+            )
+            options = {
+                "permutations": permutations,
+                "rng": seed,
+                "chunk_size": 100,
+                "chunk_iter": 2,
+            }
+            assert energynd2s(x1, x2, **options)[1:] == exact
+            _, p_upper, p_lower = energynd2s(x1, x2, r_tol=0, **options)
+            assert p_upper <= exact[0]
+            assert p_lower <= exact[1]
+            assert p_upper + p_lower < sum(exact)
+
+    def test_chunked_mode_leaves_continuous_samples_unchanged(self, energy_samples):
+        x1, x2 = energy_samples(n_x=300, n_y=300)
+        options = {"permutations": 200, "rng": 3, "chunk_size": 100, "chunk_iter": 5}
+        whole = energynd2s(x1, x2, **options)
+        assert whole == energynd2s(x1, x2, r_tol=0, **options)
+        # a tolerance that reaches estimates which are not ties counts them in both tails
+        wide = energynd2s(x1, x2, r_tol=1e-3, **options)
+        assert wide[0] == whole[0]
+        assert 0 < whole[1] < 1
+        assert 0 < whole[2] < 1
+        assert wide[1] > whole[1]
+        assert wide[2] > whole[2]

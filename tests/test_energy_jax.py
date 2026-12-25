@@ -1253,13 +1253,43 @@ class TestTieTolerance:
         for good in (0, 1e-5, 3e-5, 1, np.float32(1e-6), np.float64(0.5)):
             energynd2s_jax(x1, x2, permutations=5, seed=0, r_tol=good)
 
-    def test_refused_outside_the_test_on_the_whole_samples(self, energy_samples):
+    def test_refused_with_the_closed_form_law(self, energy_samples):
         x1, x2 = energy_samples(n_x=20, n_y=20)
-        with pytest.raises(ValueError, match="whole samples only"):
-            energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2, r_tol=3e-5)
         for law in ("rank_one", "three_moment", "quadratic"):
-            with pytest.raises(ValueError, match="whole samples only"):
+            with pytest.raises(ValueError, match="permutation p-values only"):
                 energynd2s_jax(x1, x2, permutations=None, law=law, r_tol=3e-5)
-        # the default passes in both modes
+        # the default and other values pass in chunked mode
         energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2)
-        energynd2s_jax(x1, x2, permutations=None, law="three_moment")
+        energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2, r_tol=1e-5)
+
+    def test_chunked_mode_takes_the_ties_at_a_tolerance(self):
+        # With chunk_size covering the whole sample a chunked estimate is the energy
+        # distance of the whole split, so every relabelling with the observed |k1 - k2| is
+        # a tie and the exact p-values follow from the counts of nonzero values alone, as
+        # the orders do from the second key that the test splits its seed into: the ties
+        # of the float32 estimates lie within 1e-6 of the mean sub-sample distance, less
+        # than the whole-sample rounding, so 1e-5 takes them all in where the default
+        # leaves them to one side
+        x1, x2 = self._binary(100, 0.05, 0.1, 7)
+        pooled = np.concatenate((x1[:, 0] != 0, x2[:, 0] != 0)).astype(float)
+        k_obs, k_total = pooled[:100].sum(), pooled.sum()
+        for permutations, seed in ((100, 0), (200, 11)):
+            key_relabelled = jax.random.split(jax.random.PRNGKey(seed), 4)[1]
+            orders = np.asarray(_permutation_rows(key_relabelled, permutations, 200))
+            level = (2 * np.array([pooled[o[:100]].sum() for o in orders]) - k_total) ** 2
+            observed = (2 * k_obs - k_total) ** 2
+            exact = (
+                (1 + np.sum(level >= observed)) / (1 + permutations),
+                (1 + np.sum(level <= observed)) / (1 + permutations),
+            )
+            options = {
+                "permutations": permutations,
+                "seed": seed,
+                "chunk_size": 100,
+                "chunk_iter": 2,
+            }
+            assert energynd2s_jax(x1, x2, r_tol=1e-5, **options)[1:] == exact
+            _, p_upper, p_lower = energynd2s_jax(x1, x2, **options)
+            assert p_upper <= exact[0]
+            assert p_lower <= exact[1]
+            assert p_upper + p_lower < sum(exact)

@@ -295,15 +295,20 @@ def _chunk_within_scales(
     return (nx - 1) / nx * c_x / (c_x - 1), (ny - 1) / ny * c_y / (c_y - 1)
 
 
-def _chunk_energy_distance(a: np.ndarray, b: np.ndarray, scale_xx: float, scale_yy: float) -> float:
-    """Sub-sample energy distance with within-sample mean multipliers `scale_xx` and `scale_yy`."""
+def _chunk_energy_distance(
+    a: np.ndarray, b: np.ndarray, scale_xx: float, scale_yy: float
+) -> tuple[float, float]:
+    """Sub-sample energy distance with within-sample mean multipliers `scale_xx` and
+    `scale_yy`, and the mean of the pooled distance matrix of the sub-sample pair, the
+    scale of a tie in chunked estimation."""
     na, nb = len(a), len(b)
     z = np.concatenate((a, b), axis=0)
     d = cdist(z, z)
-    e_xx = d[:na, :na].sum() / na**2
-    e_yy = d[na:, na:].sum() / nb**2
-    e_xy = d[:na, na:].sum() / (na * nb)
-    return float(2 * e_xy - scale_xx * e_xx - scale_yy * e_yy)
+    s_xx, s_yy, s_xy = d[:na, :na].sum(), d[na:, na:].sum(), d[:na, na:].sum()
+    e_xx, e_yy, e_xy = s_xx / na**2, s_yy / nb**2, s_xy / (na * nb)
+    return float(2 * e_xy - scale_xx * e_xx - scale_yy * e_yy), (s_xx + s_yy + 2 * s_xy) / (
+        na + nb
+    ) ** 2
 
 
 def _energy_test_chunked(  # noqa: PLR0913 - the options are those of the test
@@ -318,6 +323,7 @@ def _energy_test_chunked(  # noqa: PLR0913 - the options are those of the test
     chunk_unbiased: bool = False,
     n_jobs: int = 1,
     backend: str | None = "threading",
+    r_tol: float = 0.0,
 ) -> tuple[float, int, int]:
     """Chunked permutation loop: every statistic is estimated on sub-samples.
 
@@ -325,7 +331,8 @@ def _energy_test_chunked(  # noqa: PLR0913 - the options are those of the test
     sub-samples drawn without replacement, and each permutation shuffles the pooled sample
     before re-estimating. When ``chunk_unbiased=True``, within-sample means exclude
     sub-sample self-pairs and scale by ``(N - 1) / N`` so the expectation equals the
-    whole-sample V-statistic energy distance.
+    whole-sample V-statistic energy distance. A relabelled estimate within ``r_tol`` times
+    the mean sub-sample distance of the observed estimate is a tie and counts in both tails.
 
     Every statistic, the observed one and that of every relabelling, draws its random
     numbers from a generator that ``rng`` spawns for it, so a statistic depends on its
@@ -336,20 +343,24 @@ def _energy_test_chunked(  # noqa: PLR0913 - the options are those of the test
     n_all = z.shape[0]
     scale_xx, scale_yy = _chunk_within_scales(nx, n_all - nx, chunk_size, chunk_unbiased)
 
-    def chunk_estimate(a: np.ndarray, b: np.ndarray, draws: np.random.Generator) -> float:
-        est = 0.0
+    def chunk_estimate(
+        a: np.ndarray, b: np.ndarray, draws: np.random.Generator
+    ) -> tuple[float, float]:
+        est = mean = 0.0
         for _ in range(chunk_iter):
             idx_a = draws.choice(len(a), size=min(len(a), chunk_size), replace=False)
             idx_b = draws.choice(len(b), size=min(len(b), chunk_size), replace=False)
-            est += _chunk_energy_distance(a[idx_a], b[idx_b], scale_xx, scale_yy)
-        return est / chunk_iter
+            distance, mean_distance = _chunk_energy_distance(a[idx_a], b[idx_b], scale_xx, scale_yy)
+            est += distance
+            mean += mean_distance
+        return est / chunk_iter, mean / chunk_iter
 
     def relabelled(draws: np.random.Generator) -> float:
         zp = z[draws.permutation(n_all)]
-        return chunk_estimate(zp[:nx], zp[nx:], draws)
+        return chunk_estimate(zp[:nx], zp[nx:], draws)[0]
 
     children = rng.spawn(permutations + 1)
-    test_stat = chunk_estimate(x1, x2, children[0])
+    test_stat, mean_distance = chunk_estimate(x1, x2, children[0])
     if permutations == 0:
         return test_stat, 0, 0
     stats = np.asarray(
@@ -358,7 +369,12 @@ def _energy_test_chunked(  # noqa: PLR0913 - the options are those of the test
         ),
         dtype=float,
     )
-    return test_stat, int(np.sum(stats >= test_stat)), int(np.sum(stats <= test_stat))
+    tol = r_tol * mean_distance
+    return (
+        test_stat,
+        int(np.sum(stats >= test_stat - tol)),
+        int(np.sum(stats <= test_stat + tol)),
+    )
 
 
 def _check_chunk_jobs(n_jobs: int, backend: str | None, *, chunked: bool) -> tuple[int, str | None]:
@@ -1023,7 +1039,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     statistic lies, toward the high end when the two samples differ, toward the low end
     when they are closer together than random relabellings of the pooled sample make them,
     and the two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. A relabelling whose
-    statistic equals the observed one is a tie and counts in both tails (``r_tol``). With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
+    statistic equals the observed one is a tie and counts in both tails (``r_tol``), in chunked mode too, where the scale of the tie is the mean distance of the sub-samples. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
     estimate instead of the energy distance of the whole samples: each statistic, the
     observed one and that of every relabelling, is the average of ``chunk_iter`` energy
     distances, each between random sub-samples of ``chunk_size`` points of the two samples.
@@ -1103,8 +1119,12 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         within ``r_tol`` times that mean of the observed statistic is a tie: it counts in both
         tails, so the two p-values only grow. 0 compares exactly. On continuous samples the
         default takes in about one relabelling in a hundred thousand as well
-        (``docs/energy_usage.md`` gives the measurements). Non-default values are refused in
-        chunked mode, which compares Monte Carlo estimates, and with ``permutations=None``.
+        (``docs/energy_usage.md`` gives the measurements). In chunked mode, which builds no
+        pooled matrix, the scale is the mean distance of the sub-samples of the observed
+        estimate, averaged over its ``chunk_iter`` draws: a tie of a chunked estimate lies
+        within ``1e-15`` of it and the nearest estimate that is not a tie at ``1e-3``, so the
+        default takes in the ties alone. Non-default values are refused with
+        ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated by Imhof's
         inversion under ``permutations=None`` and ``law='quadratic'`` before falling back
@@ -1138,8 +1158,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid, or
         the options name no test: ``law`` with a number of relabellings, ``permutations=None``
         with the chunk options, ``batch_size`` with the chunk options or
-        ``law='quadratic'``, a non-default ``block_bytes`` or ``r_tol`` outside the
-        whole-sample permutation test, ``chunk_n_jobs`` as 0 or not an integer, a non-default
+        ``law='quadratic'``, a non-default ``block_bytes`` outside the whole-sample
+        permutation test, a non-default ``r_tol`` with ``permutations=None``,
+        ``chunk_n_jobs`` as 0 or not an integer, a non-default
         ``chunk_n_jobs`` or ``chunk_backend`` outside chunked mode, or a non-default
         ``work_cap`` / ``inversion_bytes`` outside ``law='quadratic'``.
     """
@@ -1156,8 +1177,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         ),
     )
     r_tol = _check_relative_tolerance("r_tol", r_tol)
-    if (law is not None or chunked) and r_tol != _R_TOL:
-        raise ValueError("r_tol applies to the whole-sample permutation test only in energynd2s")
+    if law is not None and r_tol != _R_TOL:
+        raise ValueError("r_tol applies to the permutation test only in energynd2s")
     chunk_n_jobs, chunk_backend = _check_chunk_jobs(chunk_n_jobs, chunk_backend, chunked=chunked)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     x1, x2 = _as_energy_samples(x1, x2)
@@ -1213,6 +1234,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             chunk_unbiased=chunk_unbiased,
             n_jobs=chunk_n_jobs,
             backend=chunk_backend,
+            r_tol=r_tol,
         )
 
     return _assemble_pvalue(test_stat, count_ge, count_le, permutations=permutations)

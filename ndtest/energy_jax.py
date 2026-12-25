@@ -681,7 +681,8 @@ def _chunked_statistics(
     of random sub-samples, one of each sample. A sub-sample is a block of `chunk_size`
     consecutive points of its sample in the order of the split, from a start that ``keys``
     gives to every estimate, to the end of the sample and around: a sub-sample drawn without
-    replacement."""
+    replacement. Returns, per order, the estimate and the mean of the pooled distance
+    matrices of its sub-sample pairs, the scale of a tie; shape ``(len(orders), 2)``."""
     ny = z.shape[0] - nx
     c_a, c_b = min(chunk_size, nx), min(chunk_size, ny)
     scale_xx, scale_yy = _chunk_within_scales(nx, ny, chunk_size, chunk_unbiased)
@@ -690,7 +691,13 @@ def _chunked_statistics(
         d_xx = _jax_cdist(a, a)
         d_yy = _jax_cdist(b, b)
         d_xy = _jax_cdist(a, b)
-        return 2.0 * jnp.mean(d_xy) - scale_xx * jnp.mean(d_xx) - scale_yy * jnp.mean(d_yy)
+        s_xx, s_yy, s_xy = jnp.sum(d_xx), jnp.sum(d_yy), jnp.sum(d_xy)
+        return jnp.stack(
+            [
+                2.0 * jnp.mean(d_xy) - scale_xx * jnp.mean(d_xx) - scale_yy * jnp.mean(d_yy),
+                (s_xx + s_yy + 2 * s_xy) / (a.shape[0] + b.shape[0]) ** 2,
+            ]
+        )
 
     def estimate(order: jax.Array, key: jax.Array) -> jax.Array:
         key_a, key_b = jax.random.split(key)
@@ -698,12 +705,12 @@ def _chunked_statistics(
         starts_b = jax.random.randint(key_b, (chunk_iter,), 0, ny)
         pos_a = (starts_a[:, None] + jnp.arange(c_a)[None, :]) % nx
         pos_b = nx + (starts_b[:, None] + jnp.arange(c_b)[None, :]) % ny
-        return jnp.mean(jax.vmap(chunk_distance)(z[order[pos_a]], z[order[pos_b]]))
+        return jnp.mean(jax.vmap(chunk_distance)(z[order[pos_a]], z[order[pos_b]]), axis=0)
 
     return jax.lax.map(lambda args: estimate(*args), (orders, keys))
 
 
-def _energy_test_chunked_jax(
+def _energy_test_chunked_jax(  # noqa: PLR0913 - the options are those of the test; a grouping would change the call
     z: jax.Array,
     permutations: int,
     seed: int,
@@ -713,8 +720,11 @@ def _energy_test_chunked_jax(
     chunk_iter: int,
     chunk_unbiased: bool = False,
     chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
-) -> tuple[jax.Array, int, int]:
-    """Observed statistic and the two tail counts of the chunked test on the device.
+    r_tol: float = 0.0,
+) -> tuple[float, int, int]:
+    """Observed statistic and the two tail counts of the chunked test on the device, a
+    relabelled estimate within ``r_tol`` times the mean sub-sample distance of the observed
+    estimate counting in both tails.
 
     The relabellings are the rows of :func:`_permutation_rows` under `seed`, drawn in blocks
     whose int32 orders stay within `chunk_block_bytes`; a row depends on the seed and on its number
@@ -745,9 +755,11 @@ def _energy_test_chunked_jax(
         )
     else:
         observed = _observed_order(key_observed, nx, n)
-    test_stat = _energy_test_chunked_jax_kernel(
-        z, observed[None], key_observed_starts[None], **options
+    observed_estimate = np.asarray(
+        _energy_test_chunked_jax_kernel(z, observed[None], key_observed_starts[None], **options)
     )[0]
+    test_stat, mean_distance = float(observed_estimate[0]), float(observed_estimate[1])
+    tol = r_tol * mean_distance
     count_ge = count_le = 0
     block = _chunk_block_size(n, chunk_block_bytes)
     for begin in range(0, permutations, block):
@@ -757,13 +769,13 @@ def _energy_test_chunked_jax(
             keys_starts = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(
                 key_starts, jnp.arange(begin, end)
             )
-            stats = _energy_test_chunked_jax_kernel(z, orders, keys_starts, **options)
+            stats = _energy_test_chunked_jax_kernel(z, orders, keys_starts, **options)[:, 0]
         else:
             stats = _energy_test_chunked_jax_kernel_drawn(
                 z, key_relabelled, key_starts, begin, draws=end - begin, **options
-            )
-        count_ge += int(jnp.sum(stats >= test_stat))
-        count_le += int(jnp.sum(stats <= test_stat))
+            )[:, 0]
+        count_ge += int(jnp.sum(stats >= test_stat - tol))
+        count_le += int(jnp.sum(stats <= test_stat + tol))
     return test_stat, count_ge, count_le
 
 
@@ -854,18 +866,20 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         and ``batch_size`` blocks the pooled distance matrix there.
     r_tol : float, default=0
         Ties of the permutation comparison, relative to the mean of the pooled distance
-        matrix, as in :func:`ndtest.energy.energynd2s`; 0 compares exactly. The default is 0
-        because the float32 of the device rounds a tie to within `2.5e-5` of that mean at
-        most, a hundred to two hundred of its roundings by the version of XLA, where a
-        continuous sample has relabelled statistics that are not ties at `1e-7`: a tolerance
-        wide enough for the ties takes in statistics that are not ties too. `3e-5` takes in
-        every tie of a binary feature at 5 percent, whose nearest other statistic lies at
-        `1.6e-4` times that mean, and 0.85 to 4.4 percent of the relabellings of continuous
-        samples, each p-value growing by that share; a balanced binary feature has its
-        nearest other statistic at `5e-5` times that mean and above, too close to the
-        rounding for a tolerance to separate the two. Under jax's 64-bit mode the
-        discrepancies are those of the CPU test and `1e-8` takes in the ties alone.
-        Non-default values are refused in chunked mode and with ``permutations=None``.
+        matrix, as in :func:`ndtest.energy.energynd2s`; in chunked mode, relative to the
+        mean distance of the sub-samples of the observed estimate. 0 compares exactly. The
+        default is 0 because the float32 of the device rounds a tie to within `2.5e-5` of
+        that mean at most, a hundred to two hundred of its roundings by the version of XLA,
+        where a continuous sample has relabelled statistics that are not ties at `1e-7`: a
+        tolerance wide enough for the ties takes in statistics that are not ties too. `3e-5`
+        takes in every tie of a binary feature at 5 percent, whose nearest other statistic
+        lies at `1.6e-4` times that mean, and 0.85 to 4.4 percent of the relabellings of
+        continuous samples, each p-value growing by that share; a balanced binary feature has
+        its nearest other statistic at `5e-5` times that mean and above, too close to the
+        rounding for a tolerance to separate the two. In chunked mode the sub-samples are
+        smaller and their sums round less, so the window is wider there. Under jax's 64-bit
+        mode the discrepancies are those of the CPU test and `1e-8` takes in the ties alone.
+        Non-default values are refused with ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated on the host by
         Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` before
@@ -900,7 +914,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, `batch_size` with the chunk options, the quadratic law with
         `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, a non-default
-        `r_tol` in chunked mode or with ``permutations=None``, or a non-default
+        `r_tol` with ``permutations=None``, or a non-default
         `work_cap` / `inversion_bytes` outside ``law='quadratic'``. The sample checks do not
         run with ``skip_check=True``.
     TypeError
@@ -920,8 +934,8 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         ),
     )
     r_tol = _check_relative_tolerance("r_tol", r_tol)
-    if (law is not None or chunked) and r_tol != 0.0:
-        raise ValueError("r_tol applies to the test on the whole samples only in energynd2s_jax")
+    if law is not None and r_tol != 0.0:
+        raise ValueError("r_tol applies to the permutation p-values only in energynd2s_jax")
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     x1, x2 = _as_jax_energy_samples(x1, x2, skip_check=skip_check)
     batch_size, chunk_size, chunk_iter = _check_layout(
@@ -955,6 +969,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             chunk_iter=chunk_iter,
             chunk_unbiased=chunk_unbiased,
             chunk_block_bytes=chunk_block_bytes,
+            r_tol=r_tol,
         )
         return _assemble_pvalue(test_stat, count_ge, count_le, permutations=permutations)
     n = x1.shape[0] + x2.shape[0]
