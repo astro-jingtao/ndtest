@@ -5,6 +5,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 import warnings
 
@@ -212,14 +213,18 @@ class TestFloat64Route:
             """
         )
         env = {**os.environ, "JAX_ENABLE_X64": "1", "JAX_PLATFORMS": "cpu"}
-        run = subprocess.run(
-            [sys.executable, "-c", script],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
+        # the interpreter starts in an empty directory: from the checkout it would import
+        # the source tree first, where the package has no compiled extension
+        with tempfile.TemporaryDirectory() as empty:
+            run = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=empty,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
         assert run.returncode == 0, run.stderr
         assert "ok" in run.stdout
 
