@@ -105,10 +105,11 @@ Every option has one meaning across the four test functions. A cell holds the de
 | `chunk_n_jobs`, `chunk_backend` | `int`, `str \| None` | joblib jobs that evaluate the relabellings of the chunked test, and their backend | -- (no chunked mode) | -- (no chunked mode) | `1`, `"threading"` | -- (no chunked-mode jobs: the chunked relabellings run in one jitted call per block) |
 | `chunk_block_bytes` | `int` | byte budget of one block of relabelling orders of the chunked test | -- (no chunked mode) | -- (no chunked mode) | -- (one relabelling drawn at a time: no block of orders) | `2**26` |
 | `block_bytes` | `int` | byte budget of one block of relabellings of the whole-sample test | -- (relabellings not blocked) | -- (relabellings not blocked) | `2**28` | -- (relabellings not blocked) |
+| `r_tol` | `float` | ties of the permutation comparison: a relabelled statistic within `r_tol` times the mean pooled distance of the observed one counts in both tails | -- (whole numbers compared exactly) | -- (whole numbers compared exactly) | `1e-8` | -- (compares exactly; in float32 no tolerance tells a tie from the nearest other statistics) |
 | `law` | `str \| None` | law of the closed-form null that gives the p-value with `permutations=None` | -- (one approximation, in two dimensions) | -- (one approximation, in two dimensions) | `None` (`"three_moment"` with `permutations=None`; refused beside a count) | `None` (`"three_moment"` with `permutations=None`; refused beside a count) |
 | `work_cap`, `inversion_bytes` | `int \| None`, `int` | work cap and byte budget of Imhof's inversion under `law="quadratic"` | -- (no inversion) | -- (no inversion) | `20_000_000`, `2**24` | `20_000_000`, `2**24` |
 
-Every byte budget, cap and count is validated as a positive integer, and a budget that a mode does not use is refused in that mode when it is not left at its default.
+Every byte budget, cap and count is validated as a positive integer, `r_tol` as a finite number of at least 0, and a budget or tolerance that a mode does not use is refused in that mode when it is not left at its default.
 
 ## Kolmogorov–Smirnov test or energy test
 

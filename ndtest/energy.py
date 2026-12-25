@@ -59,6 +59,11 @@ _QF_WORK = 20_000_000
 # entries, enough for a chunk of 2^21 / (16 * n_terms) panels
 _INVERSION_BYTES = 2**24
 
+# A relabelled statistic within this fraction of the mean of the pooled distance matrix of
+# the observed statistic is a tie and counts in both tails: the two are sums of the same
+# distances in different orders, so a tie differs from the observed statistic by a rounding
+_R_TOL = 1e-8
+
 
 def _as_energy_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
     """Validate and convert two energy-test samples to 2D float64 arrays."""
@@ -186,9 +191,11 @@ def _energy_test_full_blocked(
     *,
     batch_size: int,
     block_bytes: int = _PERM_BLOCK_BYTES,
+    r_tol: float = 0.0,
 ) -> tuple[np.float64, int, int]:
     """Full-sample permutation test walking row slabs of ``batch_size`` pooled points
-    without materializing the ``(N, N)`` distance matrix."""
+    without materializing the ``(N, N)`` distance matrix. A relabelled statistic within
+    ``r_tol`` times the mean of the distance matrix of the observed one counts in both tails."""
     n_all = z.shape[0]
     ny = n_all - nx
     slabs = _row_slabs(n_all, batch_size)
@@ -222,7 +229,12 @@ def _energy_test_full_blocked(
         s_yy = total - s_xx - 2.0 * s_xy
         relabelled[start : start + size] = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
     test_stat = np.float64(_energy_from_block_sums(obs_xx, obs_yy, obs_xy, nx, ny))
-    return test_stat, int(np.sum(relabelled >= test_stat)), int(np.sum(relabelled <= test_stat))
+    tol = r_tol * total / n_all**2
+    return (
+        test_stat,
+        int(np.sum(relabelled >= test_stat - tol)),
+        int(np.sum(relabelled <= test_stat + tol)),
+    )
 
 
 def _energy_test_full(
@@ -234,18 +246,20 @@ def _energy_test_full(
     *,
     block_bytes: int = _PERM_BLOCK_BYTES,
     batch_size: int | None = None,
+    r_tol: float = 0.0,
 ) -> tuple[np.float64, int, int]:
     """Full-sample permutation test on the pooled distance matrix.
 
     Returns the observed statistic, the number of permuted statistics at least
-    as large, and the number at most as large. With `batch_size` the matrix is
-    walked in row slabs of that many pooled points, one slab alive at a time,
-    instead of being held whole.
+    as large, and the number at most as large; a permuted statistic within
+    ``r_tol`` times the mean of the matrix of the observed one is a tie and counts
+    in both. With `batch_size` the matrix is walked in row slabs of that many
+    pooled points, one slab alive at a time, instead of being held whole.
     """
     nx = len(x1)
     if batch_size is not None:
         return _energy_test_full_blocked(
-            z, nx, permutations, rng, batch_size=batch_size, block_bytes=block_bytes
+            z, nx, permutations, rng, batch_size=batch_size, block_bytes=block_bytes, r_tol=r_tol
         )
     n_all = z.shape[0]
     ny = n_all - nx
@@ -255,7 +269,12 @@ def _energy_test_full(
     s_xy = d[:nx, nx:].sum()
     test_stat = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
     permuted = _permuted_energy_stats(d, nx, permutations, rng, block_bytes=block_bytes)
-    return test_stat, int(np.sum(permuted >= test_stat)), int(np.sum(permuted <= test_stat))
+    tol = r_tol * (s_xx + s_yy + 2 * s_xy) / n_all**2
+    return (
+        test_stat,
+        int(np.sum(permuted >= test_stat - tol)),
+        int(np.sum(permuted <= test_stat + tol)),
+    )
 
 
 def _chunk_within_scales(
@@ -629,6 +648,18 @@ def _check_mode_budget(
     return value
 
 
+def _check_relative_tolerance(name: str, value: object) -> float:
+    """Validate a relative tolerance: a finite number of at least 0 (booleans refused)."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.integer, np.floating))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be a finite non-negative number, not {value!r}")
+    return float(value)
+
+
 def _check_quadratic_budgets(
     work_cap: int | None,
     inversion_bytes: int,
@@ -978,6 +1009,7 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     chunk_backend: str | None = "threading",
     law: str | None = None,
     block_bytes: int = _PERM_BLOCK_BYTES,
+    r_tol: float = _R_TOL,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
 ) -> tuple[float, float, float | None]:
@@ -990,7 +1022,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     permutation null; their smaller one names the side of the null on which the observed
     statistic lies, toward the high end when the two samples differ, toward the low end
     when they are closer together than random relabellings of the pooled sample make them,
-    and the two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
+    and the two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. A relabelling whose
+    statistic equals the observed one is a tie and counts in both tails (``r_tol``). With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
     estimate instead of the energy distance of the whole samples: each statistic, the
     observed one and that of every relabelling, is the average of ``chunk_iter`` energy
     distances, each between random sub-samples of ``chunk_size`` points of the two samples.
@@ -1061,6 +1094,17 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         ``(block, N + M)`` 8-byte arrays: indices, masks and ``masks @ d``; default 256 MiB).
         Non-default values are refused in chunked mode, which draws one relabelling at a
         time, and with ``permutations=None``.
+    r_tol : float, default=1e-8
+        Ties of the permutation comparison, relative to the mean of the pooled distance
+        matrix. The observed statistic and those of the relabellings are sums of the same
+        distances in different orders, so a relabelling whose statistic equals the observed
+        one in exact arithmetic (a tie, as on discrete samples) differs from it by a rounding,
+        and the sign of that rounding alone would decide the tail it counts in. A relabelling
+        within ``r_tol`` times that mean of the observed statistic is a tie: it counts in both
+        tails, so the two p-values only grow. 0 compares exactly. On continuous samples the
+        default takes in about one relabelling in a hundred thousand as well
+        (``docs/energy_usage.md`` gives the measurements). Non-default values are refused in
+        chunked mode, which compares Monte Carlo estimates, and with ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated by Imhof's
         inversion under ``permutations=None`` and ``law='quadratic'`` before falling back
@@ -1094,8 +1138,8 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid, or
         the options name no test: ``law`` with a number of relabellings, ``permutations=None``
         with the chunk options, ``batch_size`` with the chunk options or
-        ``law='quadratic'``, a non-default ``block_bytes`` outside the whole-sample
-        permutation test, ``chunk_n_jobs`` as 0 or not an integer, a non-default
+        ``law='quadratic'``, a non-default ``block_bytes`` or ``r_tol`` outside the
+        whole-sample permutation test, ``chunk_n_jobs`` as 0 or not an integer, a non-default
         ``chunk_n_jobs`` or ``chunk_backend`` outside chunked mode, or a non-default
         ``work_cap`` / ``inversion_bytes`` outside ``law='quadratic'``.
     """
@@ -1111,6 +1155,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
             "block_bytes applies to the whole-sample permutation test only in energynd2s"
         ),
     )
+    r_tol = _check_relative_tolerance("r_tol", r_tol)
+    if (law is not None or chunked) and r_tol != _R_TOL:
+        raise ValueError("r_tol applies to the whole-sample permutation test only in energynd2s")
     chunk_n_jobs, chunk_backend = _check_chunk_jobs(chunk_n_jobs, chunk_backend, chunked=chunked)
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     x1, x2 = _as_energy_samples(x1, x2)
@@ -1145,7 +1192,14 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
 
     if chunk_size is None:
         test_stat, count_ge, count_le = _energy_test_full(
-            x1, x2, z, permutations, rng, block_bytes=block_bytes, batch_size=batch_size
+            x1,
+            x2,
+            z,
+            permutations,
+            rng,
+            block_bytes=block_bytes,
+            batch_size=batch_size,
+            r_tol=r_tol,
         )
     else:
         test_stat, count_ge, count_le = _energy_test_chunked(

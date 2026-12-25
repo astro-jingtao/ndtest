@@ -14,6 +14,7 @@ from ndtest.energy import (
     _INVERSION_BYTES,
     _PERM_BLOCK_BYTES,
     _QF_WORK,
+    _R_TOL,
     _chunk_energy_distance,
     _chunk_within_scales,
     _inversion_chunk_panels,
@@ -1144,3 +1145,81 @@ class TestBudgets:
                 energy_null(x1, x2, law=law, inversion_bytes=4096)
             with pytest.raises(ValueError, match="law='quadratic' only"):
                 energynd2s(x1, x2, permutations=None, law=law, inversion_bytes=4096)
+
+
+class TestTieTolerance:
+    """`r_tol`, the ties of the permutation comparison of `energynd2s`."""
+
+    @staticmethod
+    def _binary(n: int, p0: float, delta: float, seed: int) -> tuple[np.ndarray, np.ndarray]:
+        """Two samples of one binary feature: ``delta`` with probability ``p0``, else 0."""
+        rng = np.random.default_rng(seed)
+        return (
+            np.where(rng.random((n, 1)) < p0, delta, 0.0),
+            np.where(rng.random((n, 1)) < p0, delta, 0.0),
+        )
+
+    def test_default_is_declared_in_the_signature(self):
+        assert inspect.signature(energynd2s).parameters["r_tol"].default == _R_TOL == 1e-8
+
+    def test_ties_of_a_discrete_sample_count_in_both_tails(self):
+        # The statistic of a binary feature is 2 delta (k1 - k2)^2 / n^2, so every relabelling
+        # with the observed |k1 - k2| is a tie. At delta = 0.1 the sums of the relabelled
+        # statistics round differently from the three slices of the observed one, at delta = 1
+        # they are exact: the default gives the p-values of the exact sums, on both routes,
+        # where r_tol=0 leaves the ties to one side (seed 7: all below, p_upper too small)
+        x1, x2 = self._binary(1000, 0.05, 0.1, 7)
+        exact = energynd2s(x1 * 10, x2 * 10, permutations=200, rng=11)[1:]
+        assert energynd2s(x1, x2, permutations=200, rng=11)[1:] == exact
+        assert energynd2s(x1, x2, permutations=200, rng=11, batch_size=333)[1:] == exact
+        strict = energynd2s(x1, x2, permutations=200, rng=11, r_tol=0)[1:]
+        assert strict[0] < exact[0]
+        assert strict[1] == exact[1]
+        # the exact sums need no tolerance: the sample at delta = 1 is its own reference
+        y1, y2 = self._binary(1000, 0.05, 1.0, 7)
+        assert energynd2s(y1, y2, permutations=200, rng=11, r_tol=0)[1:] == exact
+
+    def test_continuous_samples_are_unchanged(self, energy_samples):
+        # the nearest relabelled statistic of continuous samples lies far above 1e-8 times
+        # the mean of the distance matrix, on both routes
+        x1, x2 = energy_samples(n_x=300, n_y=300)
+        whole = energynd2s(x1, x2, permutations=500, rng=3)
+        for batch_size in (None, 97):
+            kw = {} if batch_size is None else {"batch_size": batch_size}
+            default = energynd2s(x1, x2, permutations=500, rng=3, **kw)
+            assert default == energynd2s(x1, x2, permutations=500, rng=3, r_tol=0, **kw)
+        # a tolerance wide enough to reach statistics that are not ties counts them in both
+        # tails of a null sample: each p-value only grows
+        wide = energynd2s(x1, x2, permutations=500, rng=3, r_tol=1e-4)
+        assert wide[0] == whole[0]
+        assert 0 < whole[1] < 1
+        assert 0 < whole[2] < 1
+        assert wide[1] > whole[1]
+        assert wide[2] > whole[2]
+
+    def test_identical_samples_keep_the_unit_upper_p(self, energy_samples):
+        x1, _ = energy_samples(n_x=60, n_y=60)
+        for seed in range(10):
+            stat, p_upper, p_lower = energynd2s(x1, x1, permutations=100, rng=seed)
+            assert stat == 0.0
+            assert p_upper == 1.0
+            assert p_lower == pytest.approx(1 / 101)
+
+    def test_validation(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (-1, -1e-12, True, "1e-8", None, np.nan, np.inf):
+            with pytest.raises(ValueError, match="r_tol"):
+                energynd2s(x1, x2, permutations=5, rng=0, r_tol=bad)
+        for good in (0, 1e-8, 1, np.float32(1e-6), np.float64(0.5)):
+            energynd2s(x1, x2, permutations=5, rng=0, r_tol=good)
+
+    def test_refused_outside_the_whole_sample_test(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        with pytest.raises(ValueError, match="whole-sample permutation test only"):
+            energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2, r_tol=0)
+        for law in ("rank_one", "three_moment", "quadratic"):
+            with pytest.raises(ValueError, match="whole-sample permutation test only"):
+                energynd2s(x1, x2, permutations=None, law=law, r_tol=1e-6)
+        # the default passes in both modes
+        energynd2s(x1, x2, permutations=5, rng=0, chunk_size=10, chunk_iter=2)
+        energynd2s(x1, x2, permutations=None, law="three_moment")

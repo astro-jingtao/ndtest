@@ -1019,14 +1019,16 @@ class TestBudgets:
         assert params["work_cap"].default == _QF_WORK == 20_000_000
         assert params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
 
-    def test_takes_the_options_of_energynd2s_but_rng_block_bytes_and_the_chunk_jobs(self):
+    def test_takes_the_options_of_energynd2s_but_rng_block_bytes_r_tol_and_the_chunk_jobs(
+        self,
+    ):
+        # r_tol stays on the CPU: the device compares its float32 statistics exactly, no
+        # tolerance telling a tie from the nearest statistic that is not one
         cpu = set(inspect.signature(energynd2s).parameters)
         device = set(inspect.signature(energynd2s_jax).parameters)
-        assert device == (cpu - {"rng", "block_bytes", "chunk_n_jobs", "chunk_backend"}) | {
-            "seed",
-            "chunk_block_bytes",
-            "skip_check",
-        }
+        assert device == (
+            cpu - {"rng", "block_bytes", "r_tol", "chunk_n_jobs", "chunk_backend"}
+        ) | {"seed", "chunk_block_bytes", "skip_check"}
 
     def test_chunk_block_size_helper(self):
         assert _chunk_block_size(1000) == _CHUNK_BLOCK_BYTES // (4 * 1000)
