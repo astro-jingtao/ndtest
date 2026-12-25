@@ -464,9 +464,14 @@ class TestKsnd2s:
         monkeypatch.setattr("ndtest.ks.Parallel", spy)
         serial = ksnd2s(x1, x2, permutations=40, rng=7, method="matmul")
         assert ksnd2s(x1, x2, permutations=40, rng=7, n_jobs=-2, method="matmul") == serial
-        assert asked == [effective_n_jobs(-2)]
+        # the matrix-product route asks joblib for the count joblib would use; with one job,
+        # as on a machine of two cores where all CPUs but one is one, it runs the
+        # relabellings itself and dispatches nothing
+        jobs = effective_n_jobs(-2)
+        assert asked == ([jobs] if jobs > 1 else [])
+        asked.clear()
         assert ksnd2s(x1, x2, permutations=40, rng=7, n_jobs=-2, method="kernel")[1:] == serial[1:]
-        assert asked[1:] == [-2]
+        assert asked == [-2]
 
     def test_identical_tied_samples_give_zero(self):
         rng = np.random.default_rng(25)
