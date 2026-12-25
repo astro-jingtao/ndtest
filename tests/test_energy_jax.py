@@ -330,8 +330,8 @@ class TestEnergyTestJax:
         a, b = jnp.asarray(x1, dtype=jnp.float32), jnp.asarray(x2, dtype=jnp.float32)
         key = jax.random.PRNGKey(7)
         masks = _relabelling_masks(90, 40, 25, key)
-        host = np.asarray(_energy_test_jax_kernel(a, b, masks, None))
-        fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, 7, 25, None))
+        host = np.asarray(_energy_test_jax_kernel(a, b, masks, None, 0.0))
+        fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, 7, 25, None, r_tol=0.0))
         assert np.array_equal(fused, host)
 
     def test_the_drawn_kernels_take_a_seed_from_2_31_on(self, energy_samples, monkeypatch):
@@ -343,8 +343,10 @@ class TestEnergyTestJax:
         monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda array: False)
         for seed in (2**31, 2**32 - 2):
             masks = _relabelling_masks(90, 40, 25, jax.random.PRNGKey(seed))
-            host = np.asarray(_energy_test_jax_kernel(a, b, masks, None))
-            fused = np.asarray(_energy_test_jax_kernel_drawn(a, b, _key_argument(seed), 25, None))
+            host = np.asarray(_energy_test_jax_kernel(a, b, masks, None, 0.0))
+            fused = np.asarray(
+                _energy_test_jax_kernel_drawn(a, b, _key_argument(seed), 25, None, r_tol=0.0)
+            )
             assert np.array_equal(fused, host)
             expected = (float(host[0]), (1 + host[1]) / 26, (1 + host[2]) / 26)
             assert energynd2s_jax(x1, x2, permutations=25, seed=seed) == expected
@@ -364,9 +366,9 @@ class TestEnergyTestJax:
         calls = []
         kernel = ndtest.energy_jax._energy_test_jax_kernel_drawn
 
-        def spy(a, b, seed, permutations, batch_size):
+        def spy(a, b, seed, permutations, batch_size, *, r_tol):
             calls.append((permutations, batch_size))
-            return kernel(a, b, seed, permutations, batch_size)
+            return kernel(a, b, seed, permutations, batch_size, r_tol=r_tol)
 
         monkeypatch.setattr(ndtest.energy_jax, "_energy_test_jax_kernel_drawn", spy)
         monkeypatch.setattr(ndtest.energy_jax, "_is_cpu", lambda array: False)
@@ -1019,16 +1021,14 @@ class TestBudgets:
         assert params["work_cap"].default == _QF_WORK == 20_000_000
         assert params["inversion_bytes"].default == _INVERSION_BYTES == 2**24
 
-    def test_takes_the_options_of_energynd2s_but_rng_block_bytes_r_tol_and_the_chunk_jobs(
-        self,
-    ):
-        # r_tol stays on the CPU: the device compares its float32 statistics exactly, no
-        # tolerance telling a tie from the nearest statistic that is not one
+    def test_takes_the_options_of_energynd2s_but_rng_block_bytes_and_the_chunk_jobs(self):
         cpu = set(inspect.signature(energynd2s).parameters)
         device = set(inspect.signature(energynd2s_jax).parameters)
-        assert device == (
-            cpu - {"rng", "block_bytes", "r_tol", "chunk_n_jobs", "chunk_backend"}
-        ) | {"seed", "chunk_block_bytes", "skip_check"}
+        assert device == (cpu - {"rng", "block_bytes", "chunk_n_jobs", "chunk_backend"}) | {
+            "seed",
+            "chunk_block_bytes",
+            "skip_check",
+        }
 
     def test_chunk_block_size_helper(self):
         assert _chunk_block_size(1000) == _CHUNK_BLOCK_BYTES // (4 * 1000)
@@ -1128,3 +1128,138 @@ class TestBudgets:
         for law in ("rank_one", "three_moment"):
             with pytest.raises(ValueError, match="law='quadratic' only"):
                 energynd2s_jax(x1, x2, permutations=None, law=law, inversion_bytes=4096)
+
+
+class TestTieTolerance:
+    """`r_tol`, the ties of the permutation comparison of `energynd2s_jax`, in float32."""
+
+    @staticmethod
+    def _binary(n: int, p0: float, delta: float, seed: int) -> tuple[np.ndarray, np.ndarray]:
+        """Two samples of one binary feature: ``delta`` with probability ``p0``, else 0."""
+        rng = np.random.default_rng(seed)
+        return (
+            np.where(rng.random((n, 1)) < p0, delta, 0.0),
+            np.where(rng.random((n, 1)) < p0, delta, 0.0),
+        )
+
+    @staticmethod
+    def _exact_pvalues(
+        x1: np.ndarray, x2: np.ndarray, permutations: int, seed: int
+    ) -> tuple[float, float]:
+        """The p-values of exact arithmetic: the statistic of a binary feature is
+        ``2 delta (k1 - k2)^2 / n^2``, so every relabelling that the entry point draws from
+        `seed` compares on its count of nonzero values in the first sample alone."""
+        pooled = np.concatenate((x1[:, 0] != 0, x2[:, 0] != 0)).astype(float)
+        k_obs, k_total = pooled[: len(x1)].sum(), pooled.sum()
+        masks = np.asarray(
+            _relabelling_masks(len(pooled), len(x1), permutations, jax.random.PRNGKey(seed))
+        )
+        level = (2 * np.rint(masks @ pooled) - k_total) ** 2
+        observed = (2 * k_obs - k_total) ** 2
+        return (
+            (1 + np.sum(level >= observed)) / (1 + permutations),
+            (1 + np.sum(level <= observed)) / (1 + permutations),
+        )
+
+    def test_default_is_declared_in_the_signature(self):
+        assert inspect.signature(energynd2s_jax).parameters["r_tol"].default == 0.0
+
+    def test_a_tolerance_takes_the_ties_of_a_discrete_sample_into_both_tails(self):
+        # Every relabelling with the observed |k1 - k2| has the statistic of the observed
+        # split; in float32 the ties round to 1.4e-5 d_bar at most on this feature (jax
+        # 0.12.1 and 0.4.30), so the exact comparison leaves them to one side on each route
+        # (here the whole matrix and the blocked walk put them on opposite sides), 3e-5
+        # takes them all in, below the nearest other statistic at 1.6e-4 d_bar, and a
+        # tolerance below the rounding takes none. The sample scaled by ten is no reference
+        # here: the three divisions of its exact sums still round a swapped tie from the
+        # observed one
+        x1, x2 = self._binary(1000, 0.05, 0.1, 7)
+        exact = self._exact_pvalues(x1, x2, 200, 11)
+        for kw in ({}, {"batch_size": 333}):
+            tied = energynd2s_jax(x1, x2, permutations=200, seed=11, r_tol=3e-5, **kw)
+            assert tied[1:] == exact
+            for r_tol in (0.0, 1e-6):
+                _, p_upper, p_lower = energynd2s_jax(
+                    x1, x2, permutations=200, seed=11, r_tol=r_tol, **kw
+                )
+                assert p_upper <= exact[0]
+                assert p_lower <= exact[1]
+                assert p_upper + p_lower < sum(exact)
+
+    def test_x64_mode_takes_the_ties_at_the_cpu_tolerance(self):
+        # under jax's 64-bit mode the ties round as on the CPU, within 1e-14 d_bar, where
+        # 1e-8 separates them from the nearest other statistic; the mode must be on before
+        # jax is imported, so the check runs in a fresh interpreter
+        script = textwrap.dedent(
+            """
+            import numpy as np
+            import jax
+            from ndtest.energy_jax import _relabelling_masks, energynd2s_jax
+            assert jax.config.jax_enable_x64
+            rng = np.random.default_rng(7)
+            x1 = np.where(rng.random((1000, 1)) < 0.05, 0.1, 0.0)
+            x2 = np.where(rng.random((1000, 1)) < 0.05, 0.1, 0.0)
+            pooled = np.concatenate((x1[:, 0] != 0, x2[:, 0] != 0)).astype(float)
+            k_obs, k_total = pooled[:1000].sum(), pooled.sum()
+            masks = np.asarray(_relabelling_masks(2000, 1000, 200, jax.random.PRNGKey(11)))
+            level = (2 * np.rint(masks @ pooled) - k_total) ** 2
+            observed = (2 * k_obs - k_total) ** 2
+            exact = ((1 + np.sum(level >= observed)) / 201, (1 + np.sum(level <= observed)) / 201)
+            tied = energynd2s_jax(x1, x2, permutations=200, seed=11, r_tol=1e-8)
+            assert tied[1:] == exact, (tied, exact)
+            strict = energynd2s_jax(x1, x2, permutations=200, seed=11)
+            assert strict[0] == tied[0]
+            assert strict[1] < exact[0] or strict[2] < exact[1], (strict, exact)
+            print("ok")
+            """
+        )
+        env = {**os.environ, "JAX_ENABLE_X64": "1", "JAX_PLATFORMS": "cpu"}
+        with tempfile.TemporaryDirectory() as empty:
+            run = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=empty,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+        assert run.returncode == 0, run.stderr
+        assert "ok" in run.stdout
+
+    def test_continuous_samples_take_in_statistics_that_are_not_ties(self, energy_samples):
+        # the nearest relabelled statistic of a continuous sample lies at 1e-7 d_bar, below
+        # the rounding of a tie, so a tolerance wide enough for the ties takes in statistics
+        # that are not ties too: 3e-5 takes in 3 to 4 of 200 relabellings here, and each
+        # p-value only grows
+        x1, x2 = energy_samples(n_x=1000, n_y=1000)
+        exact = energynd2s_jax(x1, x2, permutations=200, seed=3)
+        assert 0 < exact[1] < 1
+        assert 0 < exact[2] < 1
+        near = energynd2s_jax(x1, x2, permutations=200, seed=3, r_tol=1e-7)
+        wide = energynd2s_jax(x1, x2, permutations=200, seed=3, r_tol=3e-5)
+        assert near[0] == wide[0] == exact[0]
+        assert near[1] >= exact[1]
+        assert near[2] >= exact[2]
+        assert wide[1] >= exact[1]
+        assert wide[2] >= exact[2]
+        assert wide[1] > exact[1] or wide[2] > exact[2]
+
+    def test_validation(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        for bad in (-1, -1e-12, True, "1e-5", None, np.nan, np.inf):
+            with pytest.raises(ValueError, match="r_tol"):
+                energynd2s_jax(x1, x2, permutations=5, seed=0, r_tol=bad)
+        for good in (0, 1e-5, 3e-5, 1, np.float32(1e-6), np.float64(0.5)):
+            energynd2s_jax(x1, x2, permutations=5, seed=0, r_tol=good)
+
+    def test_refused_outside_the_test_on_the_whole_samples(self, energy_samples):
+        x1, x2 = energy_samples(n_x=20, n_y=20)
+        with pytest.raises(ValueError, match="whole samples only"):
+            energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2, r_tol=3e-5)
+        for law in ("rank_one", "three_moment", "quadratic"):
+            with pytest.raises(ValueError, match="whole samples only"):
+                energynd2s_jax(x1, x2, permutations=None, law=law, r_tol=3e-5)
+        # the default passes in both modes
+        energynd2s_jax(x1, x2, permutations=5, seed=0, chunk_size=10, chunk_iter=2)
+        energynd2s_jax(x1, x2, permutations=None, law="three_moment")

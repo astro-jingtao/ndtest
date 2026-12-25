@@ -28,6 +28,7 @@ from ndtest.energy import (
     _check_layout,
     _check_mode_budget,
     _check_quadratic_budgets,
+    _check_relative_tolerance,
     _chunk_within_scales,
     _law_of_test,
     _NullSums,
@@ -228,17 +229,23 @@ def _energy_distance_kernel(x1: jax.Array, x2: jax.Array) -> jax.Array:
 
 @partial(jax.jit, static_argnames=("batch_size",))
 def _energy_test_jax_kernel(
-    x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None
+    x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None, r_tol: float
 ) -> jax.Array:
     """Observed statistic and the two tail counts of :func:`energynd2s_jax` for relabelling
     masks drawn on the host, as the CPU device draws them, or for none at all: one jitted
-    call."""
-    return _energy_test_of_masks(x1, x2, masks, batch_size)
+    call. ``r_tol`` is traced, so a tolerance changes no compilation."""
+    return _energy_test_of_masks(x1, x2, masks, batch_size, r_tol)
 
 
 @partial(jax.jit, static_argnames=("permutations", "batch_size"))
 def _energy_test_jax_kernel_drawn(
-    x1: jax.Array, x2: jax.Array, seed: jax.Array, permutations: int, batch_size: int | None
+    x1: jax.Array,
+    x2: jax.Array,
+    seed: jax.Array,
+    permutations: int,
+    batch_size: int | None,
+    *,
+    r_tol: float,
 ) -> jax.Array:
     """Observed statistic and the two tail counts of :func:`energynd2s_jax` with the
     `permutations` relabelling masks drawn inside the call from the key of `seed` through
@@ -250,15 +257,16 @@ def _energy_test_jax_kernel_drawn(
     key = jax.random.PRNGKey(seed)
     relabellings = _xla_relabel_rows(key, permutations, x1.shape[0] + x2.shape[0])
     masks = (relabellings < x1.shape[0]).astype(x1.dtype)
-    return _energy_test_of_masks(x1, x2, masks, batch_size)
+    return _energy_test_of_masks(x1, x2, masks, batch_size, r_tol)
 
 
 def _energy_test_of_masks(
-    x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None
+    x1: jax.Array, x2: jax.Array, masks: jax.Array, batch_size: int | None, r_tol: float
 ) -> jax.Array:
     """Observed statistic and the two tail counts of :func:`energynd2s_jax` from the
-    relabelling masks ``(P, n)``: compiled once per sample shapes, number of relabellings and
-    ``batch_size``."""
+    relabelling masks ``(P, n)``, a relabelled statistic within ``r_tol`` times the mean of
+    the pooled distance matrix of the observed one counting in both tails: compiled once per
+    sample shapes, number of relabellings and ``batch_size``."""
     z = jnp.concatenate([x1, x2], axis=0)
     eye_masks = jnp.concatenate(
         [_split_masks(x1.shape[0], z.shape[0], z.dtype)[None], masks], axis=0
@@ -269,8 +277,9 @@ def _energy_test_of_masks(
     else:
         left, total = _masked_energy_stats_blocked(z, eye_masks, batch_size)
     stats = _energy_stats_from_left(left, eye_masks, total, x1.shape[0])
-    count_ge = jnp.sum(stats[1:] >= stats[0])
-    count_le = jnp.sum(stats[1:] <= stats[0])
+    tol = r_tol * total / z.shape[0] ** 2
+    count_ge = jnp.sum(stats[1:] >= stats[0] - tol)
+    count_le = jnp.sum(stats[1:] <= stats[0] + tol)
     return jnp.stack([stats[0], count_ge, count_le])
 
 
@@ -771,6 +780,7 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     chunk_unbiased: bool = False,
     law: str | None = None,
     chunk_block_bytes: int = _CHUNK_BLOCK_BYTES,
+    r_tol: float = 0.0,
     work_cap: int | None = _QF_WORK,
     inversion_bytes: int = _INVERSION_BYTES,
     skip_check: bool = False,
@@ -842,6 +852,20 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         default, holding ``2^24`` order indices). Non-default values are refused outside
         chunked mode: the test on the whole samples draws all its relabelling masks at once,
         and ``batch_size`` blocks the pooled distance matrix there.
+    r_tol : float, default=0
+        Ties of the permutation comparison, relative to the mean of the pooled distance
+        matrix, as in :func:`ndtest.energy.energynd2s`; 0 compares exactly. The default is 0
+        because the float32 of the device rounds a tie to within `2.5e-5` of that mean at
+        most, a hundred to two hundred of its roundings by the version of XLA, where a
+        continuous sample has relabelled statistics that are not ties at `1e-7`: a tolerance
+        wide enough for the ties takes in statistics that are not ties too. `3e-5` takes in
+        every tie of a binary feature at 5 percent, whose nearest other statistic lies at
+        `1.6e-4` times that mean, and 0.85 to 4.4 percent of the relabellings of continuous
+        samples, each p-value growing by that share; a balanced binary feature has its
+        nearest other statistic at `5e-5` times that mean and above, too close to the
+        rounding for a tolerance to separate the two. Under jax's 64-bit mode the
+        discrepancies are those of the CPU test and `1e-8` takes in the ties alone.
+        Non-default values are refused in chunked mode and with ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum ``n_panels * n_positive_eigenvalues`` product integrated on the host by
         Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` before
@@ -870,12 +894,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
         empty or holds a value that is not finite, ``permutations`` is negative, not an
-        integer or a boolean, `scale`, `batch_size`, the chunk options, or the
+        integer or a boolean, `scale`, `batch_size`, the chunk options, `r_tol`, or the
         budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) are invalid, or
         the options name no
         test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
         options, `batch_size` with the chunk options, the quadratic law with
-        `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, or a non-default
+        `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, a non-default
+        `r_tol` in chunked mode or with ``permutations=None``, or a non-default
         `work_cap` / `inversion_bytes` outside ``law='quadratic'``. The sample checks do not
         run with ``skip_check=True``.
     TypeError
@@ -894,6 +919,9 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
             "use batch_size to block the pooled distance matrix"
         ),
     )
+    r_tol = _check_relative_tolerance("r_tol", r_tol)
+    if (law is not None or chunked) and r_tol != 0.0:
+        raise ValueError("r_tol applies to the test on the whole samples only in energynd2s_jax")
     work_cap, inversion_bytes = _check_quadratic_budgets(work_cap, inversion_bytes, law=law)
     x1, x2 = _as_jax_energy_samples(x1, x2, skip_check=skip_check)
     batch_size, chunk_size, chunk_iter = _check_layout(
@@ -933,11 +961,13 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     if permutations and _is_cpu(x1):
         key = jax.random.PRNGKey(seed)
         masks = _relabelling_masks(n, x1.shape[0], permutations, key)
-        out = _energy_test_jax_kernel(x1, x2, masks.astype(x1.dtype), batch_size)
+        out = _energy_test_jax_kernel(x1, x2, masks.astype(x1.dtype), batch_size, r_tol)
     elif permutations:
-        out = _energy_test_jax_kernel_drawn(x1, x2, _key_argument(seed), permutations, batch_size)
+        out = _energy_test_jax_kernel_drawn(
+            x1, x2, _key_argument(seed), permutations, batch_size, r_tol=r_tol
+        )
     else:
-        out = _energy_test_jax_kernel(x1, x2, jnp.zeros((0, n), x1.dtype), batch_size)
+        out = _energy_test_jax_kernel(x1, x2, jnp.zeros((0, n), x1.dtype), batch_size, r_tol)
     # one transfer of the whole output: each scalar read on its own is a dispatch
     test_stat, count_ge, count_le = np.asarray(out)
     return _assemble_pvalue(test_stat, int(count_ge), int(count_le), permutations=permutations)
