@@ -277,11 +277,16 @@ class TestInt32Limit:
     """The numerators of the device: the sizes over their common factor, int32 below 2^31 and
     int64 beyond, which needs jax's 64-bit mode."""
 
-    def test_the_sizes_are_reduced_by_their_common_factor(self):
-        assert _reduced_sizes(50_000, 50_000) == (1, 1, False)
-        assert _reduced_sizes(30, 45) == (2, 3, False)
-        # 46,340 x 46,341 stays below 2^31 and 46,341 x 46,342 reaches it
+    def test_the_sizes_come_back_reduced_from_the_limit_on(self):
+        # below 2^31 the product of the sizes is itself the bound of the numerators, so the
+        # sizes come back as given: 46,340 x 46,341 stays below the limit
+        assert _reduced_sizes(30, 45) == (30, 45, False)
         assert _reduced_sizes(46_340, 46_341) == (46_340, 46_341, False)
+        # from the limit on they come back divided by their common factor, which keeps int32
+        # for two samples of one size at every size and for two sizes that share a factor
+        assert _reduced_sizes(50_000, 50_000) == (1, 1, False)
+        assert _reduced_sizes(60_000, 40_000) == (3, 2, False)
+        # and two sizes without a common factor lose int32 where their product reaches it
         assert _reduced_sizes(46_341, 46_342) == (46_341, 46_342, True)
         assert _reduced_sizes(49_999, 50_000) == (49_999, 50_000, True)
 
@@ -327,7 +332,10 @@ class TestInt32Limit:
     def test_the_int64_variant_gives_the_numerators_of_int32(self):
         # jax's 64-bit mode must be on before jax is imported, so the check runs in a fresh
         # interpreter: with the bound lowered, small samples take the int64 variant, and the
-        # whole numbers and the p-values are those of int32
+        # whole numbers and the p-values are those of int32. The sizes are coprime, so both
+        # variants form the terms over the same product; a pair with a common factor is
+        # checked through the public call, where the int64 variant forms the terms over the
+        # reduced product and the host divides by it
         script = textwrap.dedent(
             """
             import numpy as np
@@ -339,7 +347,7 @@ class TestInt32Limit:
             from ndtest.permutation_jax import _key_argument
             assert jax.config.jax_enable_x64
             rng = np.random.default_rng(28)
-            x1, x2 = rng.normal(size=(60, 3)), rng.normal(size=(80, 3)) + 0.2
+            x1, x2 = rng.normal(size=(61, 3)), rng.normal(size=(80, 3)) + 0.2
             n1, n2 = len(x1), len(x2)
             ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
             block = _jax_block_rows(n1 + n2, 3, 21)
@@ -348,6 +356,8 @@ class TestInt32Limit:
             narrow = np.asarray(ndtest.ks_jax._numerators(ranks, labels, n1, block))
             expected = ksnd2s_jax(x1, x2, permutations=20, seed=5)
             assert expected[0] == ksnd2s(x1, x2, permutations=20, rng=5)[0]
+            x3, x4 = rng.normal(size=(60, 3)), rng.normal(size=(80, 3)) + 0.2
+            expected_reduced = ksnd2s_jax(x3, x4, permutations=20, seed=5)
             ndtest.ks_jax._INT32_LIMIT = 100
             wide = ndtest.ks_jax._numerators_of_labels(ranks, labels, n1, block)
             assert wide.dtype == jnp.int64, wide.dtype
@@ -357,6 +367,7 @@ class TestInt32Limit:
             assert drawn.dtype == jnp.int64, drawn.dtype
             assert np.array_equal(np.asarray(drawn), narrow)
             assert ksnd2s_jax(x1, x2, permutations=20, seed=5) == expected
+            assert ksnd2s_jax(x3, x4, permutations=20, seed=5) == expected_reduced
             print("ok")
             """
         )

@@ -37,17 +37,22 @@ _INT32_LIMIT = 2**31
 
 
 def _reduced_sizes(n1: int, n2: int) -> tuple[int, int, bool]:
-    """`n1` and `n2` divided by their greatest common divisor, and whether the numerators of
-    the statistic outgrow int32.
+    """The sizes that the terms of the statistic are formed over, and whether their numerators
+    outgrow int32.
 
-    A term of the statistic is |c1 n2 - c2 n1| over n1 n2. The division by the common factor
-    divides every term by the same factor and leaves the comparison of the splits unchanged,
-    so the terms are whole numbers over n1 n2 / g, with g the divisor: two samples of one
-    size keep int32 at every size, and two sizes without a common factor lose it where their
-    product reaches `_INT32_LIMIT`, 46,341 points per sample, where int64 takes over.
+    A term is |c1 n2 - c2 n1| over n1 n2, with c1 and c2 any count up to n1 and n2, so its
+    numerators reach n1 n2. Below `_INT32_LIMIT` the product is that bound and the sizes come
+    back as given. From the limit on they come back divided by their greatest common divisor g,
+    which divides every numerator by the same g and leaves the comparison of the splits
+    unchanged: the terms are then whole numbers over n1 n2 / g, so two samples of one size keep
+    int32 at every size, and two sizes without a common factor lose it at the limit, 46,341
+    points per sample, where int64 takes over.
     """
+    n1n2 = n1 * n2
+    if n1n2 < _INT32_LIMIT:
+        return n1, n2, False
     divisor = math.gcd(n1, n2)
-    return n1 // divisor, n2 // divisor, n1 * n2 // divisor >= _INT32_LIMIT
+    return n1 // divisor, n2 // divisor, n1n2 // divisor >= _INT32_LIMIT
 
 
 def _jax_block_rows(
@@ -180,7 +185,8 @@ def ksnd2s_jax(
         numerators = _numerators(ranks, observed, n1, block)
     numerators = np.asarray(numerators, dtype=np.int64)
     total = numerators[0] + numerators[1]
-    # the numerators are whole numbers over n1 n2 divided by the common factor of the sizes
+    # the numerators are whole numbers over n1 n2, or over that product divided by the common
+    # factor of the sizes where it reached int32
     _, n2_reduced, _ = _reduced_sizes(n1, n2)
     D = np.float64(total[0] / (2 * n1 * n2_reduced))
     if permutations is None:
@@ -243,8 +249,9 @@ def _numerators_of_labels(ranks: jax.Array, labels: jax.Array, n1: int, block: i
     column c of `labels` is 1 where the pooled point lies in the first sample of split c,
     (n, columns). Row 0 maximizes over the origins of the first sample and row 1 over the
     origins of the second sample. The sizes enter the terms divided by their common factor
-    (:func:`_reduced_sizes`), which divides every numerator by it; in int64 where the
-    numerators outgrow int32, which needs jax's 64-bit mode and is refused without it.
+    where their product reached int32 (:func:`_reduced_sizes`), which divides every numerator
+    by it; in int64 where the numerators outgrow int32 even then, which needs jax's 64-bit
+    mode and is refused without it.
     """
     n, dims = ranks.shape
     columns = labels.shape[1]
