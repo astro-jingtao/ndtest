@@ -74,6 +74,15 @@ class TestStatistic:
         assert statistic == D_kernel
         assert p == p_kernel
 
+    def test_one_dimension_is_the_kolmogorov_limit(self):
+        # the analytic p-value of one dimension is computed on the host as in `ksnd2s`, from
+        # the whole number of the device
+        rng = np.random.default_rng(3)
+        x1, x2 = sample(rng, 120, 1), sample(rng, 150, 1)
+        expected = ksnd2s(x1, x2, permutations=None)
+        statistic, p, p_lower = ksnd2s_jax(x1, x2, permutations=None)
+        assert (statistic, p, p_lower) == expected
+
     def test_two_dimensions_with_ties_are_the_same_whole_number_as_the_kernel(self):
         # the kernel divides in a chain of floating-point operations and the device divides
         # the whole numerator once, so the last digit of the two can differ
@@ -267,10 +276,10 @@ class TestPValue:
         assert 1 / 61 < p < 1
         assert statistic == ksnd2s(x1, x2, permutations=60, rng=5)[0]
 
-    def test_analytic_p_value_needs_two_dimensions(self):
+    def test_analytic_p_value_needs_one_or_two_dimensions(self):
         rng = np.random.default_rng(12)
         x1, x2 = sample(rng, 40, 3), sample(rng, 40, 3)
-        with pytest.raises(ValueError, match="two dimensions"):
+        with pytest.raises(ValueError, match="one and two dimensions"):
             ksnd2s_jax(x1, x2, permutations=None)
 
 

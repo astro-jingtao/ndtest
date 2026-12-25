@@ -158,7 +158,8 @@ def jax_measurements(
     """Return one row of `ksnd2s_jax` under one block setting: the statistic alone for `row`
     "statistic", the permutation p-value for `row` "permutations"."""
     if row == "statistic":
-        # the analytic p-value exists for two dimensions only
+        # two dimensions time the statistic with its analytic p-value; elsewhere the
+        # statistic alone, which the row names
         permutations = None if args.dims == 2 else 0
         return [
             Row(

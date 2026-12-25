@@ -155,7 +155,8 @@ class TestStatistic:
 
 
 class TestAnalyticPValue:
-    """The analytic approximation of the p-value, `permutations=None` in two dimensions."""
+    """The analytic p-value, `permutations=None`: the approximation of Press et al. (2007) in
+    two dimensions and the Kolmogorov limit in one dimension."""
 
     def test_is_the_approximation_of_press_2007(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
@@ -184,6 +185,31 @@ class TestAnalyticPValue:
             _, p, _ = ksnd2s(first, second, permutations=None)
             small += p <= 0.05
         assert 0.02 <= small / 300 <= 0.12
+
+    def test_one_dimension_is_the_kolmogorov_limit(self):
+        # the average of the two restricted suprema has the null limit of the classic
+        # statistic, so its asymptotic p-value is the Kolmogorov survival function at
+        # D sqrt(n1 n2 / (n1 + n2)), on every route; D lies at most at the classic statistic,
+        # so its p-value lies at least at that one
+        rng = np.random.default_rng(5)
+        x1, x2 = rng.normal(size=(120, 1)), rng.normal(size=(150, 1)) + 0.1
+        for method in ("auto", "kernel", "matmul"):
+            D, p, p_lower = ksnd2s(x1, x2, permutations=None, method=method)
+            assert p == kstwobign.sf(D * np.sqrt(120 * 150 / 270))
+            assert p_lower is None
+        classic = ks_2samp(x1[:, 0], x2[:, 0], method="asymp").statistic
+        assert p >= kstwobign.sf(classic * np.sqrt(120 * 150 / 270))
+
+    def test_one_dimension_rejects_at_about_its_level(self):
+        # conservative at small sizes: at 0.05 the asymptotic p-value rejects about 4 percent
+        # of the null pairs of 100 points; 300 datasets have a binomial standard error of 1.1
+        # points
+        rng = np.random.default_rng(27)
+        small = 0
+        for _ in range(300):
+            first, second = rng.normal(size=(2, 100, 1))
+            small += ksnd2s(first, second, permutations=None)[1] <= 0.05
+        assert 0.01 <= small / 300 <= 0.08
 
 
 class TestTwoDimensionalKernelRoute:
@@ -570,11 +596,15 @@ class TestKsnd2s:
             statistic = ksnd2s(first, second, permutations=0)[0]
             assert statistic <= expected + 1e-12
 
-    def test_analytic_p_value_needs_two_dimensions(self):
+    def test_analytic_p_value_needs_one_or_two_dimensions(self):
         rng = np.random.default_rng(26)
         x1, x2 = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
-        with pytest.raises(ValueError, match="two dimensions"):
+        with pytest.raises(ValueError, match="one and two dimensions"):
             ksnd2s(x1, x2, permutations=None)
+        # one dimension takes it too, on the host as in two dimensions
+        _, p, p_lower = ksnd2s(x1[:, :1], x2[:, :1], permutations=None)
+        assert 0 <= p <= 1
+        assert p_lower is None
         # the default count of relabellings runs in any number of dimensions
         D, p, _ = ksnd2s(x1, x2)
         assert 0 <= D <= 1

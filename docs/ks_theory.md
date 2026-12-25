@@ -74,7 +74,7 @@ The rejection rate grows with the shift of the distribution function in three of
 
 ### The analytic approximation in two dimensions
 
-The distribution of $D$ under the null hypothesis is unknown. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007); by default, `permutations=200`, the p-value comes from relabellings as in every other case (next section). With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
+The distribution of $D$ under the null hypothesis is unknown beyond its limits. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007) and in one dimension the asymptotic p-value of the Kolmogorov distribution (next subsections); by default, `permutations=200`, the p-value comes from relabellings as in every other case. With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
 
 $$
 p = Q\left( \frac{D \, n_e}{1 + \rho \, (0.25 - 0.75 / n_e)} \right), \qquad \rho = \sqrt{1 - \tfrac{1}{2} (r_1^2 + r_2^2)},
@@ -91,6 +91,20 @@ The approximation holds at the usual levels and loses accuracy above them. On 1,
 | the same ridge with a scatter of 0.02 | 0.48 | 0.057 | 0.20 |
 
 At level 0.05 the approximation rejects in 5.7% to 6.5% of the null pairs, at a standard error of 0.8 points. At level 0.2 it rejects in 20% to 38% of them. A p-value above about 0.1 from the approximation shows that the samples are not significantly different and little more.
+
+### The asymptotic p-value in one dimension
+
+With `permutations=None` `ksnd2s` and `ksnd2s_jax` in one dimension return the survival function of the Kolmogorov distribution at $\lambda D$, with $\lambda = \sqrt{n_1 n_2 / (n_1 + n_2)}$. Section 1 gives the limit: scaled by $\lambda$ the process $F_1 - F_2$ converges to a Brownian bridge, the points of each sample grow dense in the unit interval, and the bridge is continuous, so the supremum of $|F_1 - F_2|$ over the points of either sample converges to the supremum over the interval, and $D$, the average of the two, has the limit of the classic statistic $D_{\mathrm{KS}}$, the maximum over every pooled point. At finite sizes $D$ lies at most at $D_{\mathrm{KS}}$, and the gap in scaled units shrinks as $n^{-1/2}$, the oscillation scale of the bridge near its maximum, so the p-value is conservative. On standard normal null pairs, 4,000 per size, with $D_{\mathrm{KS}}$ under the same formula:
+
+| $n_1 = n_2$ | Rejection rate at 0.05: $D$ | $D_{\mathrm{KS}}$ | Rejection rate at 0.01: $D$ | $D_{\mathrm{KS}}$ | 95% quantile of $\lambda D$ | $\lambda D_{\mathrm{KS}}$ | 99% quantile of $\lambda D$ | $\lambda D_{\mathrm{KS}}$ |
+|---|---|---|---|---|---|---|---|---|
+| 50 | 0.018 | 0.035 | 0.004 | 0.004 | 1.250 | 1.300 | 1.450 | 1.500 |
+| 100 | 0.039 | 0.039 | 0.004 | 0.004 | 1.308 | 1.344 | 1.520 | 1.556 |
+| 200 | 0.046 | 0.046 | 0.006 | 0.009 | 1.325 | 1.350 | 1.575 | 1.600 |
+| 500 | 0.035 | 0.042 | 0.007 | 0.007 | 1.312 | 1.328 | 1.534 | 1.550 |
+| 1000 | 0.042 | 0.048 | 0.006 | 0.006 | 1.330 | 1.342 | 1.554 | 1.565 |
+
+The Kolmogorov quantiles are 1.358 at 0.05 and 1.628 at 0.01, and the standard error of a rate is 0.003 at 0.05 and 0.0015 at 0.01. Both statistics reject below their level at these sizes, the limit being approached from below; from 100 points per sample on the two rates agree within the standard error, and at 50 + 50 the rate of $D$ is half that of the classic statistic. The p-value is not exact on tied data and has no lower tail. The asymptotic p-value of `scipy.stats.ks_2samp` is not this limit: it evaluates the Kolmogorov distribution at the effective sample size $n_1 n_2 / (n_1 + n_2)$ and rejects more, 5.5 percent of the null pairs at 100 + 100 against 3.9 percent for the limit on the same statistic.
 
 ### The permutation p-value in any number of dimensions
 

@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike
 from ndtest.ks import (
     _analytic_p_value,
     _as_samples,
+    _kolmogorov_p_value,
     _ranks,
 )
 from ndtest.permutation import (
@@ -100,8 +101,10 @@ def ksnd2s_jax(
         different sizes.
     permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the two p-values,
-        as in :func:`ndtest.ks.ksnd2s`. None takes the analytic approximation instead, which
-        exists for two dimensions only and has no lower tail: `p_lower` is then None.
+        as in :func:`ndtest.ks.ksnd2s`. None takes the analytic p-value instead, as
+        :func:`ndtest.ks.ksnd2s` computes it on the host: the approximation of Press et al.
+        (2007) in two dimensions and the asymptotic p-value of the Kolmogorov distribution
+        in one dimension, with no lower tail; `p_lower` is then None.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
         are the ranks of random keys that `jax.random` draws for it, so the same seed does
@@ -127,7 +130,8 @@ def ksnd2s_jax(
         statistic at least as large as `D`.
     p_lower : float or None
         The p-value of the lower tail: the probability, under the null hypothesis, of a
-        statistic at most as large as `D`. None with `permutations=None`.
+        statistic at most as large as `D`. None with `permutations=None`, whose analytic
+        p-value has no lower tail.
 
     Notes
     -----
@@ -146,7 +150,7 @@ def ksnd2s_jax(
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
         empty or holds a value that is not finite, `permutations` is None for a number
-        of dimensions other than two or is negative, not an integer or a boolean,
+        of dimensions other than one and two or is negative, not an integer or a boolean,
         `indicator_bytes` is None, or any of `indicator_bytes`, `count_entries`,
         `max_block_rows` is not a positive integer. Also when n1 n2 over the greatest
         common divisor of n1 and n2 is at least 2^31 and jax's 64-bit mode is off, which
@@ -158,9 +162,9 @@ def ksnd2s_jax(
     max_block_rows = _check_optional_positive_int("max_block_rows", max_block_rows)
     x1, x2 = _as_samples(x1, x2)
     n1, n2 = len(x1), len(x2)
-    if permutations is None and x1.shape[1] != 2:
+    if permutations is None and x1.shape[1] not in (1, 2):
         raise ValueError(
-            "the analytic approximation of the p-value exists for two dimensions only; "
+            "the analytic p-value exists in one and two dimensions only; "
             "give a number of permutations"
         )
     ranks = jnp.asarray(_ranks(x1, x2), dtype=jnp.float32)
@@ -190,6 +194,8 @@ def ksnd2s_jax(
     _, n2_reduced, _ = _reduced_sizes(n1, n2)
     D = np.float64(total[0] / (2 * n1 * n2_reduced))
     if permutations is None:
+        if x1.shape[1] == 1:
+            return D, _kolmogorov_p_value(n1, n2, D), None
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D), None
     stat, p_upper, p_lower = _assemble_pvalue(
         D,

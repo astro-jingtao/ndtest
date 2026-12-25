@@ -23,7 +23,7 @@ x2 = rng.normal(size=(1000, 2))
 D, p_upper, p_lower = ksnd2s(x1, x2, rng=0)
 ```
 
-Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the two permutation p-values of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with both p-values of 1, and `permutations=None` the analytic approximation of the p-value of Press et al. (2007), which exists for two dimensions only and returns `p_lower` as None. In every other number of dimensions the permutation p-value is the one route, and `rng` seeds it:
+Each sample is an array of shape (n, d), one row per point; in two dimensions the columns are the x and y coordinates, and the two samples may have different sizes. At every point of each sample the space is cut into the 2^d orthants and the fractions of both samples in each orthant are compared: the statistic is the largest absolute difference between the two fractions, averaged over the two samples as origins, computed in double precision. The call above returns it with the two permutation p-values of 200 relabellings; `permutations=N` selects another count, `permutations=0` returns the statistic with both p-values of 1, and `permutations=None` an analytic p-value, which exists in one and two dimensions and returns `p_lower` as None: the asymptotic p-value of the Kolmogorov distribution in one dimension, the approximation of Press et al. (2007) in two. In every other number of dimensions the permutation p-value is the one route, and `rng` seeds it:
 
 ```python
 import numpy as np
@@ -89,7 +89,7 @@ Every option has one meaning across the four test functions. A cell holds the de
 | Option | Type | Meaning | `ksnd2s` | `ksnd2s_jax` | `energynd2s` | `energynd2s_jax` |
 |---|---|---|---|---|---|---|
 | `x1, x2` | `ArrayLike`, shape (n, d) | the two samples | taken | taken | taken | taken |
-| `permutations` | `int \| None` | number of random relabellings behind the p-value; None draws none and takes the p-value from the analytic approximation of the null (Kolmogorov–Smirnov, two dimensions) or from the closed-form null (energy) | `200` | `200` | `200` | `200` |
+| `permutations` | `int \| None` | number of random relabellings behind the p-value; None draws none and takes the p-value from the analytic approximation of the null (Kolmogorov–Smirnov, one and two dimensions) or from the closed-form null (energy) | `200` | `200` | `200` | `200` |
 | `rng` | `numpy.random.Generator \| int \| None` | seed or generator of the relabellings, as `numpy.random.default_rng` takes one | `None` | -- (drawn from `seed`) | `None` | -- (drawn from `seed`) |
 | `seed` | `int \| None` | integer seed of the relabellings that `jax.random` draws | -- (drawn from `rng`) | `None` | -- (drawn from `rng`) | `None` |
 | `skip_check` | `bool` | skip the validation of the samples, which reads them on the host and copies back a sample that lies on the device | -- (validation and computation both run in numpy) | -- (the ranks are computed on the host anyway) | -- (validation and computation both run in numpy) | `False` |
