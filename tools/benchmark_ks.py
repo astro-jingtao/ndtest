@@ -7,8 +7,8 @@ the sum of the first and standard normal noise. In two dimensions the script tim
 evaluation of the statistic in one direction and one call of `ksnd2s` with its analytic
 p-value (`permutations=None`); in every number of dimensions one call of `ksnd2s` that returns the statistic
 alone. With `--permutations N` also one call with the permutation p-value of N relabellings,
-with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the same
-calls on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
+with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the
+statistic alone and the relabellings on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
 route of `ksnd2s` (`auto`, `kernel`, `matmul`) is timed in any number of dimensions, alone
 and with the relabellings; `--generic` in two dimensions is `--method matmul`. With
 `--indicator-bytes B ...` every indicator budget of B MiB is a row of its own, on the jax device and
@@ -158,13 +158,10 @@ def jax_measurements(
     """Return one row of `ksnd2s_jax` under one block setting: the statistic alone for `row`
     "statistic", the permutation p-value for `row` "permutations"."""
     if row == "statistic":
-        # two dimensions time the statistic with its analytic p-value; elsewhere the
-        # statistic alone, which the row names
-        permutations = None if args.dims == 2 else 0
         return [
             Row(
                 f"ksnd2s_jax{block_label(limits)}",
-                lambda: ksnd2s_jax(x1, x2, permutations=permutations, **limits),
+                lambda: ksnd2s_jax(x1, x2, permutations=0, **limits),
                 memory,
             )
         ]

@@ -66,8 +66,8 @@ The statistic alone runs the kernel in every row above; with 200 relabellings, t
 
 | Dimensions | Points per sample | `ksnd2s_jax` on the CPU device, statistic alone | `ksnd2s_jax` on the CPU device, 200 relabellings | `ksnd2s_jax` on a Tesla V100, statistic alone | `ksnd2s_jax` on a Tesla V100, 200 relabellings |
 |---|---|---|---|---|---|
-| 2 | 1,000 | 5.7 ms | 25 ms | 1.3 ms | 1.5 ms |
-| 2 | 10,000 | 0.28 s | 0.80 s | 19 ms | 61 ms |
+| 2 | 1,000 | 4.4 ms | 23 ms | 0.87 ms | 1.7 ms |
+| 2 | 10,000 | 0.27 s | 0.68 s | 18 ms | 60 ms |
 | 3 | 1,000 | 9.0 ms | 36 ms | 1.5 ms | 2.6 ms |
 | 3 | 3,000 | 57 ms | 0.19 s | 7.0 ms | 16 ms |
 | 3 | 10,000 | 0.54 s | 1.49 s | 39 ms | 0.14 s |
