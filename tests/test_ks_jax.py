@@ -74,7 +74,7 @@ class TestStatistic:
         assert statistic == D_kernel
         assert p == p_kernel
 
-    def test_one_dimension_is_the_kolmogorov_limit(self):
+    def test_one_dimension_is_the_cpu_p_value(self):
         # the analytic p-value of one dimension is computed on the host as in `ksnd2s`, from
         # the whole number of the device
         rng = np.random.default_rng(3)

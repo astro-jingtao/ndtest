@@ -19,7 +19,7 @@ from typing import NamedTuple
 from joblib import Parallel, delayed, effective_n_jobs
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.stats import kstwobign
+from scipy.stats import kstwo, kstwobign
 
 from ndtest.maxdist import ksnd1eval, ksnd3count, ksnd3eval, ksnd4count, ksnd4eval, maxdist
 from ndtest.permutation import (
@@ -131,7 +131,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         with both p-values of 1. None takes an analytic p-value instead, which exists in one
         and two dimensions only and has no lower tail: `p_lower` is then None. In two
         dimensions it is the approximation of Press et al. (2007), in one dimension the
-        asymptotic p-value of the Kolmogorov distribution.
+        survival function of the classic statistic at the effective sample size.
     n_jobs : int, optional
         The number of jobs. With the kernels each job runs relabellings; with the matrix
         products each job walks a contiguous range of the pooled points, for the observed
@@ -215,15 +215,14 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     dimensions: the distribution of the statistic under the null hypothesis is unknown, and the
     approximation is accurate enough when N > ~20 and the p-value is below ~0.20; a larger
     p-value shows that the two samples are not significantly different and little more. In
-    one dimension it is the survival function of the Kolmogorov distribution at
-    `D sqrt(n1 n2 / (n1 + n2))`, the asymptotic p-value of the classic statistic: scaled by
-    that factor the empirical process `F1 - F2` converges to a Brownian bridge, and the
-    supremum of its absolute value over the points of either sample converges to the
-    supremum over the interval, so `D`, the average of the two, has the same null limit. At
-    finite sizes `D` lies below the classic statistic, so the p-value is conservative: on
-    standard normal null pairs it rejects at the 0.05 level in 1.8 percent of 4,000 pairs of
-    50 + 50 points and in 3.5 to 4.6 percent from 100 + 100 on, against 3.9 to 4.8 percent
-    for the classic statistic under the same formula. It is not exact on tied data and draws
+    one dimension it is the survival function of the classic two-sided Kolmogorov-Smirnov
+    statistic at the effective sample size `round(n1 n2 / (n1 + n2))`. Scaled by the square
+    root of that size `D` has the Kolmogorov distribution as its null limit but lies below
+    the classic statistic at finite sizes, and the finite-sample distribution of the classic
+    statistic lies below its limit by a gap of the same order, so the two gaps partly
+    cancel: against the exact null the p-value stays within 1.1 points of the level of the
+    exact test at 0.05 from 50 + 50 points on and never rejects more than it
+    (`docs/ks_theory.md` gives the measurements). It is not exact on tied data and draws
     no lower tail; the permutation p-value is exact at every size, ties included, and costs
     0.13 s with 200 relabellings at 10,000 points per sample.
 
@@ -273,7 +272,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     )
     if permutations is None:
         if dims == 1:
-            return D, _kolmogorov_p_value(n1, n2, D), None
+            return D, _kstwo_p_value(n1, n2, D), None
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D), None
     stat, p_upper, p_lower = _assemble_pvalue(D, count_ge, count_le, permutations=permutations)
     return np.float64(stat), np.float64(p_upper), np.float64(p_lower)
@@ -701,14 +700,22 @@ def _analytic_p_value(
     return kstwobign.sf(d)
 
 
-def _kolmogorov_p_value(n1: int, n2: int, D: np.floating) -> np.floating:
-    """The asymptotic p-value of the one-dimensional statistic `D`: the survival function of
-    the Kolmogorov distribution at `D` times `sqrt(n1 n2 / (n1 + n2))`. Scaled by that factor
-    the empirical process converges to a Brownian bridge, and the supremum of its absolute
-    value over the points of either sample converges to the supremum over the interval, so
-    `D` has the null limit of the classic statistic; at finite sizes it lies below that
-    statistic and the p-value is conservative."""
-    return kstwobign.sf(D * np.sqrt(n1 * n2 / (n1 + n2)))
+def _kstwo_p_value(n1: int, n2: int, D: np.floating) -> np.floating:
+    """The analytic p-value of the one-dimensional statistic `D`: the survival function of the
+    classic two-sided Kolmogorov-Smirnov statistic of a sample of the effective size
+    `round(n1 n2 / (n1 + n2))`, as `scipy.stats.kstwo` evaluates it.
+
+    `D` has the Kolmogorov distribution as its null limit, scaled by `sqrt(n1 n2 / (n1 + n2))`,
+    and lies below the classic statistic at finite sizes, by a gap that shrinks as
+    `n^(-1/2)` in scaled units; the finite-sample distribution of the classic statistic lies
+    below its own limit by a gap of the same order, so the two partly cancel. Measured on
+    `10^6` null relabellings, the mean error of this p-value against the exact null is 1.9 to
+    3.5 times smaller than the limit's on the upper tail at every size from 50 + 50 to
+    1,000 + 1,000 points, and it never rejects more than the exact test (`docs/ks_theory.md`).
+    """
+    # 1 + 1 point gives an effective size of 0.5, which rounds to 0: kstwo needs one point
+    n_eff = max(1, round(n1 * n2 / (n1 + n2)))
+    return kstwo.sf(D, n_eff)
 
 
 def _as_samples(x1: ArrayLike, x2: ArrayLike) -> tuple[np.ndarray, np.ndarray]:

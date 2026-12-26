@@ -74,7 +74,7 @@ The rejection rate grows with the shift of the distribution function in three of
 
 ### The analytic approximation in two dimensions
 
-The distribution of $D$ under the null hypothesis is unknown beyond its limits. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007) and in one dimension the asymptotic p-value of the Kolmogorov distribution (next subsections); by default, `permutations=200`, the p-value comes from relabellings as in every other case. With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
+The distribution of $D$ under the null hypothesis is unknown beyond its limits. With `permutations=None` `ksnd2s` in two dimensions uses the approximation of Press et al. (2007) and in one dimension the distribution of the classic statistic at the effective sample size (next subsections); by default, `permutations=200`, the p-value comes from relabellings as in every other case. With $n_e = \sqrt{n_1 n_2 / (n_1 + n_2)}$ and $r_k$ the correlation coefficient of the two coordinates in sample $k$,
 
 $$
 p = Q\left( \frac{D \, n_e}{1 + \rho \, (0.25 - 0.75 / n_e)} \right), \qquad \rho = \sqrt{1 - \tfrac{1}{2} (r_1^2 + r_2^2)},
@@ -92,19 +92,37 @@ The approximation holds at the usual levels and loses accuracy above them. On 1,
 
 At level 0.05 the approximation rejects in 5.7% to 6.5% of the null pairs, at a standard error of 0.8 points. At level 0.2 it rejects in 20% to 38% of them. A p-value above about 0.1 from the approximation shows that the samples are not significantly different and little more.
 
-### The asymptotic p-value in one dimension
+### The analytic p-value in one dimension
 
-With `permutations=None` `ksnd2s` and `ksnd2s_jax` in one dimension return the survival function of the Kolmogorov distribution at $\lambda D$, with $\lambda = \sqrt{n_1 n_2 / (n_1 + n_2)}$. Section 1 gives the limit: scaled by $\lambda$ the process $F_1 - F_2$ converges to a Brownian bridge, the points of each sample grow dense in the unit interval, and the bridge is continuous, so the supremum of $|F_1 - F_2|$ over the points of either sample converges to the supremum over the interval, and $D$, the average of the two, has the limit of the classic statistic $D_{\mathrm{KS}}$, the maximum over every pooled point. At finite sizes $D$ lies at most at $D_{\mathrm{KS}}$, and the gap in scaled units shrinks as $n^{-1/2}$, the oscillation scale of the bridge near its maximum, so the p-value is conservative. On standard normal null pairs, 4,000 per size, with $D_{\mathrm{KS}}$ under the same formula:
+With `permutations=None` `ksnd2s` and `ksnd2s_jax` in one dimension return the survival function, at $D$, of the classic two-sided Kolmogorov–Smirnov statistic of a sample of $n_e = \mathrm{round}(n_1 n_2 / (n_1 + n_2))$ points, the effective sample size: the distribution `scipy.stats.kstwo`, the one `scipy.stats.ks_2samp(method='asymp')` evaluates for the classic statistic. Two facts from section 1 fix the choice. Scaled by $\sqrt{n_1 n_2 / (n_1 + n_2)}$ the process $F_1 - F_2$ converges to a Brownian bridge and $D$, the average of the two restricted suprema, has the limit of the full supremum, so the survival function of the Kolmogorov distribution at $\sqrt{n_1 n_2 / (n_1 + n_2)} \, D$ is the asymptotic p-value of $D$. At finite sizes $D$ lies below the classic statistic $D_{\mathrm{KS}}$, by a gap that shrinks as $n^{-1/2}$ in scaled units, so the asymptotic p-value rejects less than it should. The finite-sample distribution of the classic statistic lies below its own limit by a gap of the same order, its 95% quantile in scaled units being 1.332 at $n_e = 25$, 1.340 at 50 and 1.346 at 100 against 1.358 for the limit, and the two gaps partly cancel.
 
-| $n_1 = n_2$ | Rejection rate at 0.05: $D$ | $D_{\mathrm{KS}}$ | Rejection rate at 0.01: $D$ | $D_{\mathrm{KS}}$ | 95% quantile of $\lambda D$ | $\lambda D_{\mathrm{KS}}$ | 99% quantile of $\lambda D$ | $\lambda D_{\mathrm{KS}}$ |
+The exact null of $D$ has no closed form, so the two p-values are measured against it: at each size $10^6$ random relabellings of one pooled sample of distinct points, the statistic depending on the ordering only, give the null (standard error 0.02 points at 0.05), and the exact p-value of a draw is the fraction of the relabellings whose statistic is at least its own. The level of a p-value at a nominal level is the fraction of null draws whose p-value is at most the nominal one; the error is the absolute difference between a p-value and the exact p-value of its draw, averaged over the draws of the upper tail $p \le 0.2$ or taken at its largest there:
+
+| $n_1 + n_2$ | $n_e$ | p-value | 0.10 | 0.05 | 0.025 | 0.01 | mean error, $p \le 0.2$ | largest error, $p \le 0.2$ |
 |---|---|---|---|---|---|---|---|---|
-| 50 | 0.018 | 0.035 | 0.004 | 0.004 | 1.250 | 1.300 | 1.450 | 1.500 |
-| 100 | 0.039 | 0.039 | 0.004 | 0.004 | 1.308 | 1.344 | 1.520 | 1.556 |
-| 200 | 0.046 | 0.046 | 0.006 | 0.009 | 1.325 | 1.350 | 1.575 | 1.600 |
-| 500 | 0.035 | 0.042 | 0.007 | 0.007 | 1.312 | 1.328 | 1.534 | 1.550 |
-| 1000 | 0.042 | 0.048 | 0.006 | 0.006 | 1.330 | 1.342 | 1.554 | 1.565 |
+| 50 + 50 | 25 | exact test | 0.068 | 0.039 | 0.022 | 0.006 | — | — |
+| 50 + 50 | 25 | Kolmogorov limit | 0.068 | 0.022 | 0.012 | 0.006 | 0.028 | 0.091 |
+| 50 + 50 | 25 | $n_e$ points | 0.068 | 0.039 | 0.022 | 0.006 | 0.008 | 0.058 |
+| 100 + 100 | 50 | exact test | 0.079 | 0.037 | 0.024 | 0.010 | — | — |
+| 100 + 100 | 50 | Kolmogorov limit | 0.079 | 0.037 | 0.016 | 0.006 | 0.016 | 0.056 |
+| 100 + 100 | 50 | $n_e$ points | 0.079 | 0.037 | 0.016 | 0.006 | 0.005 | 0.035 |
+| 200 + 200 | 100 | exact test | 0.088 | 0.040 | 0.022 | 0.009 | — | — |
+| 200 + 200 | 100 | Kolmogorov limit | 0.088 | 0.040 | 0.016 | 0.006 | 0.012 | 0.042 |
+| 200 + 200 | 100 | $n_e$ points | 0.088 | 0.040 | 0.022 | 0.009 | 0.004 | 0.028 |
+| 500 + 500 | 250 | exact test | 0.095 | 0.049 | 0.024 | 0.009 | — | — |
+| 500 + 500 | 250 | Kolmogorov limit | 0.081 | 0.041 | 0.020 | 0.009 | 0.008 | 0.028 |
+| 500 + 500 | 250 | $n_e$ points | 0.095 | 0.041 | 0.024 | 0.009 | 0.003 | 0.019 |
+| 1,000 + 1,000 | 500 | exact test | 0.097 | 0.049 | 0.022 | 0.010 | — | — |
+| 1,000 + 1,000 | 500 | Kolmogorov limit | 0.087 | 0.043 | 0.022 | 0.008 | 0.006 | 0.020 |
+| 1,000 + 1,000 | 500 | $n_e$ points | 0.097 | 0.049 | 0.022 | 0.010 | 0.002 | 0.013 |
+| 50 + 200 | 40 | exact test | 0.096 | 0.049 | 0.024 | 0.010 | — | — |
+| 50 + 200 | 40 | Kolmogorov limit | 0.069 | 0.034 | 0.016 | 0.006 | 0.034 | 0.059 |
+| 50 + 200 | 40 | $n_e$ points | 0.081 | 0.038 | 0.019 | 0.008 | 0.018 | 0.033 |
+| 100 + 300 | 75 | exact test | 0.094 | 0.044 | 0.023 | 0.009 | — | — |
+| 100 + 300 | 75 | Kolmogorov limit | 0.081 | 0.037 | 0.019 | 0.007 | 0.019 | 0.045 |
+| 100 + 300 | 75 | $n_e$ points | 0.081 | 0.044 | 0.019 | 0.007 | 0.009 | 0.028 |
 
-The Kolmogorov quantiles are 1.358 at 0.05 and 1.628 at 0.01, and the standard error of a rate is 0.003 at 0.05 and 0.0015 at 0.01. Both statistics reject below their level at these sizes, the limit being approached from below; from 100 points per sample on the two rates agree within the standard error, and at 50 + 50 the rate of $D$ is half that of the classic statistic. The p-value is not exact on tied data and has no lower tail. The asymptotic p-value of `scipy.stats.ks_2samp` is not this limit: it evaluates the Kolmogorov distribution at the effective sample size $n_1 n_2 / (n_1 + n_2)$ and rejects more, 5.5 percent of the null pairs at 100 + 100 against 3.9 percent for the limit on the same statistic.
+The p-value at the effective sample size is closer to the exact test than the limit at every size and every level of the table: its mean error on the tail is 1.9 to 3.5 times smaller, 0.002 to 0.018 against 0.006 to 0.034, and its largest error smaller too. It never rejects more than the exact test, and its level at 0.05 is the exact level at 50 + 50, 100 + 100, 200 + 200, 1,000 + 1,000 and 100 + 300 points and 0.8 to 1.1 points below it at 500 + 500 and 50 + 200. The limit rejects 1.5 to 1.7 points below the exact level at 0.05 at 50 + 50 and 50 + 200, and 16 to 47 percent below it at 0.025 at every size but 1,000 + 1,000. The exact test itself rejects below the nominal level at small sizes because the statistic is discrete: 3.9 percent at 0.05 and 50 + 50 points. The p-value is not exact on tied data and has no lower tail.
 
 ### The permutation p-value in any number of dimensions
 

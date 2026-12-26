@@ -10,7 +10,7 @@ import warnings
 from joblib import Parallel, effective_n_jobs
 import numpy as np
 import pytest
-from scipy.stats import ks_2samp, kstwobign, pearsonr
+from scipy.stats import ks_2samp, kstwo, kstwobign, pearsonr
 
 from ndtest.energy import energynd2s
 import ndtest.ks
@@ -156,7 +156,8 @@ class TestStatistic:
 
 class TestAnalyticPValue:
     """The analytic p-value, `permutations=None`: the approximation of Press et al. (2007) in
-    two dimensions and the Kolmogorov limit in one dimension."""
+    two dimensions and the classic statistic's distribution at the effective sample size in
+    one dimension."""
 
     def test_is_the_approximation_of_press_2007(self, two_samples):
         (x1, y1), (x2, y2) = two_samples
@@ -186,30 +187,40 @@ class TestAnalyticPValue:
             small += p <= 0.05
         assert 0.02 <= small / 300 <= 0.12
 
-    def test_one_dimension_is_the_kolmogorov_limit(self):
-        # the average of the two restricted suprema has the null limit of the classic
-        # statistic, so its asymptotic p-value is the Kolmogorov survival function at
-        # D sqrt(n1 n2 / (n1 + n2)), on every route; D lies at most at the classic statistic,
-        # so its p-value lies at least at that one
+    def test_one_dimension_is_kstwo_at_the_effective_sample_size(self):
+        # the p-value is the survival function of the classic two-sided statistic of
+        # round(n1 n2 / (n1 + n2)) points, on every route; D lies at most at the classic
+        # statistic, so its p-value lies at least at that one under the same formula
         rng = np.random.default_rng(5)
         x1, x2 = rng.normal(size=(120, 1)), rng.normal(size=(150, 1)) + 0.1
+        n_eff = round(120 * 150 / 270)
         for method in ("auto", "kernel", "matmul"):
             D, p, p_lower = ksnd2s(x1, x2, permutations=None, method=method)
-            assert p == kstwobign.sf(D * np.sqrt(120 * 150 / 270))
+            assert p == kstwo.sf(D, n_eff)
             assert p_lower is None
         classic = ks_2samp(x1[:, 0], x2[:, 0], method="asymp").statistic
-        assert p >= kstwobign.sf(classic * np.sqrt(120 * 150 / 270))
+        assert p >= kstwo.sf(classic, n_eff)
+        # the two points of 1 + 1 round to an effective size of 0: the p-value stays defined
+        # and is 1, the observed split being one of the two of the pooled sample
+        assert ksnd2s([[0.0]], [[1.0]], permutations=None)[1] == 1.0
 
-    def test_one_dimension_rejects_at_about_its_level(self):
-        # conservative at small sizes: at 0.05 the asymptotic p-value rejects about 4 percent
-        # of the null pairs of 100 points; 300 datasets have a binomial standard error of 1.1
-        # points
+    def test_one_dimension_tracks_the_exact_test(self):
+        # against the exact null, read from 200,000 relabellings of a pooled sample of 100 +
+        # 100 points (standard error 0.04 points at 0.05), the p-value rejects at the level
+        # of the exact test to within 0.4 points at 0.05 and never more than it at 0.01
+        n = 100
         rng = np.random.default_rng(27)
-        small = 0
-        for _ in range(300):
-            first, second = rng.normal(size=(2, 100, 1))
-            small += ksnd2s(first, second, permutations=None)[1] <= 0.05
-        assert 0.01 <= small / 300 <= 0.08
+        labels = rng.permuted(np.broadcast_to(np.arange(2 * n), (200_000, 2 * n)), axis=1)
+        first = np.zeros((200_000, 2 * n), dtype=np.int32)
+        first[np.arange(200_000)[:, None], labels[:, :n]] = 1
+        ranks = np.arange(2 * n, dtype=np.int32)
+        numerators = np.asarray(ndtest.ks.ksnd1eval(ranks, first.T, n))
+        d = (numerators[0] + numerators[1]) / (2 * n * n)
+        values, inverse, counts = np.unique(d, return_inverse=True, return_counts=True)
+        p = kstwo.sf(values, round(n / 2))[inverse]
+        exact = (np.cumsum(counts[::-1])[::-1] / len(d))[inverse]
+        assert abs(np.mean(p <= 0.05) - np.mean(exact <= 0.05)) <= 0.004
+        assert np.mean(p <= 0.01) <= np.mean(exact <= 0.01)
 
 
 class TestTwoDimensionalKernelRoute:

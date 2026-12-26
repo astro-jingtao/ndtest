@@ -13,7 +13,7 @@ from numpy.typing import ArrayLike
 from ndtest.ks import (
     _analytic_p_value,
     _as_samples,
-    _kolmogorov_p_value,
+    _kstwo_p_value,
     _ranks,
 )
 from ndtest.permutation import (
@@ -103,8 +103,8 @@ def ksnd2s_jax(
         Number of random relabellings of the pooled sample that estimate the two p-values,
         as in :func:`ndtest.ks.ksnd2s`. None takes the analytic p-value instead, as
         :func:`ndtest.ks.ksnd2s` computes it on the host: the approximation of Press et al.
-        (2007) in two dimensions and the asymptotic p-value of the Kolmogorov distribution
-        in one dimension, with no lower tail; `p_lower` is then None.
+        (2007) in two dimensions and the survival function of the classic statistic at the
+        effective sample size in one dimension, with no lower tail; `p_lower` is then None.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
         are the ranks of random keys that `jax.random` draws for it, so the same seed does
@@ -195,7 +195,7 @@ def ksnd2s_jax(
     D = np.float64(total[0] / (2 * n1 * n2_reduced))
     if permutations is None:
         if x1.shape[1] == 1:
-            return D, _kolmogorov_p_value(n1, n2, D), None
+            return D, _kstwo_p_value(n1, n2, D), None
         return D, _analytic_p_value(x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1], D), None
     stat, p_upper, p_lower = _assemble_pvalue(
         D,
