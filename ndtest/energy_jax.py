@@ -801,17 +801,14 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
 
     The statistic, the scaling, the chunked estimation and the two p-values are those of
     :func:`ndtest.energy.energynd2s`: the upper and the lower tail of the permutation null,
-    whose two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. The relabellings are the
-    ranks of random keys that `jax.random` draws for `seed`, so the same seed does not give the
-    p-values of the CPU test. With ``permutations=None`` no relabelling is drawn and the
-    p-values are those of the closed-form null under ``law``. The whole pooled distance matrix
-    is held on the device unless `batch_size` is given, and never in the chunked mode. The
-    samples are cast to float32 as they are, unless jax's 64-bit mode is on and they are
-    float64, so the test is right within the range of float32: a sample whose squared
-    distances overflow it or whose spread lies below its spacing at the offset of the sample
-    gives a wrong statistic or a NaN, and the caller holds the units; :func:`normalize`
-    centres and scales a pair of samples into the range and gives the scale that undoes it
-    on the statistic.
+    whose two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``, or with
+    ``permutations=None`` the p-values of the closed-form null under ``law``. The samples
+    are cast to float32 as they are, unless jax's 64-bit mode is on and they are float64, so
+    the test is right within the range of float32: a sample whose squared distances overflow
+    it or whose spread lies below its spacing at the offset of the sample gives a wrong
+    statistic or a NaN, and the caller holds the units; :func:`normalize` centres and scales
+    a pair of samples into the range and gives the scale that undoes it on the statistic.
+    ``docs/energy_usage.md`` describes the options.
 
     Parameters
     ----------
@@ -824,71 +821,56 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         the p-values of the closed-form null under ``law``.
     seed : int or None, optional
         Seed of the relabellings, a non-negative integer below `2^32 - 1`. None draws a fresh
-        seed. The closed-form p-values draw nothing.
+        seed. The same seed does not give the relabellings of the CPU test. The closed-form
+        p-values draw nothing.
     skip_check : bool, default=False
         Skip the validation of the samples, as in :func:`energy_distance_jax`: the check
         reads the samples on the host and copies back a sample that already lies on the
-        device, and with ``skip_check=True`` a device-resident sample reaches the kernel
-        without that copy. The caller vouches for two-dimensional samples of the same
-        number of features, neither empty, whose values are all finite; a sample that breaks
-        one of these then gives a wrong statistic, a NaN, or an error of jax in place of
-        the `ValueError`, and which of the three comes out depends on the version of jax.
+        device. The caller vouches for two-dimensional samples of the same number of
+        features, neither empty, whose values are all finite; a sample that breaks one of
+        these then gives a wrong statistic, a NaN, or an error of jax in place of the
+        `ValueError`, depending on the version of jax.
     scale : array_like, {'unit_variance'}, or None, optional
         Per-feature multipliers ``(D,)`` applied before the distances, or ``'unit_variance'``,
         as in :func:`ndtest.energy.energynd2s`.
     batch_size : int or None, optional
         Size of the row blocks in which the pooled distance matrix is accumulated instead
-        of being held whole on the device. The chunked mode holds none of it, and the
-        quadratic law needs all of it.
+        of being held whole on the device. Refused in chunked mode and with
+        ``law='quadratic'``, as in :func:`ndtest.energy.energynd2s`.
     chunk_size, chunk_iter : int or None, optional
         The Monte Carlo estimation of every statistic, as in
-        :func:`ndtest.energy.energynd2s` (provide both or neither, both positive): each
-        statistic, the observed one and that of every relabelling, is the average of
-        ``chunk_iter`` energy distances, each between random sub-samples of ``chunk_size``
-        points of the two samples, drawn without replacement. No pooled distance matrix
-        is built.
+        :func:`ndtest.energy.energynd2s` (provide both or neither, both positive); no
+        pooled distance matrix is built. Refused with ``permutations=None``.
     chunk_unbiased : bool, default=False
-        When True in chunked mode, exclude sub-sample self-pairs and scale back by the
-        whole samples' self-pair shares so the estimate is unbiased for the whole-sample
-        V-statistic energy distance, as in :func:`ndtest.energy.energynd2s`. Requires
-        ``chunk_size >= 2`` and both samples to have at least 2 points; refused outside
-        chunked mode.
+        When True in chunked mode, the estimate is unbiased for the whole-sample V-statistic
+        energy distance, as in :func:`ndtest.energy.energynd2s`. Requires ``chunk_size >= 2``
+        and both samples to have at least 2 points; refused outside chunked mode.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-values when ``permutations`` is None;
         None is ``'three_moment'``. ``'rank_one'`` and ``'three_moment'`` give no
-        ``p_lower`` (None), having no probability mass below their lower support boundary;
-        ``'quadratic'`` gives both, None again where its inversion fell back past
-        ``work_cap``. With a number of relabellings it must be left None.
+        ``p_lower`` (None), their lower-tail p-value being wrong at the low end of the
+        permutation null; ``'quadratic'`` gives both, None again where its inversion fell
+        back past ``work_cap``. With a number of relabellings it must be left None.
     chunk_block_bytes : int, default=2**26
         Byte budget of one block of int32 relabelling orders in chunked mode (64 MiB by
-        default, holding ``2^24`` order indices). Non-default values are refused outside
-        chunked mode: the test on the whole samples draws all its relabelling masks at once,
-        and ``batch_size`` blocks the pooled distance matrix there.
+        default). Non-default values are refused outside chunked mode.
     r_tol : float, default=0
-        Ties of the permutation comparison, relative to the mean of the pooled distance
-        matrix, as in :func:`ndtest.energy.energynd2s`; in chunked mode, relative to the
-        mean distance of the sub-samples of the observed estimate. 0 compares exactly. The
-        default is 0 because the float32 of the device rounds a tie to within `2.5e-5` of
-        that mean at most, a hundred to two hundred of its roundings by the version of XLA,
-        where a continuous sample has relabelled statistics that are not ties at `1e-7`: a
-        tolerance wide enough for the ties takes in statistics that are not ties too. `3e-5`
-        takes in every tie of a binary feature at 5 percent, whose nearest other statistic
-        lies at `1.6e-4` times that mean, and 0.85 to 4.4 percent of the relabellings of
-        continuous samples, each p-value growing by that share; a balanced binary feature has
-        its nearest other statistic at `5e-5` times that mean and above, too close to the
-        rounding for a tolerance to separate the two. In chunked mode the sub-samples are
-        smaller and their sums round less, so the window is wider there. Under jax's 64-bit
-        mode the discrepancies are those of the CPU test and `1e-8` takes in the ties alone.
-        Non-default values are refused with ``permutations=None``.
+        Ties of the permutation comparison, as in :func:`ndtest.energy.energynd2s`: a
+        relabelling whose statistic lies within ``r_tol`` times the mean of the pooled
+        distance matrix of the observed statistic counts as a tie, in both tails; in chunked
+        mode the scale is the mean distance of the sub-samples of the observed estimate.
+        0 compares exactly. The default is 0 because in float32 the rounding of a tie
+        reaches distances at which a continuous sample has statistics that are not ties, so
+        a tolerance wide enough for the ties takes in statistics that are not ties too;
+        ``docs/energy_usage.md`` (Ties) gives the measurements and the tolerance for a
+        discrete sample. Non-default values are refused with ``permutations=None``.
     work_cap : int or None, default=20_000_000
-        Maximum ``n_panels * n_positive_eigenvalues`` product integrated on the host by
-        Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` before
-        falling back to the three-moment law. None removes the cap. Non-default values are
-        refused outside ``law='quadratic'``.
+        Maximum work of the inversion of the quadratic law, in panels times positive
+        eigenvalues, before the three-moment law stands in. None removes the cap.
+        Non-default values are refused outside ``law='quadratic'``.
     inversion_bytes : int, default=2**24
-        Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor during
-        host-side Imhof inversion under ``permutations=None`` and ``law='quadratic'``
-        (16 MiB by default). Non-default values are refused outside ``law='quadratic'``.
+        Byte budget of one chunk of the inversion of the quadratic law (16 MiB by
+        default). Non-default values are refused outside ``law='quadratic'``.
 
     Returns
     -------
@@ -900,23 +882,15 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         the null hypothesis, of a statistic at least as large as the observed one; with
         ``permutations=None`` the upper-tail p-value of the closed-form null.
     p_lower : float or None
-        The p-value of the lower tail; None with ``permutations=None`` under ``'rank_one'``
-        and ``'three_moment'``, and under ``'quadratic'`` where the inversion fell back.
+        The p-value of the lower tail; None with ``permutations=None`` under the laws
+        without a lower tail (``law``).
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
-        empty or holds a value that is not finite, ``permutations`` is negative, not an
-        integer or a boolean, `scale`, `batch_size`, the chunk options, `r_tol`, or the
-        budget options (`chunk_block_bytes`, `work_cap`, `inversion_bytes`) are invalid, or
-        the options name no
-        test: ``law`` with a number of relabellings, ``permutations=None`` with the chunk
-        options, `batch_size` with the chunk options, the quadratic law with
-        `batch_size`, a non-default `chunk_block_bytes` outside chunked mode, a non-default
-        `r_tol` with ``permutations=None``, or a non-default
-        `work_cap` / `inversion_bytes` outside ``law='quadratic'``. The sample checks do not
-        run with ``skip_check=True``.
+        empty or holds a value that is not finite, or an argument has an invalid value or
+        combination.
     TypeError
         If ``skip_check`` is not a bool.
     """

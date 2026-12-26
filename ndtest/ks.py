@@ -113,12 +113,11 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     At every point of each sample the space is cut into the 2^d orthants and the fractions of
     both samples in each orthant are compared: the statistic is the largest absolute difference
     between the two fractions, averaged over the two samples as origins, and a small `p_upper`
-    means that the two samples are significantly different. A linear Fortran kernel handles one
-    dimension and sub-quadratic kernels two (`n log n`), three (`n log^2 n`) and four
-    (`n log^3 n`) dimensions; everywhere else, and in three or four dimensions below their
-    crossover size when relabellings are asked, every pooled
-    point is compared with every other once and the counts of every split are matrix products of
-    the 0/1 comparison matrices with the labels.
+    means that the two samples are significantly different. The function returns the statistic
+    with the two one-sided p-values of the permutation null, whose two-tailed p-value is
+    `min(1, 2 min(p_upper, p_lower))`, or with an analytic p-value in one and two dimensions
+    (`permutations=None`). ``docs/ks_usage.md`` describes the options and the measurements
+    behind their defaults, ``docs/ks_theory.md`` the statistic and its p-values.
 
     Parameters
     ----------
@@ -129,14 +128,11 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         Number of random relabellings of the pooled sample that estimate the two p-values:
         each is a multiple of `1 / (permutations + 1)` and never 0. 0 returns the statistic
         with both p-values of 1. None takes an analytic p-value instead, which exists in one
-        and two dimensions only and has no lower tail: `p_lower` is then None. In two
-        dimensions it is the approximation of Press et al. (2007), in one dimension the
-        survival function of the classic statistic at the effective sample size.
+        and two dimensions only and has no lower tail: `p_lower` is then None (Notes).
     n_jobs : int, optional
-        The number of jobs. With the kernels each job runs relabellings; with the matrix
-        products each job walks a contiguous range of the pooled points, for the observed
-        split and every relabelling together. -1 uses all CPUs and -2 all but one, as joblib
-        reads a negative count.
+        The number of jobs that run the relabellings, a non-zero integer; the result does
+        not depend on it. -1 uses all CPUs and -2 all but one, as joblib reads a negative
+        count.
     rng : `numpy.random.Generator`, optional
         Pseudorandom number generator for the relabellings, as `numpy.random.default_rng`
         takes one: a seed or a generator.
@@ -152,7 +148,7 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         8,192 points (or at least 1,024 points with `permutations=0`), and matrix products
         everywhere else. `"kernel"` forces the Fortran kernel (available in one, two, three
         and four dimensions only). `"matmul"` forces the matrix products in any number of
-        dimensions.
+        dimensions. The routes return the same statistic and change the time, never the result.
     indicator_bytes : int or None, optional
         Total byte budget across all jobs for the float32 indicator matrices of the
         matrix-product route, which count the orthants of a block of origins. None keeps the
@@ -161,8 +157,8 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
         entry limit scales proportionally with the per-job indicator budget. Refused with
         `method='kernel'`.
     count_entries : int or None, optional
-        Maximum number of entries in each int64 count buffer (`corner` and `terms`) of one
-        block in the matrix-product route. None keeps the default (`2^19`, or scaled with
+        Maximum number of entries in each int64 count array of one block in the
+        matrix-product route. None keeps the default (`2^19`, or scaled with
         `indicator_bytes` when `indicator_bytes` is given). Refused with `method='kernel'`.
     max_block_rows : int or None, optional
         Hard upper bound on the number of origins per block in the matrix-product route. None
@@ -183,25 +179,12 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
 
     Notes
     -----
-    All routes return the same statistic: the points are compared through their ranks, and
-    the statistic is the whole number over `2 n1 n2` that :func:`ndtest.ks_jax.ksnd2s_jax`
-    returns on a jax device. A linear Fortran kernel is implemented for one dimension, where
-    both orthants of an origin give the same absolute difference and the statistic of a split
-    is one pass over the pooled sample in the order of its coordinate, and sub-quadratic
-    kernels for two dimensions (`n log n`), three dimensions (`n log^2 n`) and four
-    dimensions (`n log^3 n`); other dimensions use the matrix-product route, whose time grows
-    with the square of the size of the pooled sample. The origins are walked in blocks, so the
-    memory of the matrix-product route is that of one block per job whatever the sample.
-
-    The statistic is the largest absolute difference between the fractions of the two
-    samples, so a deviation of either sign counts, the first sample above the second in an
-    orthant or below it: the test detects that either sample lies above the other, and that
-    is the sense in which the test is two-sided. The two p-values are those of the upper and
-    of the lower tail of the permutation null. Their smaller one names the side of the null
-    on which the observed statistic lies, `p_upper` when it lies toward the high end and
-    `p_lower` when it lies toward the low end, the two samples closer together than random
-    relabellings of the pooled sample make them, which is what a sample drawn from a model
-    fitted to the other produces. The two-tailed p-value is `min(1, 2 min(p_upper, p_lower))`.
+    The statistic is a whole number over `2 n1 n2`, the same on every route and on a jax
+    device (:func:`ndtest.ks_jax.ksnd2s_jax`), and the permutation p-values compare these
+    whole numbers, so a tie with the observed statistic counts. A deviation of either sign
+    counts in the statistic, the first sample above the second in an orthant or below it, so
+    the test detects that either sample lies above the other: that is the sense in which it
+    is two-sided.
 
     With `permutations=N`, N random relabellings of the pooled sample split it again into two
     samples of the sizes n1 and n2. The p-values are `(1 + number of relabellings whose
@@ -212,30 +195,19 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     and its floor is `2 / (1 + N)`.
 
     With `permutations=None` the p-value is the approximation of Press et al. (2007) in two
-    dimensions: the distribution of the statistic under the null hypothesis is unknown, and the
-    approximation is accurate enough when N > ~20 and the p-value is below ~0.20; a larger
-    p-value shows that the two samples are not significantly different and little more. In
-    one dimension it is the survival function of the classic two-sided Kolmogorov-Smirnov
-    statistic at the effective sample size `round(n1 n2 / (n1 + n2))`. Scaled by the square
-    root of that size `D` has the Kolmogorov distribution as its null limit but lies below
-    the classic statistic at finite sizes, and the finite-sample distribution of the classic
-    statistic lies below its limit by a gap of the same order, so the two gaps partly
-    cancel: against the exact null the p-value stays within 1.1 points of the level of the
-    exact test at 0.05 from 50 + 50 points on and never rejects more than it
-    (`docs/ks_theory.md` gives the measurements). It is not exact on tied data and draws
-    no lower tail; the permutation p-value is exact at every size, ties included, and costs
-    0.13 s with 200 relabellings at 10,000 points per sample.
+    dimensions, accurate enough when N > ~20 and the p-value is below ~0.20, and in one
+    dimension the survival function of the classic two-sided Kolmogorov-Smirnov statistic at
+    the effective sample size `round(n1 n2 / (n1 + n2))`, which stays within 1.1 points of
+    the level of the exact test at 0.05 from 50 + 50 points on and never rejects more than
+    it. Neither is exact on tied data and neither has a lower tail; the permutation p-value
+    is exact at every size, ties included.
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
-        empty or holds a value that is not finite, `permutations` is negative, not an integer
-        or a boolean, `permutations` is None for a number of dimensions other than one and
-        two, `n_jobs` is 0, `method` is not one of `'auto'`, `'kernel'`, `'matmul'`,
-        `method='kernel'` is requested outside one, two, three and four dimensions, or any of
-        `indicator_bytes`, `count_entries`, `max_block_rows` is not a positive integer (or is
-        passed together with `method='kernel'`).
+        empty or holds a value that is not finite, or an argument has an invalid value or
+        combination.
 
     References
     ----------

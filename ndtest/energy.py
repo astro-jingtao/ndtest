@@ -1031,25 +1031,14 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
 ) -> tuple[float, float, float | None]:
     """Two-sample test on the energy distance.
 
-    The pooled distance matrix is computed once; the energy distance of every
-    relabelling of the pooled sample follows from one matrix product of its 0/1 membership
-    mask with that matrix. Small p-values mean that the two samples are significantly
-    different. The two p-values are those of the upper and of the lower tail of the
-    permutation null; their smaller one names the side of the null on which the observed
-    statistic lies, toward the high end when the two samples differ, toward the low end
-    when they are closer together than random relabellings of the pooled sample make them,
-    and the two-tailed p-value is ``min(1, 2 min(p_upper, p_lower))``. A relabelling whose
-    statistic equals the observed one is a tie and counts in both tails (``r_tol``), in chunked mode too, where the scale of the tie is the mean distance of the sub-samples. With ``chunk_size`` and ``chunk_iter`` every statistic is a Monte Carlo
-    estimate instead of the energy distance of the whole samples: each statistic, the
-    observed one and that of every relabelling, is the average of ``chunk_iter`` energy
-    distances, each between random sub-samples of ``chunk_size`` points of the two samples.
-    One estimate costs ``O(chunk_size^2 * chunk_iter)`` instead of the square of the pooled
-    size, and the test stays exact. With ``permutations=None`` no relabelling is
-    drawn: the p-values are those of the closed-form null of the statistic, whose exact mean
-    and standard deviation and whose law come from the spectrum of the centred pooled
-    distance matrix (:func:`energy_null`); they have no floor and are not exact at any
-    level. ``docs/energy_theory.md`` gives the details, the calibration of each law in its
-    section 3.
+    The energy distance between the two samples is the statistic, and a small ``p_upper``
+    means that the two samples are significantly different. The function returns the two
+    one-sided p-values of the permutation null, whose two-tailed p-value is
+    ``min(1, 2 min(p_upper, p_lower))``, or with ``permutations=None`` the p-values of a
+    closed-form approximation of the null. With the chunk options every statistic is a
+    Monte Carlo estimate on sub-samples instead. ``docs/energy_usage.md`` describes the
+    options and the measurements behind their defaults, ``docs/energy_theory.md`` the
+    statistic, the null and its laws.
 
     Parameters
     ----------
@@ -1070,29 +1059,30 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     batch_size : int or None, optional
         Size of the row blocks in which the pooled distance matrix is accumulated instead
         of being held whole in memory. Refused in chunked mode (which builds no pooled
-        distance matrix) and with ``law='quadratic'`` (which needs all of it).
+        matrix) and with ``law='quadratic'`` (which needs all of it).
     chunk_size, chunk_iter : int or None, optional
         The Monte Carlo estimation of every statistic, for samples too large for the
         pooled distance matrix (provide both or neither, both positive). Each statistic,
         the observed one and that of every relabelling, is the average of ``chunk_iter``
         energy distances, each between two random sub-samples of ``chunk_size`` points,
         drawn without replacement, one from each sample; a sub-sample is the whole sample
-        when ``chunk_size`` exceeds its size. By default (``chunk_unbiased=False``) the
-        estimate is biased upwards by about ``(E|x - x'| + E|y - y'|) / chunk_size``,
-        which ``chunk_iter`` does not reduce; the test stays exact because every statistic
+        when ``chunk_size`` exceeds its size. One estimate costs the square of
+        ``chunk_size`` instead of the square of the pooled size. The estimate is biased
+        upwards unless ``chunk_unbiased=True``; the test stays exact because every statistic
         is estimated the same way. None computes the statistics on the whole samples.
+        Refused with ``permutations=None``, whose closed-form null is that of the statistic
+        on the whole samples.
     chunk_unbiased : bool, default=False
-        When True in chunked mode, exclude sub-sample self-pairs from the within-sample
-        means and scale back by the whole samples' self-pair shares ``(N - 1) / N`` and
-        ``(M - 1) / M``, so the chunked estimate is unbiased for the whole-sample
-        V-statistic energy distance (individual draws can then be slightly negative).
-        Requires ``chunk_size >= 2`` and both samples to have at least 2 points; refused
-        outside chunked mode.
+        When True in chunked mode, the estimate is unbiased for the whole-sample V-statistic
+        energy distance: the sub-sample self-pairs are left out of the within-sample means
+        and the whole samples' self-pair shares ``(N - 1) / N`` and ``(M - 1) / M`` are
+        restored, so individual estimates can be slightly negative. Requires
+        ``chunk_size >= 2`` and both samples to have at least 2 points; refused outside
+        chunked mode.
     chunk_n_jobs : int, default=1
-        The number of jobs that evaluate the relabellings of the chunked test. Every
-        statistic draws its random numbers from a generator that ``rng`` spawns for it, so
-        the result does not depend on this option; -1 uses all CPUs. Any value but 1 is
-        refused outside chunked mode.
+        The number of jobs that evaluate the relabellings of the chunked test; the result
+        does not depend on it. -1 uses all CPUs. Any value but 1 is refused outside
+        chunked mode.
     chunk_backend : str or None, default="threading"
         The joblib backend that runs the jobs when ``chunk_n_jobs`` is not 1: threads of the
         calling process by default, None the choice of joblib, so a
@@ -1100,39 +1090,29 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         default is refused outside chunked mode.
     law : {'three_moment', 'rank_one', 'quadratic'} or None, optional
         Law of the closed-form null that gives the p-values when ``permutations`` is None;
-        None is ``'three_moment'``. ``'rank_one'`` and ``'three_moment'`` have no
-        probability mass below their lower support boundary, where the permutation null
-        still carries mass, so they give no ``p_lower`` there (None); ``'quadratic'`` gives
-        both, None again where its inversion fell back to the three-moment law past
-        ``work_cap``. With a number of relabellings ``law`` must be left None.
+        None is ``'three_moment'``. ``'rank_one'`` and ``'three_moment'`` give no
+        ``p_lower`` (None), their lower-tail p-value being wrong at the low end of the
+        permutation null; ``'quadratic'`` gives both, None again where its inversion fell
+        back to the three-moment law past ``work_cap``. With a number of relabellings
+        ``law`` must be left None.
     block_bytes : int, default=2**28
-        Byte budget of one block of relabellings of the whole-sample permutation test (three
-        ``(block, N + M)`` 8-byte arrays: indices, masks and ``masks @ d``; default 256 MiB).
-        Non-default values are refused in chunked mode, which draws one relabelling at a
-        time, and with ``permutations=None``.
-    r_tol : float, default=1e-8
-        Ties of the permutation comparison, relative to the mean of the pooled distance
-        matrix. The observed statistic and those of the relabellings are sums of the same
-        distances in different orders, so a relabelling whose statistic equals the observed
-        one in exact arithmetic (a tie, as on discrete samples) differs from it by a rounding,
-        and the sign of that rounding alone would decide the tail it counts in. A relabelling
-        within ``r_tol`` times that mean of the observed statistic is a tie: it counts in both
-        tails, so the two p-values only grow. 0 compares exactly. On continuous samples the
-        default takes in about one relabelling in a hundred thousand as well
-        (``docs/energy_usage.md`` gives the measurements). In chunked mode, which builds no
-        pooled matrix, the scale is the mean distance of the sub-samples of the observed
-        estimate, averaged over its ``chunk_iter`` draws: a tie of a chunked estimate lies
-        within ``1e-15`` of it and the nearest estimate that is not a tie at ``1e-3``, so the
-        default takes in the ties alone. Non-default values are refused with
+        Byte budget of one block of relabellings of the whole-sample permutation test
+        (default 256 MiB). Non-default values are refused in chunked mode and with
         ``permutations=None``.
+    r_tol : float, default=1e-8
+        Ties of the permutation comparison: a relabelling whose statistic lies within
+        ``r_tol`` times the mean of the pooled distance matrix of the observed statistic
+        counts as a tie, in both tails, so the two p-values only grow; 0 compares exactly.
+        In chunked mode the scale is the mean distance of the sub-samples of the observed
+        estimate. The default lies between the rounding of a tie and the nearest statistic
+        that is not a tie on a discrete sample (``docs/energy_usage.md`` gives the window
+        and the measurements). Non-default values are refused with ``permutations=None``.
     work_cap : int or None, default=20_000_000
-        Maximum ``n_panels * n_positive_eigenvalues`` product integrated by Imhof's
-        inversion under ``permutations=None`` and ``law='quadratic'`` before falling back
-        to the three-moment law. None removes the cap. Non-default values are refused
-        outside ``law='quadratic'``.
+        Maximum work of the inversion of the quadratic law, in panels times positive
+        eigenvalues, before the three-moment law stands in. None removes the cap.
+        Non-default values are refused outside ``law='quadratic'``.
     inversion_bytes : int, default=2**24
-        Byte budget for one chunk's ``(panels, 16, n_terms)`` float64 tensor during
-        Imhof's inversion under ``permutations=None`` and ``law='quadratic'`` (16 MiB by
+        Byte budget of one chunk of the inversion of the quadratic law (16 MiB by
         default). Non-default values are refused outside ``law='quadratic'``.
 
     Returns
@@ -1146,23 +1126,15 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         ``permutations=None`` the upper-tail p-value of the closed-form null.
     p_lower : float or None
         The p-value of the lower tail, the probability of a statistic at most as large as
-        the observed one; None with ``permutations=None`` under ``'rank_one'`` and
-        ``'three_moment'``, and under ``'quadratic'`` where the inversion fell back.
+        the observed one; None with ``permutations=None`` under the laws without a lower
+        tail (``law``).
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of features differ, a sample is
-        empty or holds a value that is not finite, ``permutations`` is negative, not an
-        integer or a boolean, ``scale``, ``batch_size``, the chunk options, or the
-        budget options (``block_bytes``, ``work_cap``, ``inversion_bytes``) are invalid, or
-        the options name no test: ``law`` with a number of relabellings, ``permutations=None``
-        with the chunk options, ``batch_size`` with the chunk options or
-        ``law='quadratic'``, a non-default ``block_bytes`` outside the whole-sample
-        permutation test, a non-default ``r_tol`` with ``permutations=None``,
-        ``chunk_n_jobs`` as 0 or not an integer, a non-default
-        ``chunk_n_jobs`` or ``chunk_backend`` outside chunked mode, or a non-default
-        ``work_cap`` / ``inversion_bytes`` outside ``law='quadratic'``.
+        empty or holds a value that is not finite, or an argument has an invalid value or
+        combination.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     chunked = chunk_size is not None or chunk_iter is not None or bool(chunk_unbiased)

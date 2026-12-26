@@ -88,11 +88,11 @@ def ksnd2s_jax(
 ) -> tuple[np.floating, np.floating, np.floating | None]:
     """Kolmogorov-Smirnov test on two samples of any number of dimensions, on a jax device.
 
-    The statistic is the one of :func:`ndtest.ks.ksnd2s` in any number of dimensions: at
-    every point of each sample the space is cut into the 2^d orthants and the fractions of
-    both samples in each orthant are compared. The points are compared through their ranks
-    along every dimension, which are computed on the host in double precision, so in two
-    dimensions the statistic equals the one of the Fortran kernel.
+    The statistic and the p-values are those of :func:`ndtest.ks.ksnd2s`, in any number of
+    dimensions and by matrix products only: the statistic is the same whole number over
+    `2 n1 n2`. The function returns the two one-sided p-values of the permutation null, whose
+    two-tailed p-value is `min(1, 2 min(p_upper, p_lower))`, or an analytic p-value in one
+    and two dimensions (`permutations=None`). ``docs/ks_usage.md`` describes the options.
 
     Parameters
     ----------
@@ -101,14 +101,12 @@ def ksnd2s_jax(
         different sizes.
     permutations : int or None, default=200
         Number of random relabellings of the pooled sample that estimate the two p-values,
-        as in :func:`ndtest.ks.ksnd2s`. None takes the analytic p-value instead, as
-        :func:`ndtest.ks.ksnd2s` computes it on the host: the approximation of Press et al.
-        (2007) in two dimensions and the survival function of the classic statistic at the
-        effective sample size in one dimension, with no lower tail; `p_lower` is then None.
+        as in :func:`ndtest.ks.ksnd2s`. None takes the analytic p-value instead, which
+        :func:`ndtest.ks.ksnd2s` computes on the host and which has no lower tail;
+        `p_lower` is then None.
     seed : int or None, optional
-        Seed of the relabellings, a non-negative integer below `2^32 - 1`. The relabellings
-        are the ranks of random keys that `jax.random` draws for it, so the same seed does
-        not give the relabellings of the CPU tests. None draws a fresh seed.
+        Seed of the relabellings, a non-negative integer below `2^32 - 1`. None draws a
+        fresh seed. The same seed does not give the relabellings of the CPU test.
     indicator_bytes : int, optional
         Byte budget for the float32 indicator matrices of one device block. The default is
         `512 MiB` (`2^29` bytes, `2^27` float32 entries).
@@ -140,21 +138,15 @@ def ksnd2s_jax(
     greatest common divisor of n1 and n2 stays below 2^31, at every size for two samples of
     one size. Beyond, they are int64, which the device has under jax's 64-bit mode only
     (`jax.config.update("jax_enable_x64", True)` before the first call): without it a call of
-    such sizes raises `ValueError` instead of returning a wrong statistic. The variant of
-    int64 is compiled only where it is needed. The comparisons of the pooled points do not
-    depend on the relabellings: the device builds the indicator matrices of a block of origins
-    once and obtains the counts of every relabelling as one matrix product with the labels.
+    such sizes raises `ValueError` instead of returning a wrong statistic.
 
     Raises
     ------
     ValueError
         If a sample is not two-dimensional, the numbers of dimensions differ, a sample is
-        empty or holds a value that is not finite, `permutations` is None for a number
-        of dimensions other than one and two or is negative, not an integer or a boolean,
-        `indicator_bytes` is None, or any of `indicator_bytes`, `count_entries`,
-        `max_block_rows` is not a positive integer. Also when n1 n2 over the greatest
-        common divisor of n1 and n2 is at least 2^31 and jax's 64-bit mode is off, which
-        the int64 numerators of such sizes need.
+        empty or holds a value that is not finite, an argument has an invalid value or
+        combination, or n1 n2 over the greatest common divisor of n1 and n2 is at least 2^31
+        and jax's 64-bit mode is off.
     """
     permutations = _check_optional_nonnegative_int("permutations", permutations)
     indicator_bytes = _check_positive_int("indicator_bytes", indicator_bytes)

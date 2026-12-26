@@ -12,6 +12,7 @@
 
 ### Changed
 
+- The docstrings of `ksnd2s`, `ksnd2s_jax`, `energynd2s` and `energynd2s_jax` state each fact once: what every option does and in which modes it is refused, the refusals of invalid arguments in one line, and the measurements and the mechanisms in the usage guides, which they point to.
 - `ksnd2s` with the kernels of three and four dimensions draws the labels of its relabellings one row at a time, as the two-dimensional kernel does, instead of building the labels of every split before the jobs start: at 20,000 points per sample with 999 relabellings the peak memory falls from 1.0 GB to 0.14 GB, and the time from 25.5 s to 24.2 s with one job and from 4.9 s to 3.3 s with eight (medians of three rounds), the drawing of the relabellings running under the kernel threads. The relabellings and the p-values are unchanged.
 
 ### Fixed
