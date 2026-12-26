@@ -92,7 +92,8 @@ def ksnd2s_jax(
     dimensions and by matrix products only: the statistic is the same whole number over
     `2 n1 n2`. The function returns the two one-sided p-values of the permutation null, whose
     two-tailed p-value is `min(1, 2 min(p_upper, p_lower))`, or an analytic p-value in one
-    and two dimensions (`permutations=None`). ``docs/ks_usage.md`` describes the options.
+    and two dimensions (`permutations=None`). https://github.com/astro-jingtao/ndtest/blob/master/docs/ks_usage.md
+    describes the options.
 
     Parameters
     ----------

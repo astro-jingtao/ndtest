@@ -808,7 +808,8 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
     it or whose spread lies below its spacing at the offset of the sample gives a wrong
     statistic or a NaN, and the caller holds the units; :func:`normalize` centres and scales
     a pair of samples into the range and gives the scale that undoes it on the statistic.
-    ``docs/energy_usage.md`` describes the options.
+    https://github.com/astro-jingtao/ndtest/blob/master/docs/energy_usage.md describes the
+    options.
 
     Parameters
     ----------
@@ -862,8 +863,9 @@ def energynd2s_jax(  # noqa: PLR0913 - the options are those of the test; a grou
         0 compares exactly. The default is 0 because in float32 the rounding of a tie
         reaches distances at which a continuous sample has statistics that are not ties, so
         a tolerance wide enough for the ties takes in statistics that are not ties too;
-        ``docs/energy_usage.md`` (Ties) gives the measurements and the tolerance for a
-        discrete sample. Non-default values are refused with ``permutations=None``.
+        https://github.com/astro-jingtao/ndtest/blob/master/docs/energy_usage.md#ties-rtol
+        gives the measurements and the tolerance for a discrete sample. Non-default values
+        are refused with ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum work of the inversion of the quadratic law, in panels times positive
         eigenvalues, before the three-moment law stands in. None removes the cap.

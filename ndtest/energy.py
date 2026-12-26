@@ -959,8 +959,9 @@ def energy_null(
     chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
     ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
     (Imhof inversion over all eigenvalues; falls back to three-moment past
-    ``work_cap`` with ``quadratic_exact=False``). ``docs/energy_theory.md``,
-    section 3, gives the details.
+    ``work_cap`` with ``quadratic_exact=False``).
+    https://github.com/astro-jingtao/ndtest/blob/master/docs/energy_theory.md#3-the-closed-form-null
+    gives the details.
 
     Parameters
     ----------
@@ -1036,9 +1037,10 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
     one-sided p-values of the permutation null, whose two-tailed p-value is
     ``min(1, 2 min(p_upper, p_lower))``, or with ``permutations=None`` the p-values of a
     closed-form approximation of the null. With the chunk options every statistic is a
-    Monte Carlo estimate on sub-samples instead. ``docs/energy_usage.md`` describes the
-    options and the measurements behind their defaults, ``docs/energy_theory.md`` the
-    statistic, the null and its laws.
+    Monte Carlo estimate on sub-samples instead. https://github.com/astro-jingtao/ndtest/blob/master/docs/energy_usage.md
+    describes the options and the measurements behind their defaults,
+    https://github.com/astro-jingtao/ndtest/blob/master/docs/energy_theory.md the statistic,
+    the null and its laws.
 
     Parameters
     ----------
@@ -1105,8 +1107,9 @@ def energynd2s(  # noqa: PLR0913 - the options are those of the test; a grouping
         counts as a tie, in both tails, so the two p-values only grow; 0 compares exactly.
         In chunked mode the scale is the mean distance of the sub-samples of the observed
         estimate. The default lies between the rounding of a tie and the nearest statistic
-        that is not a tie on a discrete sample (``docs/energy_usage.md`` gives the window
-        and the measurements). Non-default values are refused with ``permutations=None``.
+        that is not a tie on a discrete sample (the window and the measurements are in
+        https://github.com/astro-jingtao/ndtest/blob/master/docs/energy_usage.md#ties-rtol).
+        Non-default values are refused with ``permutations=None``.
     work_cap : int or None, default=20_000_000
         Maximum work of the inversion of the quadratic law, in panels times positive
         eigenvalues, before the three-moment law stands in. None removes the cap.

@@ -116,8 +116,10 @@ def ksnd2s(  # noqa: PLR0913 - the options are those of the test; a grouping wou
     means that the two samples are significantly different. The function returns the statistic
     with the two one-sided p-values of the permutation null, whose two-tailed p-value is
     `min(1, 2 min(p_upper, p_lower))`, or with an analytic p-value in one and two dimensions
-    (`permutations=None`). ``docs/ks_usage.md`` describes the options and the measurements
-    behind their defaults, ``docs/ks_theory.md`` the statistic and its p-values.
+    (`permutations=None`). https://github.com/astro-jingtao/ndtest/blob/master/docs/ks_usage.md
+    describes the options and the measurements behind their defaults,
+    https://github.com/astro-jingtao/ndtest/blob/master/docs/ks_theory.md the statistic and
+    its p-values.
 
     Parameters
     ----------
@@ -683,7 +685,8 @@ def _kstwo_p_value(n1: int, n2: int, D: np.floating) -> np.floating:
     below its own limit by a gap of the same order, so the two partly cancel. Measured on
     `10^6` null relabellings, the mean error of this p-value against the exact null is 1.9 to
     3.5 times smaller than the limit's on the upper tail at every size from 50 + 50 to
-    1,000 + 1,000 points, and it never rejects more than the exact test (`docs/ks_theory.md`).
+    1,000 + 1,000 points, and it never rejects more than the exact test
+    (https://github.com/astro-jingtao/ndtest/blob/master/docs/ks_theory.md#the-analytic-p-value-in-one-dimension).
     """
     # 1 + 1 point gives an effective size of 0.5, which rounds to 0: kstwo needs one point
     n_eff = max(1, round(n1 * n2 / (n1 + n2)))
