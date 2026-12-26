@@ -32,16 +32,25 @@ The Fortran kernel and numpy sorting release the GIL, so threads run concurrentl
 
 ### One dimension: the linear kernel
 
-`ksnd2s` in one dimension takes the Fortran kernel at every size under `method="auto"`: the pooled sample is sorted once and every split is one pass over its labels in that order, so the kernel itself takes microseconds and the time of a permutation p-value is that of drawing the relabellings. `tools/benchmark_ks.py --dims 1 --method kernel matmul` times both routes on two samples of standard normal points (minima of 5 batches over two rounds in a 20-processor job of the Xeon Gold 6248):
+`ksnd2s` in one dimension takes the Fortran kernel at every size under `method="auto"`: the pooled sample is sorted once and every split is one pass over its labels in that order, so the kernel itself takes microseconds and the time of a permutation p-value is that of drawing the relabellings. `tools/benchmark_ks.py --dims 1 --method kernel matmul` times both routes on two samples of standard normal points, the second with its coordinate doubled in one dimension, and the call with the analytic p-value (`permutations=None`) (minima of 5 batches over two rounds in a 20-processor job of the Xeon Gold 6248):
 
-| Points per sample | `ksnd2s`, statistic alone | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` | `ksnd2s`, matrix products, statistic alone | `ksnd2s`, matrix products, 200 relabellings |
-|---|---|---|---|---|---|
-| 1,000 | 0.20 ms | 9.6 ms | 19 ms | 4.4 ms | 34 ms |
-| 2,000 | 0.36 ms | 20 ms | 24 ms | 25 ms | 73 ms |
-| 10,000 | 1.9 ms | 0.13 s | 0.11 s | 0.33 s | 0.89 s |
-| 30,000 | 6.4 ms | 0.41 s | 0.33 s | 2.9 s | 6.3 s |
+| Points per sample | `ksnd2s`, statistic alone | `ksnd2s` with `permutations=None` | `ksnd2s`, 200 relabellings | `ksnd2s`, 200 relabellings, `n_jobs=4` | `ksnd2s`, matrix products, statistic alone | `ksnd2s`, matrix products, 200 relabellings |
+|---|---|---|---|---|---|---|
+| 1,000 | 0.18 ms | 0.62 ms | 8.5 ms | 17 ms | 4.3 ms | 28 ms |
+| 2,000 | 0.33 ms | 1.1 ms | 17 ms | 23 ms | 24 ms | 65 ms |
+| 10,000 | 1.8 ms | 5.5 ms | 0.11 s | 0.089 s | 0.31 s | 0.77 s |
+| 30,000 | 5.9 ms | 6.0 ms | 0.37 s | 0.31 s | 2.6 s | 6.6 s |
 
-The kernel returns the whole numbers of the matrix products and draws the same relabellings from the same `rng`, so the two routes give the same p-values; the matrix products lose at every size, and `n_jobs` gains little because the relabelling draw, which is serial, makes most of the time of the kernel route. `ksnd2s_jax` in one dimension computes by matrix products: on the CPU device 200 relabellings take 22 ms at 1,000 points per sample, 0.30 s at 10,000 and 2.1 s at 30,000; on a Tesla V100 1.1 ms, 24 ms and 169 ms.
+The kernel returns the whole numbers of the matrix products and draws the same relabellings from the same `rng`, so the two routes give the same p-values; the matrix products lose at every size, and `n_jobs` gains little because the relabelling draw, which is serial, makes most of the time of the kernel route. `permutations=None` adds the evaluation of `scipy.stats.kstwo` on the host, whose cost depends on the statistic: `scipy` branches on $n_e D^2$, with $n_e$ the effective sample size — below 2.2 the exact or asymptotic CDF, from 2.2 to 370 `scipy.special.smirnov`, whose time grows linearly with $n_e$, and from 370 on the survival function is 0 and returns at once. The second sample of the table, twice as wide as the first, gives a statistic near 0.17 and takes the middle branch; two standard normal samples take the first (minima of 5 batches on the CPU above at rest, scipy 1.13.1; the same within 0.05 ms on scipy 1.10.1 and 1.18.1):
+
+| Points per sample | $n_e D^2$, two standard normal samples | `kstwo` cost, two standard normal samples | $n_e D^2$, second sample twice as wide | `kstwo` cost, second sample twice as wide |
+|---|---|---|---|---|
+| 1,000 | 1.3 | 0.17 ms | 19 | 0.38 ms |
+| 2,000 | 0.32 | 0.15 ms | 29 | 0.67 ms |
+| 10,000 | 0.24 | 0.15 ms | 139 | 3.6 ms |
+| 30,000 | 0.75 | 0.16 ms | 417 | 0.07 ms |
+
+`ksnd2s_jax` in one dimension computes by matrix products: on the CPU device 200 relabellings take 22 ms at 1,000 points per sample, 0.30 s at 10,000 and 2.1 s at 30,000; on a Tesla V100 1.1 ms, 24 ms and 169 ms.
 
 ### Three and four dimensions: CPU and jax device
 

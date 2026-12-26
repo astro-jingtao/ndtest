@@ -3,12 +3,14 @@
 For each size in `--n`, two samples of that many points in `--dims` dimensions are drawn,
 the second of `--n2` points when it is given.
 Sample 1 has independent standard normal coordinates and in sample 2 the last coordinate is
-the sum of the first and standard normal noise. In two dimensions the script times one
-evaluation of the statistic in one direction and one call of `ksnd2s` with its analytic
-p-value (`permutations=None`); in every number of dimensions one call of `ksnd2s` that returns the statistic
-alone. With `--permutations N` also one call with the permutation p-value of N relabellings,
-with `--n-jobs J ...` each requested job count, and with `--jax` (or `--jax-only`) the
-statistic alone and the relabellings on a jax device (`--device cpu` or `--device gpu`). With `--method M ...` every named
+the sum of the first and standard normal noise. When the Fortran kernel is timed
+(`--method auto` or `kernel`), the script times in two dimensions one evaluation of the
+statistic in one direction and in one and two dimensions one call of `ksnd2s` with its
+analytic p-value (`permutations=None`); in every number of dimensions one call of `ksnd2s`
+that returns the statistic alone. With `--permutations N` also one call with the permutation
+p-value of N relabellings, with `--n-jobs J ...` each requested job count, and with `--jax`
+(or `--jax-only`) the statistic alone and the relabellings on a jax device (`--device cpu` or
+`--device gpu`). With `--method M ...` every named
 route of `ksnd2s` (`auto`, `kernel`, `matmul`) is timed in any number of dimensions, alone
 and with the relabellings; `--generic` in two dimensions is `--method matmul`. With
 `--indicator-bytes B ...` every indicator budget of B MiB is a row of its own, on the jax device and
@@ -133,12 +135,12 @@ def cpu_measurements(
 ) -> list[Row]:
     """Return every CPU (numpy/Fortran) measurement."""
     rows: list[Row] = []
-    if args.dims == 2 and "auto" in args.method:
-        coordinates = x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1]
-        rows += [
-            Row("one direction", lambda: maxdist_wrapper(*coordinates)),
-            Row("ksnd2s, analytic p-value", lambda: ksnd2s(x1, x2, permutations=None)),
-        ]
+    if "auto" in args.method or "kernel" in args.method:
+        if args.dims == 2:
+            coordinates = x1[:, 0], x1[:, 1], x2[:, 0], x2[:, 1]
+            rows.append(Row("one direction", lambda: maxdist_wrapper(*coordinates)))
+        if args.dims in (1, 2):
+            rows.append(Row("ksnd2s, analytic p-value", lambda: ksnd2s(x1, x2, permutations=None)))
     for method in args.method:
         for limits in settings:
             rows += route_rows(args, x1, x2, method, limits)
