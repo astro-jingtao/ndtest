@@ -28,7 +28,7 @@ from ndtest.energy import (
     energy_null,
     energynd2s,
 )
-from ndtest.permutation import permutation_resolution
+from ndtest.permutation import _relabellings, permutation_resolution
 
 
 class TestDocumentedUsage:
@@ -1159,23 +1159,42 @@ class TestTieTolerance:
             np.where(rng.random((n, 1)) < p0, delta, 0.0),
         )
 
+    @staticmethod
+    def _exact_pvalues(
+        x1: np.ndarray, x2: np.ndarray, permutations: int, seed: int
+    ) -> tuple[float, float]:
+        """The p-values of exact arithmetic: the statistic of a binary feature is
+        ``2 delta (k1 - k2)^2 / n^2``, so every relabelling that the entry point draws from
+        `seed` compares on its count of nonzero values in the first sample alone."""
+        pooled = np.concatenate((x1[:, 0] != 0, x2[:, 0] != 0)).astype(float)
+        n1 = len(x1)
+        k_obs, k_total = pooled[:n1].sum(), pooled.sum()
+        relabellings = _relabellings(len(pooled), permutations, np.random.default_rng(seed))
+        k1 = pooled[relabellings[:, :n1]].sum(axis=1)
+        level = (2 * k1 - k_total) ** 2
+        observed = (2 * k_obs - k_total) ** 2
+        return (
+            (1 + np.sum(level >= observed)) / (1 + permutations),
+            (1 + np.sum(level <= observed)) / (1 + permutations),
+        )
+
     def test_default_is_declared_in_the_signature(self):
         assert inspect.signature(energynd2s).parameters["r_tol"].default == _R_TOL == 1e-8
 
     def test_ties_of_a_discrete_sample_count_in_both_tails(self):
         # The statistic of a binary feature is 2 delta (k1 - k2)^2 / n^2, so every relabelling
         # with the observed |k1 - k2| is a tie. At delta = 0.1 the sums of the relabelled
-        # statistics round differently from the three slices of the observed one, at delta = 1
-        # they are exact: the default gives the p-values of the exact sums, on both routes,
-        # where r_tol=0 leaves the ties to one side (seed 7: all below, p_upper too small)
+        # statistics round differently from the three slices of the observed one, so the
+        # default gives the p-values of exact arithmetic on both routes, where r_tol=0 leaves
+        # the ties to one side (seed 7: all below, p_upper too small). The sample at delta = 1
+        # sums exactly and needs no tolerance: at r_tol=0 it gives the same p-values
         x1, x2 = self._binary(1000, 0.05, 0.1, 7)
-        exact = energynd2s(x1 * 10, x2 * 10, permutations=200, rng=11)[1:]
+        exact = self._exact_pvalues(x1, x2, 200, 11)
         assert energynd2s(x1, x2, permutations=200, rng=11)[1:] == exact
         assert energynd2s(x1, x2, permutations=200, rng=11, batch_size=333)[1:] == exact
         strict = energynd2s(x1, x2, permutations=200, rng=11, r_tol=0)[1:]
         assert strict[0] < exact[0]
         assert strict[1] == exact[1]
-        # the exact sums need no tolerance: the sample at delta = 1 is its own reference
         y1, y2 = self._binary(1000, 0.05, 1.0, 7)
         assert energynd2s(y1, y2, permutations=200, rng=11, r_tol=0)[1:] == exact
 
