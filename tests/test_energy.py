@@ -1187,7 +1187,7 @@ class TestTieTolerance:
         # statistics round differently from the three slices of the observed one, so the
         # default gives the p-values of exact arithmetic on both routes, where r_tol=0 leaves
         # the ties to one side (seed 7: all below, p_upper too small). The sample at delta = 1
-        # sums exactly and needs no tolerance: at r_tol=0 it gives the same p-values
+        # sums exactly and needs no tolerance: at r_tol=0 it counts the ties on both routes
         x1, x2 = self._binary(1000, 0.05, 0.1, 7)
         exact = self._exact_pvalues(x1, x2, 200, 11)
         assert energynd2s(x1, x2, permutations=200, rng=11)[1:] == exact
@@ -1196,7 +1196,8 @@ class TestTieTolerance:
         assert strict[0] < exact[0]
         assert strict[1] == exact[1]
         y1, y2 = self._binary(1000, 0.05, 1.0, 7)
-        assert energynd2s(y1, y2, permutations=200, rng=11, r_tol=0)[1:] == exact
+        for kw in ({}, {"batch_size": 333}):
+            assert energynd2s(y1, y2, permutations=200, rng=11, r_tol=0, **kw)[1:] == exact
 
     def test_continuous_samples_are_unchanged(self, energy_samples):
         # the nearest relabelled statistic of continuous samples lies far above 1e-8 times
